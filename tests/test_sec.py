@@ -372,3 +372,41 @@ def test_ticker_map_refreshes_after_a_day(monkeypatch):
     clock["t"] += sec.TICKER_MAP_AGE + 1
     asyncio.run(client.series_for("IVV"))
     assert len(calls) == 2
+
+
+def test_discovery_stops_after_first_lookup_failure():
+    from portfolio_monitor.etf.sec import discover
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(503)
+
+    held = [K("stock", "US", s) for s in ("AAA", "BBB", "CCC")]
+    found, failure = asyncio.run(discover(SecClient(AGENT, transport=httpx.MockTransport(handler)), {}, held))
+    assert found == {} and failure and len(calls) == 1
+
+
+def test_sec_job_does_not_block_market_refresh(tmp_path, monkeypatch):
+    from portfolio_monitor.collector import Collector
+    from portfolio_monitor.config import Settings
+    from portfolio_monitor.market.book import QuoteBook
+
+    conn = connect(tmp_path / "c.db")
+    migrate(conn)
+    c = Collector(Settings(data_dir=tmp_path, secrets_file=tmp_path / "s.toml", accounts=()), conn, {}, None, None,
+                  QuoteBook(), clock=lambda: NOW)
+    started = asyncio.Event()
+
+    async def slow(now):
+        started.set()
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(c, "refresh_sec", slow)
+
+    async def run():
+        await asyncio.wait_for(c.refresh_market(), 5)
+        await asyncio.wait_for(started.wait(), 5)
+        c.sec_task.cancel()
+
+    asyncio.run(run())
