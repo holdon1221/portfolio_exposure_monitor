@@ -161,6 +161,7 @@ function drill(bucket) {
 }
 
 function inScope(row, level) {
+  if (level === "entity" && (row.path === undefined || row.asset_class === undefined)) return true;
   if (state.parentClass) {
     const cls = level === "entity" ? row.asset_class : (row.key.includes(" > ") || !NON_EQUITY.has(row.key) ? "Equity" : row.key);
     if (cls !== state.parentClass) return false;
