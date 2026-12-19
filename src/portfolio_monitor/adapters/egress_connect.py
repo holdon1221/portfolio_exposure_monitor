@@ -109,16 +109,17 @@ def firewall_ok(ruleset: dict, user: str, uid: int, port: int) -> bool:
                   and i["chain"].get("name") == "out"), None)
     if chain is None or chain.get("type") != "filter" or chain.get("hook") != "output":
         return False
-    allowed = False
+    allowed = replies = False
     for item in items:
         rule = item.get("rule")
         if not rule or rule.get("chain") != "out" or rule.get("table") != "pem":
             continue
         matches, verdicts = {}, []
         for expr in rule.get("expr", []):
-            if "match" in expr and expr["match"].get("op") == "==":
+            if "match" in expr and expr["match"].get("op") in ("==", "in"):
                 left = expr["match"]["left"]
-                key = left.get("meta", {}).get("key") or "/".join(
+                ct = "ct/" + left["ct"]["key"] if "ct" in left else None
+                key = left.get("meta", {}).get("key") or ct or "/".join(
                     str(v) for v in (left.get("payload", {}).get("protocol"), left.get("payload", {}).get("field")))
                 matches[key] = expr["match"]["right"]
             elif any(k in expr for k in ("accept", "drop", "jump", "goto", "return", "reject")):
@@ -130,11 +131,12 @@ def firewall_ok(ruleset: dict, user: str, uid: int, port: int) -> bool:
                 and verdicts == ["accept"] and not allowed:
             allowed = True
             continue
-        if ours and matches == {"skuid": matches["skuid"], "oif": "lo", "tcp/sport": API_PORT} \
-                and verdicts == ["accept"]:
+        if ours and matches == {"skuid": matches["skuid"], "oif": "lo", "tcp/sport": API_PORT,
+                                "ct/state": "established"} and verdicts == ["accept"]:
+            replies = True
             continue
         if ours and matches == {"skuid": matches["skuid"]} and verdicts == ["drop"]:
-            return allowed
+            return allowed and replies
         if any(v in ("accept", "jump", "goto", "return") for v in verdicts) \
                 and not ("skuid" in matches and not ours):
             return False
