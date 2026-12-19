@@ -1,0 +1,218 @@
+import asyncio
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal as D
+
+import pytest
+
+from portfolio_monitor.adapters.common import AuthError, ProviderError
+from portfolio_monitor.collector import AlreadyRunning, Collector, acquire_lock, due
+from portfolio_monitor.config import AccountConfig, Settings
+from portfolio_monitor.market.book import QuoteBook
+from portfolio_monitor.models import AccountFetch, CashQuality, FetchStatus, NavQuality
+from portfolio_monitor.snapshot import compute_snapshot
+from portfolio_monitor.storage import repo
+from portfolio_monitor.storage.db import connect, migrate
+
+M = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
+A1 = AccountConfig(id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", provider="kiwoom", type="general", label="K", secret="k")
+A2 = AccountConfig(id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", provider="toss", type="brokerage", label="T", secret="t")
+
+
+class Clock:
+    def __init__(self, now):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+def good(account_id, cash, clock, quality=NavQuality.EXACT, source_at=None):
+    return AccountFetch(account_id=account_id, status=FetchStatus.OK, requested_at=clock(), received_at=clock(),
+                        source_at=source_at, cash={"KRW": D(cash)}, cash_quality=CashQuality.EXACT,
+                        nav_quality=quality)
+
+
+class FakeAdapter:
+    def __init__(self, results, clock, gate=None):
+        self.results, self.clock, self.gate, self.calls = list(results), clock, gate, 0
+
+    async def fetch(self, requested_at):
+        self.calls += 1
+        if self.gate is not None:
+            await self.gate.wait()
+        result = self.results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    async def aclose(self):
+        return None
+
+
+@pytest.fixture
+def env(tmp_path):
+    conn = connect(tmp_path / "c.db")
+    migrate(conn)
+    for a in (A1, A2):
+        repo.register_account(conn, a, M)
+    settings = Settings(data_dir=tmp_path, secrets_file=tmp_path / "s.toml", accounts=(A1, A2))
+    return conn, settings, Clock(M + timedelta(seconds=5))
+
+
+def snap(conn, settings, boundary, knowledge, book=None):
+    s = settings.scheduler
+    return compute_snapshot(conn, list(settings.accounts), book or QuoteBook(), M, boundary, knowledge,
+                            lambda k: None, timedelta(seconds=s.stale_after_seconds),
+                            timedelta(seconds=s.drop_after_seconds))
+
+
+def test_complete_snapshot_and_ratios(env):
+    conn, settings, clock = env
+    repo.record_fetch(conn, good(A1.id, 1000, clock), M, 0, clock())
+    repo.record_fetch(conn, good(A2.id, 3000, clock), M, 0, clock())
+    s = snap(conn, settings, M + timedelta(seconds=50), M + timedelta(seconds=50))
+    assert s.totals["nav_krw"] == D(4000) and s.totals["completeness"] == "complete"
+    assert s.totals["nav_quality"] == "exact" and s.totals["missing_accounts"] == []
+    assert s.totals["gross"] == 0 and s.totals["cash"] == D(4000)
+    assert len([i for i in s.inputs if i[0] == "run"]) == 2
+    assert set(s.exposures) == {"*", A1.id, A2.id}
+
+
+def test_missing_account_makes_nav_partial_never_zero(env):
+    conn, settings, clock = env
+    repo.record_fetch(conn, good(A1.id, 1000, clock), M, 0, clock())
+    repo.record_fetch(conn, AccountFetch(account_id=A2.id, status=FetchStatus.TIMEOUT, requested_at=clock()), M, 0,
+                      clock())
+    s = snap(conn, settings, M + timedelta(seconds=50), M + timedelta(seconds=50))
+    assert s.totals["completeness"] == "partial" and s.totals["nav_quality"] == "partial"
+    assert s.totals["missing_accounts"] == [A2.id] and s.totals["nav_krw"] == D(1000)
+    assert s.exposures["*"]["totals"]["gross_pct"] is None
+    assert s.accounts[A2.id]["status"] == "missing"
+
+
+def test_stale_and_indeterminate_states(env):
+    conn, settings, clock = env
+    old = Clock(M - timedelta(minutes=10))
+    repo.record_fetch(conn, good(A1.id, 1000, old), M - timedelta(minutes=10), 0, old())
+    repo.record_fetch(conn, good(A2.id, 3000, clock), M, 0, clock())
+    s = snap(conn, settings, M + timedelta(seconds=50), M + timedelta(seconds=50))
+    assert s.accounts[A1.id]["status"] == "stale" and s.totals["nav_quality"] == "stale"
+    assert s.totals["completeness"] == "complete" and f"account:{A1.id}" in s.totals["stale_sources"]
+    repo.record_fetch(conn, good(A1.id, 1000, clock, NavQuality.INDETERMINATE), M, 1, clock())
+    s = snap(conn, settings, M + timedelta(seconds=50), M + timedelta(seconds=50))
+    assert s.totals["completeness"] == "partial" and s.totals["missing_accounts"] == [A1.id]
+
+
+def test_data_after_boundary_or_knowledge_is_excluded(env):
+    conn, settings, clock = env
+    late = Clock(M + timedelta(seconds=55))
+    repo.record_fetch(conn, good(A1.id, 1000, late), M, 0, late())
+    s = snap(conn, settings, M + timedelta(seconds=50), M + timedelta(minutes=3))
+    assert s.accounts[A1.id]["status"] == "missing"
+    stated = good(A2.id, 3000, late, source_at=M + timedelta(seconds=30))
+    repo.record_fetch(conn, stated, M, 0, late())
+    assert snap(conn, settings, M + timedelta(seconds=50), M + timedelta(seconds=50)).accounts[A2.id]["status"] == \
+        "missing"
+    assert snap(conn, settings, M + timedelta(seconds=50), late()).accounts[A2.id]["status"] == "fresh"
+
+
+def make(env, adapters):
+    conn, settings, clock = env
+
+    async def no_sleep(_):
+        return None
+
+    return Collector(settings, conn, adapters, None, None, QuoteBook(), clock=clock, sleep=no_sleep)
+
+
+def runs(conn, account_id):
+    return [(r["attempt"], r["status"]) for r in conn.execute(
+        "SELECT attempt, status FROM collection_runs WHERE account_id = ? ORDER BY attempt", (account_id,))]
+
+
+def test_retries_before_cutoff(env):
+    conn, settings, clock = env
+    adapter = FakeAdapter([ProviderError("x"), ProviderError("y"), good(A1.id, 1, clock)], clock)
+    c = make(env, {A1.id: adapter})
+    fetch = asyncio.run(c.collect_account(A1, M))
+    assert fetch.status is FetchStatus.OK
+    assert runs(conn, A1.id) == [(0, "failed"), (1, "failed"), (2, "ok")]
+
+
+def test_auth_failure_alerts_without_retry(env):
+    conn, settings, clock = env
+    c = make(env, {A1.id: FakeAdapter([AuthError("bad"), good(A1.id, 1, clock)], clock)})
+    asyncio.run(c.collect_account(A1, M))
+    assert runs(conn, A1.id) == [(0, "auth_failed")]
+    alert = conn.execute("SELECT severity, resolved_at FROM alerts WHERE alert_key = ?", (f"auth:{A1.id}",)).fetchone()
+    assert alert["severity"] == "critical" and alert["resolved_at"] is None
+
+
+def test_no_retry_past_cutoff(env):
+    conn, settings, _ = env
+    clock = Clock(M + timedelta(seconds=49))
+    c = Collector(settings, conn, {A1.id: FakeAdapter([ProviderError("x"), good(A1.id, 1, clock)], clock)}, None,
+                  None, QuoteBook(), clock=clock)
+    asyncio.run(c.collect_account(A1, M))
+    assert runs(conn, A1.id) == [(0, "failed")]
+
+
+def test_inflight_fetch_is_skipped(env):
+    conn, settings, clock = env
+
+    async def scenario():
+        gate = asyncio.Event()
+        c = make(env, {A1.id: FakeAdapter([good(A1.id, 1, clock)], clock, gate),
+                       A2.id: FakeAdapter([good(A2.id, 1, clock), good(A2.id, 1, clock)], clock)})
+        c.start_minute(M)
+        await asyncio.sleep(0)
+        c.start_minute(M + timedelta(minutes=1))
+        gate.set()
+        await asyncio.gather(*c.inflight.values())
+
+    asyncio.run(scenario())
+    assert ("skipped_inflight" in {s for _, s in runs(conn, A1.id)})
+    assert [s for _, s in runs(conn, A2.id)] == ["ok", "ok"]
+
+
+def test_due_respects_poll_interval():
+    five = AccountConfig(id=A1.id, provider="mirae", type="isa", label="M", secret="m", poll_seconds=300)
+    assert due(five, M) and not due(five, M + timedelta(minutes=1)) and due(five, M + timedelta(minutes=5))
+
+
+def test_tick_writes_timely_then_late_revision(env):
+    conn, settings, _ = env
+    clock = Clock(M + timedelta(seconds=1))
+    later = good(A2.id, 3000, Clock(M + timedelta(seconds=55)), source_at=M + timedelta(seconds=20))
+    adapters = {A1.id: FakeAdapter([good(A1.id, 1000, clock)], clock),
+                A2.id: FakeAdapter([AccountFetch(account_id=A2.id, status=FetchStatus.TIMEOUT,
+                                                 requested_at=clock())], clock)}
+
+    async def scenario():
+        c = Collector(settings, conn, adapters, None, None, QuoteBook(), clock=clock)
+        state = {}
+        await c.tick(state)
+        await asyncio.gather(*c.inflight.values())
+        clock.now = M + timedelta(seconds=50)
+        await c.tick(state)
+        clock.now = M + timedelta(seconds=56)
+        repo.record_fetch(conn, later, M, repo.next_attempt(conn, A2.id, M), clock())
+        clock.now = M + timedelta(seconds=61)
+        state["late_at"] = None
+        await c.tick(state)
+        await asyncio.gather(*c.inflight.values(), return_exceptions=True)
+
+    asyncio.run(scenario())
+    rows = conn.execute("SELECT revision, kind, completeness, nav_krw FROM portfolio_snapshots WHERE minute = ? "
+                        "ORDER BY revision", ("2026-12-01T00:00:00.000000Z",)).fetchall()
+    assert [(r["revision"], r["kind"], r["completeness"], r["nav_krw"]) for r in rows] == [
+        (0, "timely", "partial", "1000"), (1, "late", "complete", "4000")]
+    assert conn.execute("SELECT COUNT(*) FROM heartbeats").fetchone()[0] == 1
+
+
+def test_single_instance_lock(tmp_path):
+    first = acquire_lock(tmp_path / "collector.lock")
+    with pytest.raises(AlreadyRunning):
+        acquire_lock(tmp_path / "collector.lock")
+    first.close()
+    acquire_lock(tmp_path / "collector.lock").close()

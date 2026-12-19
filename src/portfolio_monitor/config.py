@@ -35,6 +35,7 @@ class AccountConfig:
     enabled: bool = True
     parent: str | None = None
     nav_confirmed: bool = False
+    timeout_seconds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -65,6 +66,8 @@ def _account(raw: dict) -> AccountConfig:
         raise ConfigError(f"unknown provider {account.provider!r} for {account.label}")
     if account.poll_seconds < 60 or account.poll_seconds % 60:
         raise ConfigError(f"poll_seconds must be a positive multiple of 60 for {account.label}")
+    if account.timeout_seconds is not None and not 0 < account.timeout_seconds < account.poll_seconds:
+        raise ConfigError(f"timeout_seconds must be positive and shorter than poll_seconds for {account.label}")
     return account
 
 
