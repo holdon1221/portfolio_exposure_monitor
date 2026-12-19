@@ -248,3 +248,23 @@ def test_collector_publishes_at_most_once_a_minute(tmp_path):
     assert (replica / "monitor.db").stat().st_ino == first
     asyncio.run(collector.publish(now + timedelta(seconds=61)))
     assert (replica / "monitor.db").stat().st_ino != first
+
+
+def test_symlinked_live_database_into_replica_is_rejected(tmp_path):
+    from portfolio_monitor.config import ConfigError, load_settings
+    from portfolio_monitor.storage.backup import BackupError
+    replica = tmp_path / "replica"
+    replica.mkdir()
+    live_dir = tmp_path / "live"
+    live_dir.mkdir()
+    real = replica / "monitor.db"
+    conn = connect(real)
+    migrate(conn)
+    (live_dir / "monitor.db").symlink_to(real)
+    with pytest.raises(BackupError):
+        publish_replica(live_dir / "monitor.db", replica)
+    cfg = tmp_path / "c.toml"
+    cfg.write_text(f'[service]\ndata_dir = "{live_dir}"\nsecrets_file = "{tmp_path}/s.toml"\nreplica_dir = "{replica}"\n')
+    with pytest.raises(ConfigError):
+        load_settings(cfg)
+    conn.close()

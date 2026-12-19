@@ -241,7 +241,8 @@ class Collector:
         return True
 
     async def publish(self, now: datetime) -> None:
-        if self.settings.replica_dir is None or (self.replica_at is not None and now - self.replica_at < REPLICA_INTERVAL):
+        due = self.replica_at is None or now - self.replica_at >= REPLICA_INTERVAL
+        if self.settings.replica_dir is None or not due:
             return
         self.replica_at = now
         try:
