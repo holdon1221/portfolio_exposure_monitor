@@ -114,3 +114,21 @@ sudo -u pem /opt/pem/app/.venv/bin/pem-backup restore --config /etc/portfolio-mo
 ```
 
 The restore never overwrites an existing file, authenticates every chunk, and checks integrity and schema version. Delete the test copy afterwards.
+
+## 9. ETF holdings import
+
+Until automated issuer sources are approved, holdings enter through a normalized UTF-8 CSV with exactly this header:
+
+```
+component_key,kind,instrument,quantity,weight,market_value,notional,price,currency,fx_rate,name
+```
+
+Numbers are plain decimals (`-12.5`, no exponents, separators or percent signs); fields must not contain commas or double quotes. `kind` is `security`, `derivative`, `cash` or `other`; `instrument` is `kind:VENUE:SYMBOL` (for example `stock:US:AAPL`) or empty when unresolved; `weight` is a fraction (0.05, not 5); `price` is the as-of close in `currency`; `fx_rate` converts `currency` into the fund currency at the as-of date; `market_value` and `notional` are in the fund currency. Import with:
+
+```
+sudo -u pem /opt/pem/app/.venv/bin/pem-etf import --config /etc/portfolio-monitor/config.toml \
+  --etf stock:US:IVV --file holdings.csv --as-of 2026-12-01 --source-kind issuer_full \
+  --net-assets 500000000000 --fund-close 600.25 --currency USD
+```
+
+The example values are synthetic. Without `--effective-at`, the version becomes effective at the first session after the as-of date in the newest stored market calendar that covers that day; if no stored calendar covers it the import is logged as deferred and must be repeated after the collector has refreshed the calendar. Failed validations are stored but never used.

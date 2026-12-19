@@ -16,6 +16,7 @@ pem-collector = "portfolio_monitor.collector:main"
 pem-api = "portfolio_monitor.api:main"
 pem-passwd = "portfolio_monitor.auth:main"
 pem-backup = "portfolio_monitor.storage.backup:main"
+pem-etf = "portfolio_monitor.etf.importer:main"
 pem-mcp-bridge = "portfolio_monitor.adapters.mcp_bridge:main"
 
 [dependency-groups]
