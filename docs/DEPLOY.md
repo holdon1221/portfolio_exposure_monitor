@@ -6,6 +6,8 @@ Private, single-host deployment. Every step that touches credentials or real acc
 
 ```
 useradd --system --home /var/lib/portfolio-monitor --shell /usr/sbin/nologin pem
+useradd --system --no-create-home --shell /usr/sbin/nologin -g pem pem-api
+useradd --system --no-create-home --shell /usr/sbin/nologin -U pem-egress
 for b in shinhansec miraeasset; do
   groupadd --system pem-$b-sock
   useradd --system --home /var/lib/pem-$b --shell /usr/sbin/nologin -g pem-$b-sock pem-$b
@@ -14,11 +16,11 @@ for b in shinhansec miraeasset; do
   install -d -o pem-$b -g pem-$b-sock -m 0700 /var/lib/pem-$b
   install -d -o pem-egress-$b -g pem-egress-$b -m 0711 /var/lib/pem-egress-$b
 done
-install -d -o pem -g pem -m 0750 /var/lib/portfolio-monitor
+install -d -o pem -g pem -m 2770 /var/lib/portfolio-monitor
 install -d -o root -g root -m 0711 /etc/portfolio-monitor /etc/portfolio-monitor/policy
 ```
 
-Both socket groups must exist even if a broker is not used, because the collector unit lists them. Each broker's bridge socket is reachable only by that bridge and the collector; each egress proxy runs under its own user and owns its own state.
+`pem` runs the collector and backups and is the only user that can read broker credentials. `pem-api` serves the PWA: it shares the `pem` group so it can read the database (created with mode 0660), but has its own secrets file and cannot read `secrets.toml`, the backup key or backups. `pem-egress` runs the collector's CONNECT-only egress proxy. Both socket groups must exist even if a broker is not used, because the collector unit lists them. Each broker's bridge socket is reachable only by that bridge and the collector; each egress proxy runs under its own user and owns its own state.
 
 ## 2. Application
 
@@ -55,7 +57,29 @@ secret_key = "..."
 passphrase = "..."
 ```
 
-Store an offline copy of `backup.key`; backups cannot be restored without it. The API runs as `pem` (SQLite readers of a WAL database must be able to create its shared-memory file) but with its own sandbox and loopback-only network.
+Store an offline copy of `backup.key`; backups cannot be restored without it.
+
+The API gets its own configuration and a secrets file with only the `[app]` section (copy `hash_key`, `password_hash` and `session_key` from `secrets.toml`):
+
+```
+install -o pem-api -g pem-api -m 0600 /dev/null /etc/portfolio-monitor/api-secrets.toml
+sudoedit /etc/portfolio-monitor/api-secrets.toml      # [app] hash_key, password_hash, session_key only
+printf '[service]\ndata_dir = "/var/lib/portfolio-monitor"\nsecrets_file = "/etc/portfolio-monitor/api-secrets.toml"\n' \
+  > /etc/portfolio-monitor/api.toml && chmod 0644 /etc/portfolio-monitor/api.toml
+```
+
+The collector reaches the internet only through `pem-egress-connect` (systemd limits the collector to loopback). It allows CONNECT to exact `host:443` pairs (OKX, Toss, Kiwoom, Upbit, SEC) and never decrypts traffic, so credentials never pass through it in clear text. Point the collector at it in `/etc/portfolio-monitor/collector.env` (create it with `install -o root -g pem -m 0640 /dev/null /etc/portfolio-monitor/collector.env`):
+
+```
+HTTPS_PROXY=http://127.0.0.1:3128
+NO_PROXY=127.0.0.1,localhost
+```
+
+Broker keys that cannot be limited to read-only (Toss, Kiwoom) are further protected by:
+
+- Toss: register the server's fixed public IP under 설정 > Open API > 허용 IP 관리; calls from other IPs get 403. Reissue the client secret if it may have leaked (the old token is revoked immediately).
+- Kiwoom: register the server IP if the app-key settings offer it, and use a key dedicated to this server.
+- All: keep keys only in `secrets.toml` (owner `pem`, 0600); never on a laptop or in shell history. The collector's code allowlists exact methods and paths and the proxy allowlists hosts, so neither a code bug nor a compromised dependency can reach an order endpoint on another host; an order endpoint on the same host is blocked only by the code allowlist, which is why the IP allowlist matters.
 
 ## 4. Scraped brokers (only after the terms decision)
 
@@ -82,7 +106,7 @@ Shinhan and Mirae stay disabled until the user records that automated access is 
 ```
 cp /opt/pem/app/deploy/systemd/*.service /opt/pem/app/deploy/systemd/*.timer /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now pem-collector pem-api pem-backup.timer
+systemctl enable --now pem-egress-connect pem-collector pem-api pem-backup.timer
 ```
 
 Enable `pem-egress@<b>` and `pem-mcp@<b>` only for brokers set up in section 4.
@@ -120,8 +144,7 @@ The restore never overwrites an existing file, authenticates every chunk, and ch
 Registry entries with `source = "sec_nport"` (see `src/portfolio_monitor/etf/registry.toml`) are collected every six hours from the fund's latest public N-PORT filing on SEC EDGAR, whose fair-access policy allows automated clients that identify themselves and stay under 10 requests per second (the collector sends at most 4). SEC asks for a contact in the User-Agent, so collection stays off, with a warning alert, until you set it:
 
 ```
-install -o root -g pem -m 0640 /dev/null /etc/portfolio-monitor/collector.env
-echo 'PEM_SEC_USER_AGENT="YourName your-email@example.com"' > /etc/portfolio-monitor/collector.env
+echo 'PEM_SEC_USER_AGENT="YourName your-email@example.com"' >> /etc/portfolio-monitor/collector.env
 sudo -u pem sh -c 'set -a; . /etc/portfolio-monitor/collector.env; exec /opt/pem/app/.venv/bin/pem-etf sec-check --ticker IVV'
 systemctl restart pem-collector
 ```

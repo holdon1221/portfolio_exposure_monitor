@@ -1,0 +1,29 @@
+[Unit]
+Description=CONNECT-only egress proxy for the collector (host allowlist, no TLS interception)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pem-egress
+Group=pem-egress
+ExecStart=/opt/pem/app/.venv/bin/pem-egress-connect --listen 127.0.0.1:3128
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
