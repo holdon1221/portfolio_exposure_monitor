@@ -339,7 +339,7 @@ class Composer:
         for r in rows:
             instrument = InstrumentKey(r["ikind"], r["venue"], r["symbol"]) if r["ikind"] else None
             mapped = self._isins.get(r["component_key"]) if instrument is None and r["kind"] != "cash" else None
-            if mapped is not None and mapped[0] is not None:
+            if mapped is not None:
                 instrument = mapped[0]
                 self.isins_used.add(f"{r['component_key']}@{mapped[1]}")
                 recorded = parse_iso(mapped[1])

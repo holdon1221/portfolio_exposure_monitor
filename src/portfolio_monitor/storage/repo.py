@@ -460,13 +460,15 @@ def save_isin_map(conn: sqlite3.Connection, mapping: dict[str, tuple[str, str] |
     changed = [(isin, iso(now), "stock" if value else None, value[0] if value else None, value[1] if value else None)
                for isin, value in mapping.items() if current.get(isin, "absent") != value]
     with write_tx(conn):
-        conn.executemany("INSERT INTO isin_map (isin, recorded_at, kind, venue, symbol) VALUES (?, ?, ?, ?, ?)", changed)
+        conn.executemany("INSERT INTO isin_map (isin, recorded_at, kind, venue, symbol) VALUES (?, ?, ?, ?, ?)",
+                         changed)
     return len(changed)
 
 
 def isin_rows(conn: sqlite3.Connection, knowledge: datetime) -> dict[str, tuple[InstrumentKey | None, str]]:
     rows = conn.execute("""SELECT m.isin, m.kind, m.venue, m.symbol, m.recorded_at FROM isin_map m
-                           JOIN (SELECT isin, MAX(recorded_at) AS r FROM isin_map WHERE recorded_at <= ? GROUP BY isin) l
+                           JOIN (SELECT isin, MAX(recorded_at) AS r FROM isin_map WHERE recorded_at <= ?
+                                 GROUP BY isin) l
                              ON l.isin = m.isin AND l.r = m.recorded_at""", (iso(knowledge),)).fetchall()
     return {r["isin"]: (InstrumentKey(r["kind"], r["venue"], r["symbol"]) if r["kind"] else None, r["recorded_at"])
             for r in rows}
