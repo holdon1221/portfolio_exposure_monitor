@@ -15,9 +15,9 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from portfolio_monitor.adapters.common import ProviderError, ReadOnlyClient, Spacing
-from portfolio_monitor.etf.rebalance import sessions_at
 from portfolio_monitor.etf.versions import Holding, Parsed, store_version
-from portfolio_monitor.models import InstrumentKey
+from portfolio_monitor.market.feeds import Session
+from portfolio_monitor.models import InstrumentKey, iso, parse_iso
 
 USER_AGENT_ENV = "PEM_SEC_USER_AGENT"
 WWW = "https://www.sec.gov"
@@ -35,7 +35,6 @@ ATOM = "{http://www.w3.org/2005/Atom}"
 CASH_CATEGORIES = ("STIV",)
 DERIVATIVE_CATEGORIES = ("DCO", "DCR", "DE", "DFE", "DIR", "DO")
 NEW_YORK = ZoneInfo("America/New_York")
-MAX_SESSION_GAP = timedelta(days=4)
 UNMAPPED = "[notional not mapped] "
 
 
@@ -82,10 +81,11 @@ class SecClient:
                 rows = [r for r in data["data"] if isinstance(r, list) and len(r) == len(fields)]
             except (ValueError, KeyError, TypeError, AttributeError):
                 raise SecError("unexpected ticker map format") from None
-            if not rows:
-                raise SecError("ticker map has no rows")
-            self._series = {str(r[symbol]).upper(): str(r[series]) for r in rows
-                            if isinstance(r[series], str) and SERIES_RE.fullmatch(r[series])}
+            mapping = {str(r[symbol]).upper(): str(r[series]) for r in rows
+                       if isinstance(r[series], str) and SERIES_RE.fullmatch(r[series])}
+            if not mapping:
+                raise SecError("ticker map has no valid series")
+            self._series = mapping
         return self._series.get(ticker.upper())
 
     async def latest_filing(self, series: str) -> Filing | None:
@@ -258,11 +258,14 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
         merged[("cash-not-reported", "cash", None)] = {"value": cash, "notional": None, "quantity": None,
                                                          "name": "Cash not reported in parts C or D"}
     holdings = []
-    seen: dict[str, int] = {}
+    used: set[str] = set()
     for (identity, kind, instrument), row in sorted(merged.items(), key=lambda kv: str(kv[0])):
-        base = str(identity)[:56]
-        seen[base] = seen.get(base, 0) + 1
-        component = base if seen[base] == 1 else f"{base}~{seen[base]}"
+        base = component = str(identity)[:56]
+        number = 1
+        while component in used:
+            number += 1
+            component = f"{base}~{number}"
+        used.add(component)
         quantity = row["quantity"] if row["quantity"] else None
         price = abs(row["value"] / quantity) if quantity else None
         holdings.append(Holding(component[:64], kind, instrument, quantity, None, row["value"], row["notional"],
@@ -274,13 +277,12 @@ def document_url(filing: Filing) -> str:
     return f"{WWW}/Archives/edgar/data/{int(filing.cik)}/{filing.accession.replace('-', '')}/primary_doc.xml"
 
 
-def effective_for(as_of: date, sessions) -> tuple[datetime, str]:
+def effective_for(as_of: date, calendars: list[list]) -> tuple[datetime, str]:
     after = datetime.combine(as_of + timedelta(days=1), time(0), timezone.utc)
-    starts = sorted(s.start for s in sessions)
-    before = [s for s in starts if s < after]
-    following = [s for s in starts if s >= after]
-    if before and following and following[0] - before[-1] <= MAX_SESSION_GAP:
-        return following[0], "rule"
+    for sessions in calendars:
+        starts = sorted(s.start for s in sessions)
+        if starts and starts[0] < after <= starts[-1]:
+            return next(s for s in starts if s >= after), "rule"
     return datetime.combine(as_of + timedelta(days=1), time(0), NEW_YORK).astimezone(timezone.utc), "rule"
 
 
@@ -301,7 +303,10 @@ async def collect_one(conn: sqlite3.Connection, client: SecClient, key: Instrume
     if found != series:
         raise SecError("filing belongs to a different series")
     now = clock()
-    parsed.effective_at, parsed.effective_basis = effective_for(parsed.as_of_date, sessions_at(conn, "US", now))
+    calendars = [[Session(parse_iso(s), parse_iso(e)) for s, e in json.loads(r["sessions"])] for r in conn.execute(
+        """SELECT sessions FROM calendar_versions WHERE market = 'US' AND recorded_at <= ?
+           ORDER BY recorded_at DESC, version_id DESC""", (iso(now),))]
+    parsed.effective_at, parsed.effective_basis = effective_for(parsed.as_of_date, calendars)
     status = store_version(conn, key, parsed, url, now, [], now)[1]
     unmapped = sum(1 for h in parsed.holdings if h.raw_name and h.raw_name.startswith(UNMAPPED))
     return f"{status}; {unmapped} derivatives without mapped notional" if unmapped else status
