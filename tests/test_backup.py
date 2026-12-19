@@ -180,3 +180,15 @@ def test_loopback_only_where_required():
         assert "IPAddressDeny=any" in text and "IPAddressAllow=localhost" in text
     assert "--listen-host 127.0.0.1" in (UNITS / "pem-egress@.service").read_text()
     assert "IPAddressDeny=any" in (UNITS / "pem-backup.service").read_text()
+
+
+def test_bridge_firewall_check_accepts_names_and_numeric_uids():
+    import re
+    import subprocess
+    line = next(l for l in (UNITS / "pem-mcp@.service").read_text().splitlines() if l.startswith("ExecStartPre="))
+    script = line.split("-c '", 1)[1].rsplit("'", 1)[0].replace("$$", "$").replace("%i", "shinhansec")
+    pattern = re.search(r'grep -Eq "(.*)"', script).group(1).replace("$u", "1234")
+    for listing in ('meta skuid "pem-shinhansec" drop', "meta skuid pem-shinhansec drop", "meta skuid 1234 drop"):
+        assert re.search(pattern, listing)
+    assert not re.search(pattern, "meta skuid 99 drop")
+    assert subprocess.run(["sh", "-n", "-c", script]).returncode == 0

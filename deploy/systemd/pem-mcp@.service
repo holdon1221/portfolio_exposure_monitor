@@ -9,7 +9,7 @@ Group=pem-%i-sock
 RuntimeDirectory=pem-%i
 RuntimeDirectoryMode=0750
 Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/pem/ms-playwright
-ExecStartPre=+/bin/sh -c 'nft list chain inet pem out | grep -Eq "skuid [^ ]*pem-%i[^ ]* drop"'
+ExecStartPre=+/bin/sh -c 'u=$$(id -u pem-%i) && nft list chain inet pem out | grep -Eq "skuid ([^ ]*pem-%i[^ ]*|$$u) drop"'
 ExecStart=/opt/pem/app/.venv/bin/pem-mcp-bridge --broker %i --socket /run/pem-%i/bridge.sock \
   --config /etc/portfolio-monitor/bridge-%i.toml
 Restart=always
