@@ -68,19 +68,76 @@ def test_restore_refuses_existing_target(db, key, tmp_path):
         restore_backup(made, db, key)
 
 
-def test_retention_keeps_latest_and_recent(tmp_path):
+def test_retention_keeps_last_day_then_one_per_day(tmp_path):
     d = tmp_path / "backups"
     d.mkdir()
-    for days in (30, 20, 13, 1):
-        (d / f"{(NOW - timedelta(days=days)).strftime('%Y%m%dT%H%M%SZ')}.enc").write_bytes(b"x")
+    stamps = [NOW - timedelta(hours=h) for h in range(0, 24 * 20, 6)]
+    for when in stamps:
+        (d / f"{when.strftime('%Y%m%dT%H%M%SZ')}.enc").write_bytes(b"x")
     (d / "notes.enc").write_bytes(b"x")
-    removed = prune_backups(d, NOW)
-    assert sorted(p.name[:8] for p in removed) == ["20261101", "20261111"]
-    assert len(list(d.glob("*.enc"))) == 3
+    prune_backups(d, NOW)
+    kept = sorted(datetime.strptime(p.stem, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+                  for p in d.glob("2*.enc"))
+    recent = [k for k in kept if NOW - k <= timedelta(days=1)]
+    older = [k for k in kept if NOW - k > timedelta(days=1)]
+    assert len(recent) == 5
+    assert all(NOW - k <= timedelta(days=14) for k in older)
+    assert len({k.date() for k in older}) == len(older) == 13
     only_old = tmp_path / "old"
     only_old.mkdir()
     (only_old / "20250101T000000Z.enc").write_bytes(b"x")
     assert prune_backups(only_old, NOW) == []
+
+
+def test_restore_does_not_replace_a_target_created_meanwhile(db, key, tmp_path, monkeypatch):
+    made = create_backup(db, tmp_path / "backups", key, NOW)
+    target = tmp_path / "late.db"
+    real = backup.decrypt_file
+
+    def racing(source, out, k):
+        real(source, out, k)
+        target.write_bytes(b"other process")
+
+    monkeypatch.setattr(backup, "decrypt_file", racing)
+    with pytest.raises(BackupError):
+        restore_backup(made, target, key)
+    assert target.read_bytes() == b"other process"
+    assert not list(tmp_path.glob(".late.db.*"))
+
+
+def test_staging_file_is_private_from_creation(db, key, tmp_path, monkeypatch):
+    made = create_backup(db, tmp_path / "backups", key, NOW)
+    seen = []
+    real = backup.decrypt_file
+
+    def check(source, out, k):
+        seen.append(oct(os.fstat(out.fileno()).st_mode)[-3:])
+        real(source, out, k)
+
+    monkeypatch.setattr(backup, "decrypt_file", check)
+    old = os.umask(0o022)
+    try:
+        restore_backup(made, tmp_path / "private.db", key)
+    finally:
+        os.umask(old)
+    assert seen == ["600"]
+
+
+def test_corrupt_chunk_length_rejected(db, key, tmp_path):
+    made = create_backup(db, tmp_path / "backups", key, NOW)
+    data = bytearray(made.read_bytes())
+    header = len(backup.MAGIC) + 16
+    data[header:header + 4] = (2 ** 31).to_bytes(4, "big")
+    bad = tmp_path / "len.enc"
+    bad.write_bytes(bytes(data))
+    with pytest.raises(BackupError, match="chunk length"):
+        restore_backup(bad, tmp_path / "len.db", key)
+
+
+def test_reader_works_after_writer_closed(db):
+    reader = connect(db, readonly=True)
+    assert reader.execute("SELECT COUNT(*) FROM heartbeats").fetchone()[0] == 1
+    reader.close()
 
 
 def test_key_file_rules(tmp_path):
@@ -106,6 +163,15 @@ def test_units_are_hardened(unit):
                       "CapabilityBoundingSet=", "UMask=0077"):
         assert directive in text, (unit, directive)
     assert "User=root" not in text
+
+
+def test_brokers_are_isolated():
+    mcp = (UNITS / "pem-mcp@.service").read_text()
+    egress = (UNITS / "pem-egress@.service").read_text()
+    collector = (UNITS / "pem-collector.service").read_text()
+    assert "Group=pem-%i-sock" in mcp and "pem-bridge" not in mcp
+    assert "User=pem-egress-%i" in egress and "/var/lib/pem-egress-%i" in egress
+    assert "SupplementaryGroups=pem-shinhansec-sock pem-miraeasset-sock" in collector
 
 
 def test_loopback_only_where_required():

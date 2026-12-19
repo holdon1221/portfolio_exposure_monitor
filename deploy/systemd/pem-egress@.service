@@ -3,11 +3,11 @@ Description=Egress policy proxy for the %i MCP bridge
 After=network-online.target
 
 [Service]
-User=pem-%i
-Group=pem-bridge
+User=pem-egress-%i
+Group=pem-egress-%i
 EnvironmentFile=/etc/portfolio-monitor/egress-%i.env
 ExecStart=/opt/pem/app/.venv/bin/mitmdump --quiet --listen-host 127.0.0.1 --listen-port ${PROXY_PORT} \
-  --set confdir=/var/lib/pem-%i/mitmproxy --set connection_strategy=lazy \
+  --set confdir=/var/lib/pem-egress-%i/mitmproxy --set connection_strategy=lazy \
   -s /opt/pem/app/src/portfolio_monitor/adapters/egress_proxy.py \
   --set egress_policy=/etc/portfolio-monitor/policy/%i.json
 Restart=always
@@ -19,7 +19,7 @@ ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 RestrictSUIDSGID=yes
-ReadWritePaths=/var/lib/pem-%i/mitmproxy
+ReadWritePaths=/var/lib/pem-egress-%i
 CapabilityBoundingSet=
 
 [Install]

@@ -23,7 +23,7 @@ MemoryDenyWriteExecute=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 IPAddressDeny=any
 IPAddressAllow=localhost
-ReadOnlyPaths=/var/lib/portfolio-monitor
+ReadWritePaths=/var/lib/portfolio-monitor
 CapabilityBoundingSet=
 SystemCallArchitectures=native
 

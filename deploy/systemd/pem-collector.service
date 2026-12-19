@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 User=pem
 Group=pem
-SupplementaryGroups=pem-bridge
+SupplementaryGroups=pem-shinhansec-sock pem-miraeasset-sock
 ExecStart=/opt/pem/app/.venv/bin/pem-collector --config /etc/portfolio-monitor/config.toml
 Restart=always
 RestartSec=5
