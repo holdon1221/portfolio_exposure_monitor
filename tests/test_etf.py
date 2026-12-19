@@ -514,3 +514,19 @@ def test_index_swap_marker_changes_digest(conn):
                     fund_net_assets=D(1000), currency="USD")
     store(conn, plain, T0)
     assert store(conn, marked, T0 + timedelta(hours=1))[1] == "correction"
+
+
+def test_swap_marker_wins_over_isin_mapping_and_index_name_in_digest(conn):
+    repo.save_isin_map(conn, {"US5951121038": ("US", "MU")}, T0)
+    parsed = Parsed(DAY, "issuer_full", [_q(market_value=D(1000)),
+                                         Holding("US5951121038", "derivative", None, market_value=D(0),
+                                                 notional=D(500), raw_name="[index swap] Index A | X")],
+                    fund_net_assets=D(1000), currency="USD")
+    store(conn, parsed, T0)
+    comp = composer(conn, {}, OPEN)(FUND)
+    assert [c.key for c in comp.components if c.kind == "derivative"] == [K("index", "SWAP", "Index A")]
+    renamed = Parsed(DAY, "issuer_full", [_q(market_value=D(1000)),
+                                          Holding("US5951121038", "derivative", None, market_value=D(0),
+                                                  notional=D(500), raw_name="[index swap] Index B | X")],
+                     fund_net_assets=D(1000), currency="USD")
+    assert store(conn, renamed, T0 + timedelta(hours=1))[1] == "correction"
