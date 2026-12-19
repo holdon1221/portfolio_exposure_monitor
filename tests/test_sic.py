@@ -162,3 +162,20 @@ def test_collector_sic_rows_are_recorded_at_write_time(tmp_path, monkeypatch):
     asyncio.run(Collector.refresh_sic(stub, {A: "not_in_toss_sectors"}, {}, NOW))
     assert ("stock", "US", "AAA") not in repo.classifications_at(conn, written, NOW + timedelta(minutes=1))
     assert repo.classifications_at(conn, written, written)[("stock", "US", "AAA")]["sub_industry"] == "Biotechnology"
+
+
+def test_failed_sic_refresh_drops_rows_whose_toss_situation_changed(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from portfolio_monitor.collector import Collector
+    monkeypatch.setenv("PEM_SEC_USER_AGENT", AGENT)
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+    companies = {"0": {"cik_str": 1, "ticker": "AAA", "title": "x"}}
+    stub = SimpleNamespace(conn=conn, taxonomy=TAX, clock=lambda: NOW,
+                           sec=SecClient(AGENT, transport=sec_transport([], companies, "2836")))
+    asyncio.run(Collector.refresh_sic(stub, {A: "not_in_toss_sectors"}, {}, NOW))
+    later = NOW + timedelta(days=1)
+    stub.clock, stub.sec = (lambda: later), SecClient(AGENT, transport=sec_transport([], None))
+    asyncio.run(Collector.refresh_sic(stub, {A: "conflicting_toss_sectors"},
+                                      {A: {"Logic & Processors", "Memory"}}, later))
+    assert ("stock", "US", "AAA") not in repo.classifications_at(conn, later, later)

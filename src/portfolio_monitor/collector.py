@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import fcntl
+import json
 import logging
 import random
 import shutil
@@ -21,7 +22,7 @@ from portfolio_monitor.adapters.common import ProviderError, guarded_fetch
 from portfolio_monitor.adapters.toss import TossAdapter
 from portfolio_monitor.classification.resolver import load_overrides, load_toss_mapping, sync_overrides, sync_toss, \
     toss_rows, toss_targets
-from portfolio_monitor.classification.sic import CONFLICT, load_sic_mapping, sic_rows
+from portfolio_monitor.classification.sic import CONFLICT, load_sic_mapping, sic_rows, sic_still_valid
 from portfolio_monitor.classification.taxonomy import load_taxonomy
 from portfolio_monitor.etf.rebalance import load_rules, maintain as maintain_rebalance
 from portfolio_monitor.storage.backup import BackupError, publish_replica
@@ -240,6 +241,12 @@ class Collector:
             repo.resolve_alert(self.conn, "classification:sec_sic", written)
         except (SecError, ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError,
                 sqlite3.Error) as exc:
+            current = repo.latest_by_source(self.conn, "sec_sic")
+            stale = {k: "toss_changed" for k, reason in scope.items()
+                     if (row := current.get((k.kind, k.venue, k.symbol))) and row["asset_class"] != repo.REVOKED
+                     and not sic_still_valid(json.loads(row["evidence"]), reason, candidates.get(k, set()))}
+            if stale:
+                sync_toss(self.conn, {}, stale, self.clock(), self.taxonomy.version, source="sec_sic", enqueue=False)
             repo.raise_alert(self.conn, "classification:sec_sic", "warning",
                              f"SEC SIC classification failed ({getattr(exc, 'code', type(exc).__name__)})",
                              self.clock())
