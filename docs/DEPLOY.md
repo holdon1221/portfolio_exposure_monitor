@@ -16,11 +16,11 @@ for b in shinhansec miraeasset; do
   install -d -o pem-$b -g pem-$b-sock -m 0700 /var/lib/pem-$b
   install -d -o pem-egress-$b -g pem-egress-$b -m 0711 /var/lib/pem-egress-$b
 done
-install -d -o pem -g pem -m 2770 /var/lib/portfolio-monitor
+install -d -o pem -g pem -m 3770 /var/lib/portfolio-monitor
 install -d -o root -g root -m 0711 /etc/portfolio-monitor /etc/portfolio-monitor/policy
 ```
 
-`pem` runs the collector and backups and is the only user that can read broker credentials. `pem-api` serves the PWA: it shares the `pem` group so it can read the database (created with mode 0660), but has its own secrets file and cannot read `secrets.toml`, the backup key or backups. `pem-egress` runs the collector's CONNECT-only egress proxy. Both socket groups must exist even if a broker is not used, because the collector unit lists them. Each broker's bridge socket is reachable only by that bridge and the collector; each egress proxy runs under its own user and owns its own state.
+`pem` runs the collector and backups and is the only user that can read broker credentials. `pem-api` serves the PWA: it shares the `pem` group so it can read the database (created with mode 0660), but has its own secrets file and cannot read `secrets.toml`, the backup key or backups. `pem-egress` runs the collector's CONNECT-only egress proxy. The data directory is setgid and sticky (3770): both services can create the database's shared-memory files, but neither can rename or replace files the other owns. Both socket groups must exist even if a broker is not used, because the collector unit lists them. Each broker's bridge socket is reachable only by that bridge and the collector; each egress proxy runs under its own user and owns its own state.
 
 ## 2. Application
 
@@ -62,13 +62,22 @@ Store an offline copy of `backup.key`; backups cannot be restored without it.
 The API gets its own configuration and a secrets file with only the `[app]` section (copy `hash_key`, `password_hash` and `session_key` from `secrets.toml`):
 
 ```
-install -o pem-api -g pem-api -m 0600 /dev/null /etc/portfolio-monitor/api-secrets.toml
+install -o pem-api -g pem -m 0600 /dev/null /etc/portfolio-monitor/api-secrets.toml
 sudoedit /etc/portfolio-monitor/api-secrets.toml      # [app] hash_key, password_hash, session_key only
 printf '[service]\ndata_dir = "/var/lib/portfolio-monitor"\nsecrets_file = "/etc/portfolio-monitor/api-secrets.toml"\n' \
   > /etc/portfolio-monitor/api.toml && chmod 0644 /etc/portfolio-monitor/api.toml
 ```
 
-The collector reaches the internet only through `pem-egress-connect` (systemd limits the collector to loopback). It allows CONNECT to exact `host:443` pairs (OKX, Toss, Kiwoom, Upbit, SEC) and never decrypts traffic, so credentials never pass through it in clear text. Point the collector at it in `/etc/portfolio-monitor/collector.env` (create it with `install -o root -g pem -m 0640 /dev/null /etc/portfolio-monitor/collector.env`):
+The collector reaches the internet only through `pem-egress-connect`. Two layers enforce it: systemd limits the collector unit to loopback, and nftables limits the `pem` user to the proxy port (the collector refuses to start without that rule; Unix sockets to the bridges are unaffected):
+
+```
+nft add table inet pem
+nft add chain inet pem out '{ type filter hook output priority 0; }'
+nft add rule inet pem out meta skuid pem oif lo tcp dport 3128 accept
+nft add rule inet pem out meta skuid pem drop
+```
+
+The proxy allows CONNECT to exact `host:443` pairs (OKX, Toss, Kiwoom, Upbit, SEC) and never decrypts traffic, so credentials never pass through it in clear text. Point the collector at it in `/etc/portfolio-monitor/collector.env` (create it with `install -o root -g pem -m 0640 /dev/null /etc/portfolio-monitor/collector.env`):
 
 ```
 HTTPS_PROXY=http://127.0.0.1:3128
@@ -79,7 +88,7 @@ Broker keys that cannot be limited to read-only (Toss, Kiwoom) are further prote
 
 - Toss: register the server's fixed public IP under 설정 > Open API > 허용 IP 관리; calls from other IPs get 403. Reissue the client secret if it may have leaked (the old token is revoked immediately).
 - Kiwoom: register the server IP if the app-key settings offer it, and use a key dedicated to this server.
-- All: keep keys only in `secrets.toml` (owner `pem`, 0600); never on a laptop or in shell history. The collector's code allowlists exact methods and paths and the proxy allowlists hosts, so neither a code bug nor a compromised dependency can reach an order endpoint on another host; an order endpoint on the same host is blocked only by the code allowlist, which is why the IP allowlist matters.
+- All: keep keys only in `secrets.toml` (owner `pem`, 0600); never on a laptop or in shell history. The proxy only decides which `host:443` the collector may reach; it cannot see methods or paths inside TLS. Method and path limits come from the collector's own allowlists, so a compromised dependency running inside the collector could still call an order endpoint on an allowed broker host with the key it can read. That residual risk is why the broker-side IP allowlist matters and why keys live only on this host.
 
 ## 4. Scraped brokers (only after the terms decision)
 

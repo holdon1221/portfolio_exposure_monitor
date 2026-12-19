@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import stat
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -15,10 +16,18 @@ def share_with_group(path: Path) -> None:
         os.fchmod(fd, DB_MODE)
         os.close(fd)
     for file in (path, Path(f"{path}-wal"), Path(f"{path}-shm")):
-        if file.exists() and not file.is_symlink():
-            info = file.stat()
-            if info.st_uid == os.getuid() and info.st_mode & 0o777 != DB_MODE:
-                os.chmod(file, DB_MODE)
+        try:
+            fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            continue
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise PermissionError(f"{file} is not a regular single-link file")
+            if info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) != DB_MODE:
+                os.fchmod(fd, DB_MODE)
+        finally:
+            os.close(fd)
 
 
 def connect(path: Path | str, readonly: bool = False) -> sqlite3.Connection:
