@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -36,11 +37,11 @@ MIN_INTERVAL = 0.25
 TICKER_MAP_AGE = 86400
 FAILURE_BACKOFF = 600
 ATOM = "{http://www.w3.org/2005/Atom}"
-CASH_CATEGORIES = ("STIV",)
+CASH_CATEGORIES = ("STIV", "RA")
 DERIVATIVE_CATEGORIES = ("DCO", "DCR", "DE", "DFE", "DIR", "DO")
 NEW_YORK = ZoneInfo("America/New_York")
 MAX_OTHER_ASSETS = Decimal("0.05")
-PARSER_REVISION = "nport-2"
+PARSER_REVISION = "nport-3"
 RATE_RE = re.compile(r"[A-Z][A-Z0-9_.\-]{1,19}")
 TOTALS_TOLERANCE = Decimal("0.02")
 
@@ -209,29 +210,33 @@ def _notional(item: ET.Element) -> Decimal | None:
 
 
 def _index_swap(item: ET.Element) -> tuple[Decimal | None, str | None]:
+    amount, name, identifier = _index_swap_terms(item)
+    if amount is None:
+        return None, None
+    ref = hashlib.sha256(f"{identifier or ''}\x00{name}".encode()).hexdigest()[:16]
+    return amount, f"{ref} {name.replace('|', '/')[:100]}"
+
+
+def _index_swap_terms(item: ET.Element) -> tuple[Decimal | None, str | None, str | None]:
     info = _child(item, "derivativeInfo")
     swap = _child(info, "swapDeriv") if info is not None else None
     ref = _child(swap, "descRefInstrmnt") if swap is not None else None
     basket = _child(ref, "indexBasketInfo") if ref is not None else None
     if basket is None:
-        return None, None
-    name = _text(basket, "indexName")
+        return None, None, None
+    name, identifier = _text(basket, "indexName"), _text(basket, "indexIdentifier")
     receive, pay = _child(swap, "floatingRecDesc"), _child(swap, "floatingPmntDesc")
     amount, currency = _number(_text(swap, "notionalAmt")), _text(swap, "curCd")
     if not name or receive is None or pay is None or amount is None or amount <= 0 or currency != "USD":
-        return None, None
+        return None, None, None
     if any(leg.get("fixedOrFloating") != "Floating" for leg in (receive, pay)):
-        return None, None
+        return None, None, None
     rates = [leg.get("floatingRtIndex") or "" for leg in (receive, pay)]
     valid = all(r == "N/A" or (RATE_RE.fullmatch(r) and r not in ("NONE", "NULL", "NA")) for r in rates)
     if sorted(r == "N/A" for r in rates) != [False, True] or not valid:
-        return None, None
-    receives_rate, pays_rate = rates[0] != "N/A", rates[1] != "N/A"
-    if pays_rate and not receives_rate:
-        return amount, name
-    if receives_rate and not pays_rate:
-        return -amount, name
-    return None, None
+        return None, None, None
+    identifier = None if _placeholder(identifier) else identifier
+    return (amount if rates[1] != "N/A" else -amount), name, identifier
 
 
 def _placeholder(value: str | None) -> bool:
@@ -280,7 +285,7 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
             if notional is None:
                 notional, index_name = _index_swap(item)
                 if notional is not None:
-                    name_prefix = INDEX_SWAP + index_name[:120] + " | "
+                    name_prefix = INDEX_SWAP + index_name + " | "
             if notional is None:
                 name_prefix = UNMAPPED
         else:

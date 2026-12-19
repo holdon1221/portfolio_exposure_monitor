@@ -349,7 +349,8 @@ class Composer:
             swap_ref = r["kind"] == "derivative" and (r["raw_name"] or "").startswith(INDEX_SWAP)
             instrument = InstrumentKey(r["ikind"], r["venue"], r["symbol"]) if r["ikind"] and not swap_ref else None
             if swap_ref:
-                instrument = InstrumentKey("index", "SWAP", r["raw_name"][len(INDEX_SWAP):].split(" | ")[0][:60])
+                ref, _, label = r["raw_name"][len(INDEX_SWAP):].split(" | ")[0].partition(" ")
+                instrument = InstrumentKey("index", "SWAP", f"{label[:40]} [{ref}]")
             mapped = self._isins.get(r["component_key"]) if instrument is None and r["kind"] != "cash" else None
             if mapped is not None:
                 instrument = mapped[0]

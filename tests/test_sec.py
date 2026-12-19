@@ -538,7 +538,7 @@ def test_index_total_return_swaps_are_parsed_with_direction():
         doc = DOC.replace(b"</invstOrSecs>", swap_item(rec, pay).encode() + b"</invstOrSecs>")
         swap = next(h for h in parse_nport(doc)[1].holdings if h.raw_name.startswith("[index swap] "))
         assert (swap.kind, swap.notional, swap.market_value) == ("derivative", D(1600) * sign, D(5))
-        assert swap.raw_name.startswith("[index swap] Synthetic Health Index")
+        assert swap.raw_name.split(" | ")[0][30:] == "Synthetic Health Index"
     for bad in (swap_item("N/A", "N/A"), swap_item("A", "B"), swap_item(currency="EUR"), swap_item(notional="-5")):
         doc = DOC.replace(b"</invstOrSecs>", bad.encode() + b"</invstOrSecs>")
         swap = next(h for h in parse_nport(doc)[1].holdings if "TRS" in (h.raw_name or ""))
@@ -591,5 +591,29 @@ def test_swap_rates_index_identity_and_merge_by_index():
                                                                     'curCd="USD" fixedOrFloating="Floating" '
                                                                     'floatingRtIndex="N/A"')
     rows = parse_nport(DOC.replace(b"</invstOrSecs>", (a + b).encode() + b"</invstOrSecs>"))[1].holdings
-    swaps = sorted((h.raw_name.split(" | ")[0], h.notional) for h in rows if h.component_key.startswith("US00000000Q1"))
-    assert swaps == [("[index swap] Other Index", D(-1600)), ("[index swap] Synthetic Health Index", D(1600))]
+    swaps = sorted((h.raw_name.split(" | ")[0][30:], h.notional) for h in rows
+                   if h.component_key.startswith("US00000000Q1"))
+    assert swaps == [("Other Index", D(-1600)), ("Synthetic Health Index", D(1600))]
+
+
+def test_index_identity_uses_identifier_and_full_name():
+    def doc(*items):
+        return DOC.replace(b"</invstOrSecs>", "".join(items).encode() + b"</invstOrSecs>")
+    base = swap_item().replace("<identifiers></identifiers>", '<identifiers><isin value="US00000000Q1"/></identifiers>')
+    other_id = base.replace("<indexIdentifier>X</indexIdentifier>", "<indexIdentifier>Y</indexIdentifier>")
+    long_a = base.replace("Synthetic Health Index", "L" * 130 + "A")
+    long_b = base.replace("Synthetic Health Index", "L" * 130 + "B")
+    for pair in ((base, other_id), (long_a, long_b)):
+        rows = [h for h in parse_nport(doc(*pair))[1].holdings if h.component_key.startswith("US00000000Q1")]
+        assert len(rows) == 2 and all(h.notional == D(1600) for h in rows)
+        assert len({h.raw_name.split(" | ")[0] for h in rows}) == 2
+    piped = base.replace("Synthetic Health Index", "Alpha | Beta")
+    swap = next(h for h in parse_nport(doc(piped))[1].holdings if h.component_key.startswith("US00000000Q1"))
+    assert swap.raw_name.split(" | ")[0].endswith("Alpha / Beta")
+
+
+def test_repurchase_agreements_are_cash():
+    repo_row = item("Repo", "RA", "50", "5", None, None, None, "Long")
+    doc = DOC.replace(b"<totAssets>1010</totAssets>", b"<totAssets>1060</totAssets>")
+    holdings = parse_nport(doc.replace(b"</invstOrSecs>", repo_row.encode() + b"</invstOrSecs>"))[1].holdings
+    assert next(h for h in holdings if (h.raw_name or "").startswith("Repo")).kind == "cash"
