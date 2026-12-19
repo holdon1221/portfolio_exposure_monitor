@@ -252,3 +252,11 @@ def test_bridge_check_rejects_api_exception_and_shared_sets():
                            replies_required=False)
     assert not firewall_ok({"nftables": [CHAIN, shared, b_accept, b_drop]}, "pem-x", 997, 8081,
                            replies_required=False)
+
+
+def test_named_set_references_are_not_assumed_foreign():
+    from portfolio_monitor.adapters.egress_connect import firewall_ok
+    b_accept = _rule(_match("skuid", 997), _match("oif", "lo"), _match("dport", 8081), {"accept": None})
+    b_drop = _rule(_match("skuid", 997), {"drop": None})
+    named = _rule(_match("skuid", "@trusted"), {"accept": None})
+    assert not firewall_ok({"nftables": [CHAIN, named, b_accept, b_drop]}, "pem-x", 997, 8081, replies_required=False)

@@ -357,8 +357,10 @@ def _evaluate_event(conn, event, now: datetime) -> None:
     if current == "confirmed":
         confirmed = [o for o in observations if o["kind"] == "confirmed"][-1]
         evidence = json.loads(confirmed["evidence"])
-        superseded = conn.execute("""SELECT 1 FROM etf_versions WHERE supersedes_version_id = ?
-                                     AND completeness != 'failed' AND recorded_at <= ?""",
+        superseded = conn.execute("""SELECT 1 FROM etf_versions c JOIN etf_versions v
+                                     ON v.version_id = c.supersedes_version_id AND v.origin = c.origin
+                                     WHERE c.supersedes_version_id = ?
+                                     AND c.completeness != 'failed' AND c.recorded_at <= ?""",
                                   (evidence.get("version_id"), iso(now))).fetchone()
         if superseded is None:
             return
@@ -381,7 +383,8 @@ def _evaluate_event(conn, event, now: datetime) -> None:
         for version in conn.execute(
                 """SELECT * FROM etf_versions v WHERE etf_id = ? AND completeness != 'failed' AND as_of_date >= ?
                      AND recorded_at <= ? AND NOT EXISTS (SELECT 1 FROM etf_versions c
-                       WHERE c.supersedes_version_id = v.version_id AND c.completeness != 'failed'
+                       WHERE c.supersedes_version_id = v.version_id AND c.origin = v.origin
+                         AND c.completeness != 'failed'
                          AND c.recorded_at <= ?)
                    ORDER BY as_of_date, recorded_at, version_id""",
                 (fund["instrument_id"], effective.date().isoformat(), iso(now), iso(now))).fetchall():

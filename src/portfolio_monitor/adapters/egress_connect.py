@@ -130,7 +130,8 @@ def firewall_ok(ruleset: dict, user: str, uid: int, port: int, replies_required:
         listed = target.get("set") if isinstance(target, dict) else target if isinstance(target, list) else None
         ours = target is not None and (target in (user, uid) or (listed is not None and any(
             v in (user, uid) for v in listed)))
-        other = target is not None and not ours and isinstance(target, (str, int))
+        other = target is not None and not ours and (isinstance(target, int) or (
+            isinstance(target, str) and not target.startswith("@")))
         if ours and matches == {"skuid": matches["skuid"], "oif": "lo", "tcp/dport": port} \
                 and verdicts == ["accept"] and not allowed:
             allowed = True

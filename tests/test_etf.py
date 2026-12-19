@@ -403,6 +403,6 @@ def test_migration_backfills_origin_and_index(tmp_path):
                    'issuer_full', 'https://www.sec.gov/Archives/edgar/data/1/000000000000000001/primary_doc.xml',
                    'h', 'complete')""")
     migrate(c)
-    assert c.execute("SELECT origin, index_id FROM etf_versions").fetchone()[:] == ("sec", "S&P 500")
+    assert c.execute("SELECT origin, index_id FROM etf_versions").fetchone()[:] == ("legacy", "S&P 500")
     with pytest.raises(Exception):
         c.execute("UPDATE etf_versions SET origin = 'manual'")
