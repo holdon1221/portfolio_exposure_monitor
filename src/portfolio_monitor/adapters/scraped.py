@@ -21,8 +21,9 @@ from portfolio_monitor.models import (
 
 BROKER_IDS = {"shinhan": "shinhansec", "mirae": "miraeasset"}
 CATEGORIES = {"domestic_stock", "foreign_stock", "fund", "retirement", "financial_product", "cash", "cma", "unknown"}
-AMOUNT_RE = re.compile(r"([+-]?)([0-9]+(?:\.[0-9]+)?)")
-UNIT_RE = re.compile(r"(원|주|좌|%|[A-Z]{3})$")
+NUMBER_RE = re.compile(r"([+-]?)((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?)")
+KRW_UNITS = ("원", "KRW")
+QUANTITY_UNITS = ("주", "좌")
 KR_CODE_RE = re.compile(r"A?([0-9A-Z]{6})")
 US_CODE_RE = re.compile(r"[A-Z][A-Z0-9.\-]{0,11}")
 FUND_CODE_RE = re.compile(r"[A-Z0-9]{8,12}")
@@ -32,17 +33,23 @@ REL_TOLERANCE = Decimal("0.0005")
 BRIDGE_TIMEOUT = 150.0
 
 
-def parse_amount(raw, field: str) -> Decimal:
+def parse_amount(raw, field: str, units: tuple[str, ...] = ()) -> Decimal:
     if isinstance(raw, bool) or raw is None:
         raise ParseError("bad_number", field)
-    text = str(raw).strip().replace(",", "").replace(" ", "")
+    text = str(raw).strip().replace(" ", "")
+    if units and text.startswith("₩") and "원" in units:
+        text = text[1:]
+    for unit in units:
+        if text.endswith(unit):
+            text = text[: -len(unit)]
+            break
     negative = text.startswith("(") and text.endswith(")")
-    text = text.strip("()").lstrip("₩$")
-    text = UNIT_RE.sub("", text)
-    match = AMOUNT_RE.fullmatch(text)
-    if not match:
+    if negative:
+        text = text[1:-1]
+    match = NUMBER_RE.fullmatch(text)
+    if not match or (negative and match.group(1)):
         raise ParseError("bad_number", field)
-    value = num(match.group(1) + match.group(2), field)
+    value = num(match.group(1) + match.group(2).replace(",", ""), field)
     return -value if negative else value
 
 
@@ -89,6 +96,7 @@ class ScrapedAdapter:
         rows = accounts.get("accounts")
         if not isinstance(rows, list) or not all(isinstance(a, dict) for a in rows):
             raise ParseError("unexpected_shape")
+        self._check_broker(accounts, rows)
         matches = [a for a in rows if digits(a.get("accountNumber")) == self.account_digits]
         if not matches:
             raise ProviderError("account_not_found")
@@ -100,12 +108,18 @@ class ScrapedAdapter:
         items = holdings.get("holdings")
         if not isinstance(items, list) or not all(isinstance(h, dict) for h in items):
             raise ParseError("unexpected_shape")
+        self._check_broker(holdings, items)
         received_at = self.clock()
         return self._build(account, [h for h in items if digits(h.get("accountNumber")) == self.account_digits],
                            requested_at, received_at)
 
+    def _check_broker(self, response: dict, rows: list[dict]) -> None:
+        if response.get("brokerId") != self.broker or any(r.get("brokerId") != self.broker for r in rows):
+            raise ProviderError("broker_mismatch")
+
     def _build(self, account: dict, items: list[dict], requested_at, received_at) -> AccountFetch:
-        total = parse_amount(account.get("totalAssetRaw"), "totalAssetRaw")
+        total = parse_amount(account.get("totalAssetRaw"), "totalAssetRaw", KRW_UNITS)
+        foreign_ok = True
         cash: dict[str, Decimal] = {}
         positions: list[Position] = []
         itemized = Decimal(0)
@@ -114,19 +128,22 @@ class ScrapedAdapter:
             category = holding.get("category")
             if category not in CATEGORIES:
                 raise ParseError("unexpected_item")
-            value = parse_amount(holding.get("evaluationAmountRaw"), "evaluationAmountRaw")
+            value = parse_amount(holding.get("evaluationAmountRaw"), "evaluationAmountRaw", KRW_UNITS)
             itemized += value
             if category == "cash":
                 cash["KRW"] = cash.get("KRW", Decimal(0)) + value
                 raw_items.append({"category": category, "value": str(value)})
                 continue
             instrument, currency = _instrument(holding)
-            quantity = (parse_amount(holding["quantityRaw"], "quantityRaw")
+            quantity = (parse_amount(holding["quantityRaw"], "quantityRaw", QUANTITY_UNITS)
                         if holding.get("quantityRaw") not in (None, "") else None)
             if quantity is None and category not in ("cma", "financial_product", "unknown"):
                 raise ParseError("missing_quantity")
-            price = (parse_amount(holding["currentPriceRaw"], "currentPriceRaw")
+            price_units = KRW_UNITS if currency == "KRW" else (currency,)
+            price = (parse_amount(holding["currentPriceRaw"], "currentPriceRaw", price_units)
                      if holding.get("currentPriceRaw") not in (None, "") else None)
+            if currency != "KRW":
+                foreign_ok = foreign_ok and self._krw_consistent(holding, value, currency)
             key = f"{category}:{instrument.symbol}:{currency}"
             positions.append(Position(
                 position_key=key,
@@ -146,7 +163,8 @@ class ScrapedAdapter:
             raise ParseError("duplicate_item")
         remainder = total - itemized
         checks = {
-            "itemized_not_above_total": remainder >= -max(TOLERANCE, abs(total) * REL_TOLERANCE),
+            "itemized_matches_total": abs(remainder) <= max(TOLERANCE, abs(total) * REL_TOLERANCE),
+            "foreign_values_in_krw": foreign_ok,
             "all_quantities_reported": all(p.extra["quantity_reported"] for p in positions),
             "all_instruments_resolved": all(p.extra["resolution"] == "resolved" for p in positions),
         }
@@ -166,10 +184,20 @@ class ScrapedAdapter:
                 "reconciliation": checks,
                 "non_holding_remainder_krw": remainder,
                 "nav_rule_confirmed": self.nav_confirmed,
-                "nav_rule": "broker account total via Oh-My-Stock-MCP; holdings itemized in KRW; the non-holding "
-                            "remainder is reported separately and never labelled cash; PROXY only after G0a",
+                "nav_rule": "broker account total via Oh-My-Stock-MCP; holdings itemized in KRW (foreign rows "
+                            "checked against native value x fx); a remainder beyond tolerance keeps NAV "
+                            "indeterminate and is Unknown data, never cash; PROXY only after G0a",
             },
         )
+
+    @staticmethod
+    def _krw_consistent(holding: dict, value_krw: Decimal, currency: str) -> bool:
+        native_raw, fx_raw = holding.get("nativeEvaluationAmountRaw"), holding.get("fxRateRaw")
+        if native_raw in (None, "") or fx_raw in (None, ""):
+            return False
+        native = parse_amount(native_raw, "nativeEvaluationAmountRaw", (currency,))
+        fx = parse_amount(fx_raw, "fxRateRaw", KRW_UNITS)
+        return fx > 0 and abs(native * fx - value_krw) <= max(TOLERANCE, abs(value_krw) * REL_TOLERANCE)
 
     async def aclose(self) -> None:
         return None
