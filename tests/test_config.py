@@ -105,3 +105,53 @@ def test_parent_cycles_rejected_and_parents_first(tmp_path):
     cyclic = parent.replace('secret = "a"\n', f'secret = "a"\nparent = "{b}"\n')
     with pytest.raises(ConfigError):
         load_settings(write(tmp_path / "d.toml", settings_text(child + cyclic)))
+
+
+def test_import_env_writes_private_secrets_without_printing_values(tmp_path, capsys):
+    import stat as st
+
+    from portfolio_monitor.config import load_secrets, read_private_toml, secrets_main
+    env = tmp_path / "source.env"
+    env.write_text("# synthetic\nOKX_BTC_API_KEY=synthetic-key-1\nOKX_BTC_SECRET_KEY='synthetic-secret-1'\n"
+                   "OKX_BTC_PASSPHRASE=\"pass phrase\"\nexport TOSS_CLIENT_ID=synthetic-client\n"
+                   "TOSS_CLIENT_SECRET=synthetic-client-secret\n")
+    target = tmp_path / "private" / "secrets.toml"
+    assert secrets_main(["import-env", "--env", str(env), "--secrets", str(target)]) == 0
+    out = capsys.readouterr().out
+    assert "synthetic" not in out and "pass phrase" not in out
+    assert out.splitlines() == ["[okx_btc] api_key, passphrase, secret_key", "[toss] client_id, client_secret"]
+    assert st.S_IMODE(target.stat().st_mode) == 0o600 and st.S_IMODE(target.parent.stat().st_mode) == 0o700
+    data = load_secrets(target)
+    assert data["okx_btc"] == {"api_key": "synthetic-key-1", "secret_key": "synthetic-secret-1",
+                               "passphrase": "pass phrase"}
+    assert data["toss"]["client_id"] == "synthetic-client" and len(data["app"]["hash_key"]) >= 32
+    hash_key = data["app"]["hash_key"]
+    env.write_text("OKX_ETH_API_KEY=synthetic-key-2\n")
+    assert secrets_main(["import-env", "--env", str(env), "--secrets", str(target)]) == 0
+    data = read_private_toml(target)
+    assert data["app"]["hash_key"] == hash_key and data["okx_btc"]["api_key"] == "synthetic-key-1"
+    assert data["okx_eth"] == {"api_key": "synthetic-key-2"}
+
+
+@pytest.mark.parametrize("line", ["OKX_BTC_TOKEN=v4lue9", "APP_API_KEY=v4lue9", "lower_api_key=v4lue9", "NOEQUALS",
+                                  "OKX_API_KEY="])
+def test_import_env_rejects_unmappable_lines(tmp_path, capsys, line):
+    from portfolio_monitor.config import secrets_main
+    env = tmp_path / "e.env"
+    env.write_text(line + "\n")
+    assert secrets_main(["import-env", "--env", str(env), "--secrets", str(tmp_path / "s" / "secrets.toml")]) == 2
+    assert "v4lue9" not in capsys.readouterr().err
+    assert not (tmp_path / "s" / "secrets.toml").exists()
+
+
+def test_import_env_requires_private_directory(tmp_path):
+    import os
+
+    from portfolio_monitor.config import ConfigError, import_env
+    env = tmp_path / "e.env"
+    env.write_text("TOSS_CLIENT_ID=synthetic\n")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    os.chmod(shared, 0o755)
+    with pytest.raises(ConfigError):
+        import_env(env, shared / "secrets.toml")
