@@ -10,6 +10,7 @@ import signal
 import sys
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import httpx
@@ -35,6 +36,7 @@ WARM_WINDOW = timedelta(days=8)
 EPSILON = timedelta(microseconds=1)
 CALENDAR_INTERVAL = timedelta(hours=1)
 DISK_FREE_FRACTION = 0.05
+RESIDUAL_TOLERANCE = Decimal("0.01")
 log = logging.getLogger("portfolio_monitor.collector")
 
 
@@ -175,6 +177,14 @@ class Collector:
         for account_id, state in snap.accounts.items():
             if state["status"] == "fresh" and state.get("nav_quality") != "indeterminate":
                 repo.resolve_alert(self.conn, f"missing:{account_id}", self.clock())
+            nav = state.get("nav_krw")
+            large = [r["path"] for r in state.get("residuals", ())
+                     if nav and abs(r["krw"]) > abs(nav) * RESIDUAL_TOLERANCE]
+            if large:
+                repo.raise_alert(self.conn, f"residual:{account_id}", "warning",
+                                 f"ETF valuation residual above tolerance on {len(large)} position(s)", self.clock())
+            elif state.get("nav_krw") is not None:
+                repo.resolve_alert(self.conn, f"residual:{account_id}", self.clock())
         return True
 
     def check_disk(self, now: datetime) -> None:

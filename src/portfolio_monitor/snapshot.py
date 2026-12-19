@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from portfolio_monitor.classification.resolver import classifier_at
 from portfolio_monitor.config import AccountConfig
-from portfolio_monitor.etf.versions import Composer, component_keys, latest_version_recorded
+from portfolio_monitor.etf.versions import Composer, component_keys
 from portfolio_monitor.exposure.aggregate import aggregate
 from portfolio_monitor.exposure.valuation import AccountValuation, value_account
 from portfolio_monitor.market.book import QuoteBook
@@ -66,7 +66,6 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
     inputs.extend(refs)
     if compose is None:
         compose = Composer(conn, market, boundary, knowledge)
-        recorded.append(latest_version_recorded(conn, knowledge))
     if quotes_recorded is not None:
         recorded.append(quotes_recorded)
     classify = classifier_at(conn, boundary, knowledge)
@@ -80,8 +79,11 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
         state["unvalued"] = valuation.unvalued
         state["flags"] = valuation.flags
         state["residual_krw"] = sum((r for _, r in valuation.residuals), Decimal(0))
+        state["residuals"] = [{"path": "/".join(path), "krw": r} for path, r in valuation.residuals]
     inputs.extend(("classification", ref) for ref in sorted(classify.used))
-    inputs.extend(("etf_version", ref) for ref in sorted(getattr(compose, "used", ()), key=int))
+    if isinstance(compose, Composer):
+        inputs.extend(("etf_version", ref) for ref in sorted(compose.used, key=int))
+        recorded.append(compose.recorded)
     recorded.append(repo.latest_classification_recorded(conn, knowledge))
     missing = sorted(a for a, s in states.items() if s["status"] == "missing")
     indeterminate = sorted(a for a, s in states.items() if s.get("nav_quality") == "indeterminate")
@@ -103,6 +105,7 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
     portfolio["unvalued"] = unvalued
     portfolio["nav_complete"] = complete
     portfolio["ratios_defined"] = ratios_defined
+    portfolio["etf_flags"] = sorted(compose.flags) if isinstance(compose, Composer) else []
     exposures = {"*": portfolio}
     for account_id, state in states.items():
         if account_id not in valuations:
