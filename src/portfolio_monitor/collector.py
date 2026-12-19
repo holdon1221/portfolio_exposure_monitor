@@ -187,13 +187,13 @@ class Collector:
         if self.sec is None:
             self.sec = SecClient(agent)
         try:
-            results = await collect(self.conn, self.sec, self.registry, now)
+            results = await collect(self.conn, self.sec, self.registry, self.clock)
         except (SecError, ProviderError, httpx.HTTPError, PermissionError, sqlite3.Error, KeyError,
                 ValueError) as exc:
             repo.raise_alert(self.conn, "sec:holdings", "warning",
                              f"SEC holdings collection failed ({getattr(exc, 'code', type(exc).__name__)})", now)
             return
-        bad = sorted(k for k, s in results.items() if s == "not_found" or s.startswith(("failed", "deferred")))
+        bad = sorted(k for k, s in results.items() if s == "not_found" or s.startswith("failed"))
         if bad:
             repo.raise_alert(self.conn, "sec:holdings", "warning",
                              f"SEC holdings unavailable or rejected for {', '.join(bad)}", now)
