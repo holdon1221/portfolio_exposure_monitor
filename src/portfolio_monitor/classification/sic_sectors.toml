@@ -17,18 +17,10 @@ industry_group = "Semiconductors & Equipment"
 industry = "Semiconductor Devices"
 
 [[sic]]
-code = "3826"
-sector = "Health Care"
-industry_group = "Pharmaceuticals & Biotechnology"
-industry = "Life Science Tools"
-sub_industry = "Life Science Tools & Services"
-
-[[sic]]
 code = "3841"
 sector = "Health Care"
 industry_group = "Health Care Equipment & Services"
 industry = "Medical Devices"
-sub_industry = "Medical Devices"
 
 [[sic]]
 code = "3842"
