@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal as D
 
 import httpx
@@ -315,6 +315,101 @@ def test_manual_row_with_same_url_does_not_hide_sec_filing(tmp_path):
     registry = {IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
     client = SecClient(AGENT, transport=transport([]))
     assert asyncio.run(collect(conn, client, registry, lambda: NOW)) == {"stock:US:IVV": "new"}
+
+
+def test_discover_held_funds_only(tmp_path):
+    from portfolio_monitor.etf.sec import discover
+    held = [IVV, K("stock", "US", "NOTAFUND"), K("stock", "XKRX", "005930"), K("asset", "CRYPTO", "BTC")]
+    client = SecClient(AGENT, transport=transport([]))
+    found, failure = asyncio.run(discover(client, {}, held))
+    assert failure is None and list(found) == [IVV] and found[IVV].source_ref == "IVV"
+    assert asyncio.run(discover(client, {IVV: found[IVV]}, held)) == ({}, None)
+    broken = SecClient(AGENT, transport=httpx.MockTransport(lambda r: httpx.Response(503)))
+    found, failure = asyncio.run(discover(broken, {}, held))
+    assert found == {} and failure.startswith("failed:")
+
+
+def test_collector_registers_discovered_funds(tmp_path, monkeypatch):
+    from portfolio_monitor.collector import Collector
+    from portfolio_monitor.config import AccountConfig, Settings
+    from portfolio_monitor.market.book import QuoteBook
+    from portfolio_monitor.models import AccountFetch, CashQuality, FetchStatus, NavQuality, Position
+
+    monkeypatch.setenv("PEM_SEC_USER_AGENT", AGENT)
+    conn = connect(tmp_path / "c.db")
+    migrate(conn)
+    account = AccountConfig(id="dddddddd-dddd-4ddd-8ddd-dddddddddddd", provider="toss", type="brokerage", label="T",
+                            secret="t")
+    repo.register_account(conn, account, NOW)
+    fetch = AccountFetch(account_id=account.id, status=FetchStatus.OK, requested_at=NOW, received_at=NOW, cash={},
+                         cash_quality=CashQuality.EXACT, nav_quality=NavQuality.EXACT,
+                         positions=[Position("p", IVV, D(1))])
+    repo.record_fetch(conn, fetch, NOW, 0, NOW)
+    ticks = iter(NOW + timedelta(seconds=30 * i) for i in range(1, 100))
+    c = Collector(Settings(data_dir=tmp_path, secrets_file=tmp_path / "s.toml", accounts=(account,)), conn, {}, None,
+                  None, QuoteBook(), clock=lambda: next(ticks))
+    c.registry = {}
+    c.sec = SecClient(AGENT, transport=transport([]))
+    asyncio.run(c.refresh_sec(NOW))
+    assert conn.execute("SELECT COUNT(*) FROM etf_versions").fetchone()[0] == 1
+    row = conn.execute("SELECT valid_from, recorded_at FROM classifications WHERE fund = 1").fetchone()
+    assert row[0] > iso(NOW) and row[1] > iso(NOW)
+
+
+def test_ticker_map_refreshes_after_a_day(monkeypatch):
+    import portfolio_monitor.etf.sec as sec
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(200, content=TICKERS)
+
+    client = SecClient(AGENT, transport=httpx.MockTransport(handler))
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(sec, "monotonic", lambda: clock["t"])
+    asyncio.run(client.series_for("IVV"))
+    asyncio.run(client.series_for("IVV"))
+    clock["t"] += sec.TICKER_MAP_AGE + 1
+    asyncio.run(client.series_for("IVV"))
+    assert len(calls) == 2
+
+
+def test_discovery_stops_after_first_lookup_failure():
+    from portfolio_monitor.etf.sec import discover
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(503)
+
+    held = [K("stock", "US", s) for s in ("AAA", "BBB", "CCC")]
+    found, failure = asyncio.run(discover(SecClient(AGENT, transport=httpx.MockTransport(handler)), {}, held))
+    assert found == {} and failure and len(calls) == 1
+
+
+def test_sec_job_does_not_block_market_refresh(tmp_path, monkeypatch):
+    from portfolio_monitor.collector import Collector
+    from portfolio_monitor.config import Settings
+    from portfolio_monitor.market.book import QuoteBook
+
+    conn = connect(tmp_path / "c.db")
+    migrate(conn)
+    c = Collector(Settings(data_dir=tmp_path, secrets_file=tmp_path / "s.toml", accounts=()), conn, {}, None, None,
+                  QuoteBook(), clock=lambda: NOW)
+    started = asyncio.Event()
+
+    async def slow(now):
+        started.set()
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(c, "refresh_sec", slow)
+
+    async def run():
+        await asyncio.wait_for(c.refresh_market(), 5)
+        await asyncio.wait_for(started.wait(), 5)
+        c.sec_task.cancel()
+
+    asyncio.run(run())
 
 
 def test_mapped_and_unmapped_legs_stay_separate():
