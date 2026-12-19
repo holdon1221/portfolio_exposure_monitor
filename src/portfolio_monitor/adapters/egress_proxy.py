@@ -87,21 +87,39 @@ class EgressPolicy:
             self.rules = parse_policy(Path(path).read_text(encoding="utf-8"))
 
     def _deny(self, flow: http.HTTPFlow, what: str) -> None:
+        try:
+            what = f"{what} {flow.request.method} {flow.request.scheme}://{flow.request.host}:{flow.request.port}" \
+                   f"{urlsplit(flow.request.path).path}"
+        except Exception:
+            what = f"{what} unparsable"
         log.warning("egress denied %s", what)
         flow.response = http.Response.make(403, b"blocked by egress policy", {"content-type": "text/plain"})
 
     def http_connect(self, flow: http.HTTPFlow) -> None:
-        if not host_allowed(self.rules, flow.request.host, flow.request.port):
-            self._deny(flow, f"CONNECT {flow.request.host}:{flow.request.port}")
+        try:
+            ok = host_allowed(self.rules, flow.request.host, flow.request.port)
+        except Exception:
+            ok = False
+        if not ok:
+            self._deny(flow, "CONNECT")
 
     def requestheaders(self, flow: http.HTTPFlow) -> None:
-        req = flow.request
-        path = urlsplit(req.path).path
-        if "upgrade" in req.headers or not request_allowed(self.rules, req.method, req.scheme, req.host, req.port,
-                                                            path):
-            self._deny(flow, f"{req.method} {req.scheme}://{req.host}:{req.port}{path}")
+        try:
+            req = flow.request
+            ok = "upgrade" not in req.headers and request_allowed(
+                self.rules, req.method, req.scheme, req.host, req.port, urlsplit(req.path).path)
+        except Exception:
+            ok = False
+        if not ok:
+            self._deny(flow, "request")
 
     def websocket_start(self, flow: http.HTTPFlow) -> None:
+        flow.kill()
+
+    def tcp_start(self, flow) -> None:
+        flow.kill()
+
+    def udp_start(self, flow) -> None:
         flow.kill()
 
 
