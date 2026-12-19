@@ -289,6 +289,7 @@ class Composer:
     knowledge: datetime
     carried_forward: Callable[[sqlite3.Row], bool] = lambda version: False
     used: set[str] = field(default_factory=set)
+    isins_used: set[str] = field(default_factory=set)
     flags: set[str] = field(default_factory=set)
     recorded: datetime | None = None
     _cache: dict = field(default_factory=dict)
@@ -296,7 +297,7 @@ class Composer:
 
     def __call__(self, key: InstrumentKey) -> Composition | None:
         if self._isins is None:
-            self._isins = repo.isin_keys(self.conn)
+            self._isins = repo.isin_rows(self.conn, self.knowledge)
         if key not in self._cache:
             self._cache[key] = self._build(key)
         return self._cache[key]
@@ -336,8 +337,14 @@ class Composer:
         net_assets, currency = _dec(version["fund_net_assets"]), version["currency"]
         components = []
         for r in rows:
-            instrument = InstrumentKey(r["ikind"], r["venue"], r["symbol"]) if r["ikind"] else \
-                self._isins.get(r["component_key"]) or InstrumentKey("unresolved", "ETF", r["component_key"])
+            instrument = InstrumentKey(r["ikind"], r["venue"], r["symbol"]) if r["ikind"] else None
+            mapped = self._isins.get(r["component_key"]) if instrument is None and r["kind"] != "cash" else None
+            if mapped is not None and mapped[0] is not None:
+                instrument = mapped[0]
+                self.isins_used.add(f"{r['component_key']}@{mapped[1]}")
+                recorded = parse_iso(mapped[1])
+                self.recorded = recorded if self.recorded is None else max(self.recorded, recorded)
+            instrument = instrument or InstrumentKey("unresolved", "ETF", r["component_key"])
             derivative = r["kind"] == "derivative"
             marker = derivative and (r["raw_name"] or "").startswith(UNMAPPED)
             exposure, physical = weights(r["kind"], _dec(r["weight"]), _dec(r["market_value"]), _dec(r["notional"]),
@@ -381,7 +388,7 @@ def component_keys(conn: sqlite3.Connection, held: set[InstrumentKey], boundary:
                    knowledge: datetime) -> set[InstrumentKey]:
     found: set[InstrumentKey] = set()
     frontier = set(held)
-    isins = repo.isin_keys(conn)
+    isins = repo.isin_keys(conn, knowledge)
     for _ in range(MAX_DEPTH):
         nxt = set()
         for etf in frontier:

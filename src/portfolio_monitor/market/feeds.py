@@ -241,7 +241,7 @@ LISTING_MARKETS = {"NYSE": "US", "NASDAQ": "US", "AMEX": "US", "KOSPI": "XKRX", 
 ISIN_RE = re.compile(r"[A-Z]{2}[A-Z0-9]{9}[0-9]")
 
 
-async def toss_listings(adapter: TossAdapter) -> dict[str, tuple[str, str]]:
+async def toss_listings(adapter: TossAdapter) -> dict[str, tuple[str, str] | None]:
     found: dict[str, tuple[str, str]] = {}
     for market, venue in LISTING_MARKETS.items():
         result = (await adapter.get(STOCKS_ALL, {"market": market, "status": "ACTIVE"}))["result"]
@@ -260,7 +260,7 @@ async def toss_listings(adapter: TossAdapter) -> dict[str, tuple[str, str]]:
                     found[isin] = None
                 elif isin not in found:
                     found[isin] = (venue, symbol)
-    return {isin: value for isin, value in found.items() if value is not None}
+    return found
 
 
 def sector_path(sectors: dict, sid: str) -> str | None:

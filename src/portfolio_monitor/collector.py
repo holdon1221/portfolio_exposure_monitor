@@ -190,7 +190,13 @@ class Collector:
 
     async def refresh_sectors(self) -> None:
         try:
-            repo.save_isin_map(self.conn, await toss_listings(self.toss_market), self.clock())
+            try:
+                repo.save_isin_map(self.conn, await toss_listings(self.toss_market), self.clock())
+                repo.resolve_alert(self.conn, "listings:toss", self.clock())
+            except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError, sqlite3.Error) as exc:
+                repo.raise_alert(self.conn, "listings:toss", "warning",
+                                 f"Toss listings refresh failed ({getattr(exc, 'code', type(exc).__name__)})",
+                                 self.clock())
             sectors, members = await toss_sectors(self.toss_market)
             now = self.clock()
             positions = repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now)
