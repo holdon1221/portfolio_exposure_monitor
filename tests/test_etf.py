@@ -488,3 +488,15 @@ def test_unmarked_holdings_keep_their_previous_digest():
             _text(parsed.shares_outstanding), _text(parsed.fund_close), parsed.currency, _text(parsed.multiple),
             iso(parsed.effective_at) if parsed.effective_at else None]
     assert _digest(parsed) == hashlib.sha256(dumps([head, rows]).encode()).hexdigest()
+
+
+def test_balancing_rows_resolve_to_unitemized_keys(conn):
+    parsed = Parsed(DAY, "issuer_full", [_q(market_value=D(1100)),
+                                         Holding("other-liabilities", "cash", None, market_value=D(-100)),
+                                         Holding("USD", "cash", None, market_value=D(0))],
+                    fund_net_assets=D(1000), currency="USD")
+    store(conn, parsed, T0)
+    comp = composer(conn, {}, OPEN)(FUND)
+    cash = {c.key for c in comp.components if c.kind == "cash"}
+    assert K("unitemized", "ETF", "other-liabilities") in cash
+    assert all(k.kind != "unitemized" for k in cash - {K("unitemized", "ETF", "other-liabilities")})

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from portfolio_monitor.exposure.lookthrough import CASH, EQUITY, ETF_CASH, NON_RISK, STABLECOINS, UNKNOWN, Leaf, worst
+from portfolio_monitor.exposure.lookthrough import CASH, EQUITY, ETF_CASH, ETF_UNITEMIZED, NON_RISK, STABLECOINS, UNKNOWN, \
+    Leaf, worst
 
 DIMENSIONS = ("asset_class", "sector", "industry_group", "industry", "sub_industry", "entity")
 LEVELS = ("sector", "industry_group", "industry", "sub_industry")
@@ -78,6 +79,8 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
             "gross_pct": _ratio(long + short, ratio_nav),
             "cash": sum((leaf.exposure for leaf in leaves if leaf.classification.asset_class == CASH), ZERO),
             "etf_cash": sum((leaf.exposure for leaf in leaves if leaf.classification.asset_class == ETF_CASH), ZERO),
+            "etf_unitemized": sum((leaf.exposure for leaf in leaves
+                                   if leaf.classification.asset_class == ETF_UNITEMIZED), ZERO),
             "stablecoins": sum((leaf.exposure for leaf in risk if leaf.classification.asset_class == STABLECOINS),
                                ZERO),
         },
