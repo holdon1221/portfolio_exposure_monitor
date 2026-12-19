@@ -23,17 +23,19 @@ A, B, C, E = K("stock", "US", "AAA"), K("stock", "US", "BBB"), K("stock", "US", 
 
 
 def company_feed(cik, sic):
-    sic_xml = f"<assigned-sic>{sic}</assigned-sic>" if sic else ""
+    sic_xml = f"<assigned-sic>{sic}</assigned-sic>" if sic is not None else ""
     return (f'<?xml version="1.0" encoding="ISO-8859-1"?><feed xmlns="http://www.w3.org/2005/Atom">'
             f"<company-info>{sic_xml}<cik>{cik}</cik></company-info></feed>").encode()
 
 
 def test_company_feed_parsing():
     assert parse_company_sic(company_feed("0000000001", "2834"), "0000000001") == "2834"
-    assert parse_company_sic(company_feed("0000000001", ""), "0000000001") is None
-    assert parse_company_sic(company_feed("0000000001", "28X4"), "0000000001") is None
-    with pytest.raises(SecError):
-        parse_company_sic(company_feed("0000000002", "2834"), "0000000001")
+    assert parse_company_sic(company_feed("0000000001", None), "0000000001") is None
+    for body in (company_feed("0000000001", "28X4"), company_feed("0000000002", "2834"),
+                 b'<html><body>maintenance</body></html>',
+                 b'<feed xmlns="http://www.w3.org/2005/Atom"><title>x</title></feed>'):
+        with pytest.raises(SecError):
+            parse_company_sic(body, "0000000001")
 
 
 def test_shipped_sic_mapping_and_validation(tmp_path):
@@ -82,7 +84,7 @@ def test_sic_rows_rank_below_toss_and_take_over_when_toss_revokes(tmp_path):
     sync_toss(conn, {}, {A: "not_in_toss_sectors"}, later, TAX.version)
     sync_toss(conn, sic, {}, later, TAX.version, source="sec_sic", enqueue=False)
     current = repo.classifications_at(conn, later, later)[("stock", "US", "AAA")]
-    assert current["source"] == "sec_sic" and current["sub_industry"] == "Medical Devices"
+    assert current["source"] == "sec_sic" and current["industry"] == "Medical Devices"
     assert conn.execute("SELECT COUNT(*) FROM reclassification_queue").fetchone()[0] == 0
     sync_toss(conn, {}, {A: "no_sic_classification"}, later + timedelta(hours=1), TAX.version, source="sec_sic",
               enqueue=False)
@@ -137,11 +139,26 @@ def test_collector_sic_refresh_keeps_rows_on_transient_failure(tmp_path, monkeyp
     stub = SimpleNamespace(conn=conn, taxonomy=TAX, clock=lambda: NOW,
                            sec=SecClient(AGENT, transport=sec_transport([], companies, "3841")))
     asyncio.run(Collector.refresh_sic(stub, {A: "not_in_toss_sectors"}, {}, NOW))
-    assert repo.classifications_at(conn, NOW, NOW)[("stock", "US", "AAA")]["sub_industry"] == "Medical Devices"
+    assert repo.classifications_at(conn, NOW, NOW)[("stock", "US", "AAA")]["industry"] == "Medical Devices"
     later = NOW + timedelta(days=1)
     stub.clock = lambda: later
     stub.sec = SecClient(AGENT, transport=sec_transport([], None))
     asyncio.run(Collector.refresh_sic(stub, {A: "not_in_toss_sectors"}, {}, later))
-    assert repo.classifications_at(conn, later, later)[("stock", "US", "AAA")]["sub_industry"] == "Medical Devices"
+    assert repo.classifications_at(conn, later, later)[("stock", "US", "AAA")]["industry"] == "Medical Devices"
     alerts = conn.execute("SELECT alert_key FROM alerts WHERE resolved_at IS NULL").fetchall()
     assert [r[0] for r in alerts] == ["classification:sec_sic"]
+
+
+def test_collector_sic_rows_are_recorded_at_write_time(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from portfolio_monitor.collector import Collector
+    monkeypatch.setenv("PEM_SEC_USER_AGENT", AGENT)
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+    companies = {"0": {"cik_str": 1, "ticker": "AAA", "title": "x"}}
+    written = NOW + timedelta(minutes=2)
+    stub = SimpleNamespace(conn=conn, taxonomy=TAX, clock=lambda: written,
+                           sec=SecClient(AGENT, transport=sec_transport([], companies, "2836")))
+    asyncio.run(Collector.refresh_sic(stub, {A: "not_in_toss_sectors"}, {}, NOW))
+    assert ("stock", "US", "AAA") not in repo.classifications_at(conn, written, NOW + timedelta(minutes=1))
+    assert repo.classifications_at(conn, written, written)[("stock", "US", "AAA")]["sub_industry"] == "Biotechnology"

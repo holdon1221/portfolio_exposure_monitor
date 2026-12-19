@@ -233,10 +233,11 @@ class Collector:
                 code = await self.sec.sic_for(cik) if cik else None
                 if code:
                     codes[key] = code
-            rows = sic_rows(self.taxonomy, scope, candidates, codes, load_sic_mapping(self.taxonomy), now)
-            sync_toss(self.conn, rows, {k: "no_sic_classification" for k in scope if k not in rows}, now,
+            written = self.clock()
+            rows = sic_rows(self.taxonomy, scope, candidates, codes, load_sic_mapping(self.taxonomy), written)
+            sync_toss(self.conn, rows, {k: "no_sic_classification" for k in scope if k not in rows}, written,
                       self.taxonomy.version, source="sec_sic", enqueue=False)
-            repo.resolve_alert(self.conn, "classification:sec_sic", now)
+            repo.resolve_alert(self.conn, "classification:sec_sic", written)
         except (SecError, ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError,
                 sqlite3.Error) as exc:
             repo.raise_alert(self.conn, "classification:sec_sic", "warning",

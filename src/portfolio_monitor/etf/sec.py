@@ -165,14 +165,20 @@ def _safe_xml(body: bytes) -> ET.Element:
 
 
 def parse_company_sic(body: bytes, cik: str) -> str | None:
-    info = _safe_xml(body).find(f"{ATOM}company-info")
+    root = _safe_xml(body)
+    info = root.find(f"{ATOM}company-info") if root.tag == f"{ATOM}feed" else None
     if info is None:
-        return None
+        raise SecError("unexpected company feed format")
     found = (info.findtext(f"{ATOM}cik") or "").strip()
     if found != cik:
         raise SecError("company feed belongs to a different CIK")
-    code = (info.findtext(f"{ATOM}assigned-sic") or "").strip()
-    return code if SIC_RE.fullmatch(code) else None
+    node = info.find(f"{ATOM}assigned-sic")
+    if node is None:
+        return None
+    code = (node.text or "").strip()
+    if not SIC_RE.fullmatch(code):
+        raise SecError("malformed SIC code")
+    return code
 
 
 def parse_filing_feed(body: bytes) -> Filing | None:
