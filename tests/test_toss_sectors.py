@@ -142,8 +142,10 @@ def test_market_symbols_empty_catalog_and_mapping_shape(tmp_path):
         return asyncio.run(toss_sectors(a))
 
     one = [{"sectorId": "1", "name": "A", "depth": 0, "parentSectorId": None}]
-    with pytest.raises(ParseError):
-        run(one, {"KR": [{"symbol": "ABC"}]})
+    for symbol in ("ABC", "ABCDEF"):
+        with pytest.raises(ParseError):
+            run(one, {"KR": [{"symbol": symbol}]})
+    assert run(one, {"KR": [{"symbol": "0101N0"}]})[1] == {("KR", "0101N0"): {"1"}}
     with pytest.raises(ParseError):
         run([], {})
     with pytest.raises(ParseError):
