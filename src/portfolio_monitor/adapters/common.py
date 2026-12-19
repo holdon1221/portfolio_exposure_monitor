@@ -12,7 +12,9 @@ import httpx
 
 from portfolio_monitor.models import AccountFetch, FetchStatus, utc_now
 
-CODE_RE = re.compile(r"^[0-9]{1,8}$")
+CODE_RE = re.compile(r"[0-9]{1,8}")
+VALUE_RE = re.compile(r"[A-Za-z0-9._:+-]{0,64}")
+DROPPED = "[dropped]"
 
 
 class ProviderError(Exception):
@@ -41,7 +43,7 @@ class ProviderTimeout(ProviderError):
 
 def provider_code(prefix: str, raw) -> str:
     text = str(raw)
-    return f"{prefix}_{text}" if CODE_RE.match(text) else f"{prefix}_unexpected"
+    return f"{prefix}_{text}" if CODE_RE.fullmatch(text) else f"{prefix}_unexpected"
 
 
 def num(value, field: str = "value") -> Decimal:
@@ -91,7 +93,7 @@ class ReadOnlyClient:
     async def request(self, method: str, path: str, *, params: dict | None = None, headers: dict | None = None,
                       content: bytes | None = None, api_id: str | None = None) -> httpx.Response:
         self.check(method, path, api_id)
-        if (headers or {}).get("api-id") != api_id:
+        if httpx.Headers(headers or {}).get("api-id") != api_id:
             raise PermissionError("api-id header does not match the allowlisted api_id")
         request = self._client.build_request(method.upper(), path, params=params, headers=headers, content=content)
         if f"{request.url.scheme}://{request.url.netloc.decode()}" != self.origin or request.url.path != path:
@@ -116,6 +118,8 @@ def prune(value, keep: frozenset[str]):
         return {k: prune(v, keep) for k, v in value.items() if k in keep}
     if isinstance(value, list):
         return [prune(v, keep) for v in value]
+    if isinstance(value, str) and not VALUE_RE.fullmatch(value):
+        return DROPPED
     return value
 
 

@@ -34,6 +34,7 @@ class AccountConfig:
     poll_seconds: int = 60
     enabled: bool = True
     parent: str | None = None
+    nav_confirmed: bool = False
 
 
 @dataclass(frozen=True)

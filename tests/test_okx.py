@@ -86,8 +86,8 @@ class Recorder:
         return httpx.Response(200, json=FIXTURES[path])
 
 
-def make(recorder, clock=lambda: NOW):
-    adapter = OkxAdapter(ACC, CREDS, transport=httpx.MockTransport(recorder), clock=clock)
+def make(recorder, clock=lambda: NOW, confirmed=True):
+    adapter = OkxAdapter(ACC, CREDS, transport=httpx.MockTransport(recorder), clock=clock, nav_confirmed=confirmed)
     adapter.spacing.min_interval = 0
     adapter.public_spacing = Spacing(0)
     return adapter
@@ -137,14 +137,16 @@ def test_balances_and_nav_source():
     assert fetch.cash == {"USD": Decimal("20")}
     spot = {p.position_key: p.quantity for p in fetch.positions if p.instrument.kind == "asset"}
     assert spot == {
-        "trading:USDT": Decimal("1000.5"),
+        "trading:USDT": Decimal("1000"),
+        "trading_upl:USDT": Decimal("0.5"),
         "trading:BTC": Decimal("0.5"),
         "funding:USDC": Decimal("250"),
         "funding:BTC": Decimal("0.01"),
         "earn:savings:USDT": Decimal("300"),
     }
     assert fetch.detail["valuation_components"]["earn"] == Decimal("300")
-    assert fetch.detail["reconciliation"] == {"valuation_components_sum": True, "trading_eq_usd_sum": True}
+    assert all(fetch.detail["reconciliation"].values())
+    assert fetch.liabilities == {}
 
 
 def test_position_signs_in_net_and_hedge_mode():
@@ -194,6 +196,56 @@ def test_raw_payloads_are_redacted():
     assert raw.payload["data"][0]["details"][0]["eq"] == "1000.5"
 
 
+def test_raw_string_values_are_sanitized():
+    bad = json.loads(json.dumps(FIXTURES["/api/v5/asset/balances"]))
+    bad["data"][0]["availBal"] = "acct 123-45-678 holder name"
+    fetch = run(make(Recorder({"/api/v5/asset/balances": lambda r: httpx.Response(200, json=bad)})))
+    raw = next(r for r in fetch.raw if r.endpoint == "/api/v5/asset/balances")
+    assert raw.payload["data"][0]["availBal"] == "[dropped]"
+
+
+def test_nav_is_indeterminate_until_rule_confirmed():
+    fetch = run(make(Recorder(), confirmed=False))
+    assert fetch.status is FetchStatus.OK and fetch.nav_quality is NavQuality.INDETERMINATE
+    assert fetch.detail["nav_rule_confirmed"] is False
+
+
+def test_currency_row_identity_and_liabilities():
+    bal = json.loads(json.dumps(FIXTURES["/api/v5/account/balance"]))
+    bal["data"][0]["details"].append({"ccy": "ETH", "eq": "-1", "eqUsd": "-4000", "cashBal": "0", "upl": "0",
+                                      "liab": "1"})
+    bal["data"][0]["totalEq"] = "47020.5"
+    fetch = run(make(Recorder({"/api/v5/account/balance": lambda r: httpx.Response(200, json=bal)})))
+    assert fetch.liabilities == {"ETH": Decimal("1")}
+    assert fetch.detail["reconciliation"]["currency_rows_cash_upl_liab_eq"] is True
+    bal["data"][0]["details"][-1]["cashBal"] = "-1"
+    fetch = run(make(Recorder({"/api/v5/account/balance": lambda r: httpx.Response(200, json=bal)})))
+    assert fetch.nav_quality is NavQuality.INDETERMINATE and fetch.detail["row_mismatches"] == ["ETH"]
+
+
+def test_valuation_trading_must_match_balance_total():
+    bad = json.loads(json.dumps(FIXTURES["/api/v5/asset/asset-valuation"]))
+    bad["data"][0]["details"].update(trading="0", funding="51700.12")
+    fetch = run(make(Recorder({"/api/v5/asset/asset-valuation": lambda r: httpx.Response(200, json=bad)})))
+    assert fetch.nav_quality is NavQuality.INDETERMINATE
+    assert fetch.detail["reconciliation"]["trading_valuation_vs_total_eq"] is False
+
+
+def test_details_must_be_a_list():
+    bad = json.loads(json.dumps(FIXTURES["/api/v5/account/balance"]))
+    bad["data"][0]["details"] = {}
+    fetch = run(make(Recorder({"/api/v5/account/balance": lambda r: httpx.Response(200, json=bad)})))
+    assert fetch.status is FetchStatus.PARSE_FAILED
+
+
+def test_empty_spec_response_is_not_cached():
+    rec = Recorder({"/api/v5/public/instruments": lambda r: httpx.Response(200, json=ok([]))})
+    adapter = make(rec)
+    assert run(adapter).status is FetchStatus.PARSE_FAILED
+    del rec.overrides["/api/v5/public/instruments"]
+    assert run(adapter).status is FetchStatus.OK
+
+
 @pytest.mark.parametrize("response,status,code", [
     (lambda r: httpx.Response(200, json={"code": "50113", "msg": "Invalid Sign", "data": []}),
      FetchStatus.AUTH_FAILED, "okx_50113"),
@@ -207,6 +259,8 @@ def test_raw_payloads_are_redacted():
     (lambda r: httpx.Response(200, json={"code": "50004", "msg": "timeout", "data": []}),
      FetchStatus.TIMEOUT, "okx_50004"),
     (lambda r: httpx.Response(200, json={"code": "key=abc secret", "msg": "x", "data": []}),
+     FetchStatus.FAILED, "okx_unexpected"),
+    (lambda r: httpx.Response(200, json={"code": "51000\n", "msg": "x", "data": []}),
      FetchStatus.FAILED, "okx_unexpected"),
     (lambda r: httpx.Response(200, json=[1, 2]), FetchStatus.PARSE_FAILED, "unexpected_shape"),
     (lambda r: httpx.Response(200, json={"code": "0", "data": ["x"]}), FetchStatus.PARSE_FAILED, "unexpected_shape"),
@@ -313,6 +367,8 @@ def test_api_id_header_must_match():
     client = ReadOnlyClient("https://x.example", {("POST", "/a", "kt00018")}, ["https://x.example"])
     with pytest.raises(PermissionError):
         asyncio.run(client.request("POST", "/a", api_id="kt00018", headers={"api-id": "kt99999"}))
+    with pytest.raises(PermissionError):
+        asyncio.run(client.request("POST", "/a", api_id="kt00018", headers={"API-ID": "kt99999"}))
 
 
 def test_okx_accounts_need_distinct_keys():
@@ -322,3 +378,8 @@ def test_okx_accounts_need_distinct_keys():
     check_distinct_credentials([a, b], {"m": {"api_key": "k1"}, "s1": {"api_key": "k2"}})
     with pytest.raises(ConfigError):
         check_distinct_credentials([a, b], {"m": {"api_key": "k1"}, "s1": {"api_key": "k1"}})
+    same_label = AccountConfig(id=b.id, provider="okx", type="sub", label="Main", secret="s1")
+    with pytest.raises(ConfigError):
+        check_distinct_credentials([a, same_label], {"m": {"api_key": "k1"}, "s1": {"api_key": "k1"}})
+    disabled = AccountConfig(id=b.id, provider="okx", type="sub", label="Sub1", secret="s1", enabled=False)
+    check_distinct_credentials([a, disabled], {"m": {"api_key": "k1"}})
