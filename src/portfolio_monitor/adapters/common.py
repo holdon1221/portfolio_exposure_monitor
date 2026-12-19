@@ -69,11 +69,21 @@ class Spacing:
         self._next = 0.0
 
     async def wait(self) -> None:
-        now = time.monotonic()
-        slot = max(now, self._next)
-        self._next = slot + self.min_interval
-        if slot > now:
-            await asyncio.sleep(slot - now)
+        while True:
+            now = time.monotonic()
+            if now >= self._next:
+                self._next = now + self.min_interval
+                return
+            await asyncio.sleep(self._next - now)
+
+
+def raise_for_status(response: httpx.Response) -> None:
+    if response.status_code == 429:
+        raise RateLimitError("http_429")
+    if response.status_code in (401, 403):
+        raise AuthError(f"http_{response.status_code}")
+    if response.status_code >= 400:
+        raise ProviderError(f"http_{response.status_code}")
 
 
 class ReadOnlyClient:
@@ -92,7 +102,8 @@ class ReadOnlyClient:
             raise PermissionError(f"request not in read-only allowlist: {method.upper()} {path} {api_id or ''}".strip())
 
     async def request(self, method: str, path: str, *, params: dict | None = None, headers: dict | None = None,
-                      content: bytes | None = None, api_id: str | None = None) -> httpx.Response:
+                      content: bytes | None = None, api_id: str | None = None,
+                      check_status: bool = True) -> httpx.Response:
         self.check(method, path, api_id)
         if httpx.Headers(headers or {}).get("api-id") != api_id:
             raise PermissionError("api-id header does not match the allowlisted api_id")
@@ -102,12 +113,8 @@ class ReadOnlyClient:
         response = await self._client.send(request)
         if response.is_redirect:
             raise ProviderError("redirect", f"unexpected redirect from {path}")
-        if response.status_code == 429:
-            raise RateLimitError("http_429")
-        if response.status_code in (401, 403):
-            raise AuthError(f"http_{response.status_code}")
-        if response.status_code >= 400:
-            raise ProviderError(f"http_{response.status_code}")
+        if check_status:
+            raise_for_status(response)
         return response
 
     async def aclose(self) -> None:

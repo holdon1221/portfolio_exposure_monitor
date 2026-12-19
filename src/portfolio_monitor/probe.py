@@ -42,10 +42,16 @@ def summarize(fetch: AccountFetch, show_values: bool) -> dict:
     return out
 
 
+def select_accounts(accounts, account_ids: list[str]) -> list:
+    if account_ids:
+        return [a for a in accounts if a.id in account_ids]
+    return [a for a in accounts if a.enabled]
+
+
 async def probe(config: Path, account_ids: list[str], show_values: bool) -> int:
     settings = load_settings(config)
     secrets = load_secrets(settings.secrets_file)
-    accounts = [a for a in settings.accounts if not account_ids or a.id in account_ids]
+    accounts = select_accounts(settings.accounts, account_ids)
     if not accounts:
         print("no matching accounts", file=sys.stderr)
         return 2

@@ -382,7 +382,8 @@ def test_okx_accounts_need_distinct_keys():
     with pytest.raises(ConfigError):
         check_distinct_credentials([a, same_label], {"m": {"api_key": "k1"}, "s1": {"api_key": "k1"}})
     disabled = AccountConfig(id=b.id, provider="okx", type="sub", label="Sub1", secret="s1", enabled=False)
-    check_distinct_credentials([a, disabled], {"m": {"api_key": "k1"}})
+    with pytest.raises(ConfigError):
+        check_distinct_credentials([a, disabled], {"m": {"api_key": "k1"}, "s1": {"api_key": "k1"}})
 
 
 def test_valuation_components_must_be_present():

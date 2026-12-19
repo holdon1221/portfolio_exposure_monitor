@@ -1,20 +1,42 @@
 from portfolio_monitor.config import AccountConfig, ConfigError
 
-DISTINCT_KEY_FIELD = {"okx": "api_key"}
+def _identity(account: AccountConfig, section: dict) -> tuple | None:
+    if account.provider == "okx":
+        key = section.get("api_key")
+        if not key:
+            raise ConfigError(f"missing api_key for {account.label}")
+        return (key,)
+    if account.provider == "toss":
+        client = section.get("client_id")
+        if not client or not section.get("client_secret"):
+            raise ConfigError(f"missing client_id or client_secret for {account.label}")
+        seq = section.get("account_seq")
+        try:
+            return (client, None if seq is None else int(seq))
+        except (TypeError, ValueError):
+            raise ConfigError(f"account_seq must be an integer for {account.label}") from None
+    return None
 
 
 def check_distinct_credentials(accounts: list[AccountConfig] | tuple[AccountConfig, ...], secrets: dict) -> None:
-    seen: dict[tuple[str, str], AccountConfig] = {}
+    seen: dict[tuple, AccountConfig] = {}
+    per_client: dict[tuple, list[tuple]] = {}
+    client_secrets: dict[str, str] = {}
     for account in accounts:
-        field = DISTINCT_KEY_FIELD.get(account.provider)
-        if field is None or not account.enabled:
+        section = secrets.get(account.secret) or {}
+        identity = _identity(account, section)
+        if account.provider == "toss" and client_secrets.setdefault(identity[0], section["client_secret"]) \
+                != section["client_secret"]:
+            raise ConfigError(f"conflicting client_secret for Toss client used by {account.label}")
+        if identity is None:
             continue
-        value = (secrets.get(account.secret) or {}).get(field)
-        if not value:
-            raise ConfigError(f"missing {field} for {account.label}")
-        owner = seen.setdefault((account.provider, value), account)
+        owner = seen.setdefault((account.provider, identity), account)
         if owner.id != account.id:
             raise ConfigError(f"{account.label} and {owner.label} use the same {account.provider} credentials")
+        per_client.setdefault((account.provider, identity[0]), []).append(identity)
+    for (provider, _), identities in per_client.items():
+        if provider == "toss" and len(identities) > 1 and any(i[1] is None for i in identities):
+            raise ConfigError("Toss accounts sharing a client need an explicit account_seq each")
 
 
 def build_adapter(account: AccountConfig, secrets: dict, transport=None):
@@ -25,4 +47,8 @@ def build_adapter(account: AccountConfig, secrets: dict, transport=None):
         from portfolio_monitor.adapters.okx import OkxAdapter
 
         return OkxAdapter(account.id, creds, transport=transport, nav_confirmed=account.nav_confirmed)
+    if account.provider == "toss":
+        from portfolio_monitor.adapters.toss import TossAdapter
+
+        return TossAdapter(account.id, creds, transport=transport, nav_confirmed=account.nav_confirmed)
     raise NotImplementedError(f"provider {account.provider} is not implemented yet")
