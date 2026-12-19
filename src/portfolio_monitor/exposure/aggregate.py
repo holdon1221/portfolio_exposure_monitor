@@ -43,6 +43,9 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
         for leaf in risk:
             key, label = _bucket_key(leaf, dimension)
             b = buckets.setdefault(key, {"label": label, "long": ZERO, "short": ZERO, "quality": "exact"})
+            if dimension == "entity":
+                b.setdefault("path", _bucket_key(leaf, "sub_industry")[0])
+                b.setdefault("asset_class", leaf.classification.asset_class)
             if leaf.exposure > 0:
                 b["long"] += leaf.exposure
             else:
@@ -51,6 +54,8 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
         for b in buckets.values():
             b["net"] = b["long"] - b["short"]
             b["gross"] = b["long"] + b["short"]
+            b["long_pct"] = _ratio(b["long"], ratio_nav)
+            b["short_pct"] = _ratio(b["short"], ratio_nav)
             b["net_pct"] = _ratio(b["net"], ratio_nav)
             b["gross_pct"] = _ratio(b["gross"], ratio_nav)
             b["net_pct_of_known"] = _ratio(b["net"], nav)
