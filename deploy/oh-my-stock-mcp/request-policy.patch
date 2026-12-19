@@ -1,0 +1,454 @@
+diff --git a/src/brokers/miraeasset/adapter.ts b/src/brokers/miraeasset/adapter.ts
+index 9283449..1ec1d49 100644
+--- a/src/brokers/miraeasset/adapter.ts
++++ b/src/brokers/miraeasset/adapter.ts
+@@ -13,6 +13,12 @@ import {
+   extractPageSnapshot,
+   saveDebugArtifacts,
+ } from "../../lib/extraction.js";
++import {
++  isRequestAllowed,
++  loadRequestPolicy,
++  logDeniedRequest,
++  tunnelThroughProxy,
++} from "../../lib/request-policy.js";
+ import { StorageStateStore } from "../../lib/session-store.js";
+ import type {
+   BrokerAssetSnapshot,
+@@ -685,11 +691,20 @@ export class MiraeAssetBroker implements BrokerAdapter {
+       cookies?: CookiePair[];
+     } = {},
+   ): Promise<HttpResponse> {
++    const method = options.method ?? "GET";
++    if (!isRequestAllowed(loadRequestPolicy(), method, url, "node")) {
++      logDeniedRequest(method, url, "node");
++      return Promise.reject(new UserVisibleError("요청 정책에 의해 차단된 요청입니다."));
++    }
+     return new Promise((resolve, reject) => {
+       const request = httpsRequest(
+         url,
+         {
+           method: options.method ?? "GET",
++          createConnection: (_options, done) => {
++            tunnelThroughProxy(new URL(url), done);
++            return undefined;
++          },
+           headers: {
+             "User-Agent": HTTP_USER_AGENT,
+             ...(options.cookies?.length
+diff --git a/src/lib/browser.ts b/src/lib/browser.ts
+index 2b48655..e96f159 100644
+--- a/src/lib/browser.ts
++++ b/src/lib/browser.ts
+@@ -3,6 +3,7 @@ import { access } from "node:fs/promises";
+ import { chromium, type Browser, type BrowserContext } from "playwright";
+ 
+ import type { AppConfig } from "../config.js";
++import { egressProxy, installRequestPolicy, loadRequestPolicy, proxySpkiHash } from "./request-policy.js";
+ 
+ export type BrowserSession = {
+   browser: Browser;
+@@ -30,8 +31,11 @@ export async function createBrowserSession(
+     storageStatePath?: string;
+   } = {},
+ ): Promise<BrowserSession> {
++  const proxy = egressProxy();
+   const launchOptions = {
+     headless: options.headless ?? config.browser.headless,
++    proxy: { server: proxy.origin, bypass: "" },
++    args: [`--ignore-certificate-errors-spki-list=${proxySpkiHash()}`],
+     ...(config.browser.executablePath
+       ? { executablePath: config.browser.executablePath }
+       : config.browser.channel
+@@ -39,6 +43,7 @@ export async function createBrowserSession(
+         : {}),
+   };
+ 
++  const policy = loadRequestPolicy();
+   const browser = await chromium.launch(launchOptions);
+ 
+   const hasStorageState = await fileExists(options.storageStatePath);
+@@ -49,10 +54,12 @@ export async function createBrowserSession(
+       width: 1440,
+       height: 1200,
+     },
++    serviceWorkers: "block" as const,
+     ...(hasStorageState ? { storageState: options.storageStatePath } : {}),
+   };
+ 
+   const context = await browser.newContext(contextOptions);
++  await installRequestPolicy(context, policy);
+ 
+   return {
+     browser,
+diff --git a/src/lib/request-policy.ts b/src/lib/request-policy.ts
+new file mode 100644
+index 0000000..9f932d9
+--- /dev/null
++++ b/src/lib/request-policy.ts
+@@ -0,0 +1,165 @@
++import { createHash, X509Certificate } from "node:crypto";
++import { readFileSync } from "node:fs";
++import { request as httpRequest } from "node:http";
++import { Socket } from "node:net";
++import type { Duplex } from "node:stream";
++import { connect as tlsConnect } from "node:tls";
++
++import type { BrowserContext } from "playwright";
++
++export type RequestRule = {
++  origin: string;
++  methods: string[];
++  types: string[];
++  paths?: string[];
++  prefixes?: string[];
++};
++
++export type RequestPolicy = { rules: RequestRule[] };
++
++const METHODS = new Set(["GET", "POST", "HEAD"]);
++let cached: RequestPolicy | undefined;
++
++function invalid(reason: string): never {
++  throw new Error(`invalid request policy: ${reason}`);
++}
++
++export function parseRequestPolicy(text: string): RequestPolicy {
++  const parsed: unknown = JSON.parse(text);
++  if (!parsed || typeof parsed !== "object" || !Array.isArray((parsed as RequestPolicy).rules)) {
++    invalid("rules must be an array");
++  }
++  const rules = (parsed as RequestPolicy).rules.map((rule) => {
++    const origin = new URL(rule.origin);
++    if (origin.protocol !== "https:" || origin.origin !== rule.origin) {
++      invalid(`origin must be an https origin: ${rule.origin}`);
++    }
++    if (!Array.isArray(rule.methods) || rule.methods.length === 0 || !rule.methods.every((m) => METHODS.has(m))) {
++      invalid(`methods must be a non-empty subset of ${[...METHODS].join(",")}`);
++    }
++    if (!Array.isArray(rule.types) || rule.types.length === 0 || !rule.types.every((t) => typeof t === "string")) {
++      invalid("types must be a non-empty string array");
++    }
++    const paths = rule.paths ?? [];
++    const prefixes = rule.prefixes ?? [];
++    if (!Array.isArray(paths) || !Array.isArray(prefixes)) {
++      invalid("paths and prefixes must be arrays");
++    }
++    if (paths.length + prefixes.length === 0) {
++      invalid("each rule needs paths or prefixes");
++    }
++    if (![...paths, ...prefixes].every((p) => typeof p === "string" && p.startsWith("/") && !p.includes(".."))) {
++      invalid("paths and prefixes must be absolute paths without dot segments");
++    }
++    if (prefixes.some((p) => !p.endsWith("/"))) {
++      invalid("prefixes must end with /");
++    }
++    return { origin: rule.origin, methods: rule.methods, types: rule.types, paths, prefixes };
++  });
++  return { rules };
++}
++
++export function egressProxy(): URL {
++  const raw = process.env.STOCK_MCP_EGRESS_PROXY ?? "";
++  if (!/^http:\/\/127\.0\.0\.1:[0-9]{2,5}$/.test(raw)) {
++    throw new Error("STOCK_MCP_EGRESS_PROXY must be http://127.0.0.1:<port>");
++  }
++  return new URL(raw);
++}
++
++export function proxyCa(): Buffer {
++  const file = process.env.STOCK_MCP_PROXY_CA;
++  if (!file) {
++    throw new Error("STOCK_MCP_PROXY_CA must point to the egress proxy CA certificate");
++  }
++  return readFileSync(file);
++}
++
++export function proxySpkiHash(): string {
++  const der = new X509Certificate(proxyCa()).publicKey.export({ type: "spki", format: "der" });
++  return createHash("sha256").update(der).digest("base64");
++}
++
++export function tunnelThroughProxy(target: URL, done: (error: Error | null, socket: Duplex) => void): void {
++  const proxy = egressProxy();
++  const connect = httpRequest({
++    host: proxy.hostname,
++    port: Number(proxy.port),
++    method: "CONNECT",
++    path: `${target.hostname}:443`,
++    headers: { host: `${target.hostname}:443` },
++  });
++  connect.once("connect", (response, socket) => {
++    if (response.statusCode !== 200) {
++      socket.destroy();
++      done(new Error(`egress proxy refused ${target.hostname}`), socket);
++      return;
++    }
++    const secure = tlsConnect({ socket, servername: target.hostname, ca: [proxyCa()], rejectUnauthorized: true });
++    secure.once("secureConnect", () => done(null, secure));
++    secure.once("error", (error) => done(error, secure));
++  });
++  connect.once("error", (error) => done(error, new Socket()));
++  connect.end();
++}
++
++export function loadRequestPolicy(): RequestPolicy {
++  if (cached) {
++    return cached;
++  }
++  const file = process.env.STOCK_MCP_REQUEST_POLICY;
++  if (!file) {
++    throw new Error("STOCK_MCP_REQUEST_POLICY must point to a request policy file");
++  }
++  cached = parseRequestPolicy(readFileSync(file, "utf8"));
++  return cached;
++}
++
++export function isRequestAllowed(policy: RequestPolicy, method: string, url: string, type: string): boolean {
++  let parsed: URL;
++  try {
++    parsed = new URL(url);
++  } catch {
++    return false;
++  }
++  if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
++    return false;
++  }
++  const verb = method.toUpperCase();
++  return policy.rules.some(
++    (rule) =>
++      rule.origin === parsed.origin &&
++      rule.methods.includes(verb) &&
++      rule.types.includes(type) &&
++      ((rule.paths ?? []).includes(parsed.pathname) ||
++        (rule.prefixes ?? []).some((prefix) => parsed.pathname.startsWith(prefix))),
++  );
++}
++
++export function logDeniedRequest(method: string, url: string, type: string): void {
++  let target = "unparsable-url";
++  try {
++    const parsed = new URL(url);
++    target = `${parsed.origin}${parsed.pathname}`;
++  } catch {
++    target = "unparsable-url";
++  }
++  console.error(`[request-policy] denied ${method.toUpperCase()} ${target} ${type}`);
++}
++
++export async function installRequestPolicy(context: BrowserContext, policy: RequestPolicy): Promise<void> {
++  await context.routeWebSocket(/.*/, (ws) => {
++    logDeniedRequest("GET", ws.url(), "websocket");
++    void ws.close();
++  });
++  await context.route("**/*", async (route) => {
++    const request = route.request();
++    const type = request.resourceType();
++    if (!isRequestAllowed(policy, request.method(), request.url(), type)) {
++      logDeniedRequest(request.method(), request.url(), type);
++      await route.abort("blockedbyclient");
++      return;
++    }
++    await route.continue();
++  });
++}
+diff --git a/tests/request-policy-browser.test.mjs b/tests/request-policy-browser.test.mjs
+new file mode 100644
+index 0000000..7f7e4fb
+--- /dev/null
++++ b/tests/request-policy-browser.test.mjs
+@@ -0,0 +1,80 @@
++import assert from "node:assert/strict";
++import { execFileSync } from "node:child_process";
++import { mkdtempSync, readFileSync } from "node:fs";
++import { createServer } from "node:https";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import test from "node:test";
++
++import { chromium } from "playwright";
++
++import { installRequestPolicy, parseRequestPolicy } from "../dist/lib/request-policy.js";
++
++const required = process.env.REQUIRE_BROWSER === "1";
++
++function certificate() {
++  const dir = mkdtempSync(join(tmpdir(), "policy-cert-"));
++  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=127.0.0.1",
++    "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem"), "-days", "1"], { stdio: "ignore" });
++  return { key: readFileSync(join(dir, "key.pem")), cert: readFileSync(join(dir, "cert.pem")) };
++}
++
++test("browser requests outside the policy never reach the server", { skip: !required }, async () => {
++  const hits = [];
++  const upgrades = [];
++  const server = createServer(certificate(), (req, res) => {
++    hits.push(`${req.method} ${req.url}`);
++    if (req.url === "/allowed.html") {
++      res.setHeader("content-type", "text/html");
++      res.end(`<img src="/denied.png"><script>
++        fetch("/denied-api", { method: "POST", body: "x" }).catch(() => {});
++        try { new WebSocket("wss://" + location.host + "/ws"); } catch (e) {}
++        window.swResult = navigator.serviceWorker
++          ? navigator.serviceWorker.register("/sw.js").catch(() => null)
++              .then(() => navigator.serviceWorker.getRegistrations()).then((r) => r.length)
++          : Promise.resolve(0);
++      </script>`);
++    } else if (req.url === "/redirect-allowed") {
++      res.writeHead(302, { location: "/allowed2.html" }).end();
++    } else {
++      res.setHeader("content-type", "text/html");
++      res.end("ok");
++    }
++  });
++  server.on("upgrade", (req, socket) => {
++    upgrades.push(req.url);
++    socket.destroy();
++  });
++  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
++  const origin = `https://127.0.0.1:${server.address().port}`;
++  const policy = parseRequestPolicy(JSON.stringify({ rules: [{
++    origin, methods: ["GET"], types: ["document"],
++    paths: ["/allowed.html", "/redirect-allowed", "/allowed2.html"],
++  }] }));
++  const browser = await chromium.launch();
++  try {
++    const context = await browser.newContext({ ignoreHTTPSErrors: true, serviceWorkers: "block" });
++    await installRequestPolicy(context, policy);
++    const page = await context.newPage();
++
++    await page.goto(`${origin}/allowed.html`);
++    const sw = await page.evaluate(() => window.swResult);
++    await page.waitForTimeout(500);
++    assert.equal(sw, 0);
++    assert.ok(hits.includes("GET /allowed.html"));
++    assert.ok(!hits.some((h) => /denied|sw\.js/.test(h)), hits.join(","));
++    assert.deepEqual(upgrades, []);
++
++    await page.goto(`${origin}/redirect-allowed`);
++    assert.ok(page.url().endsWith("/allowed2.html"));
++    assert.ok(hits.includes("GET /allowed2.html"));
++
++    const before = hits.length;
++    await assert.rejects(page.goto("https://127.0.0.2:1/elsewhere"));
++    await assert.rejects(page.goto(`${origin}/not-listed.html`));
++    assert.equal(hits.length, before);
++  } finally {
++    await browser.close();
++    server.close();
++  }
++});
+diff --git a/tests/request-policy.test.mjs b/tests/request-policy.test.mjs
+new file mode 100644
+index 0000000..9998bc2
+--- /dev/null
++++ b/tests/request-policy.test.mjs
+@@ -0,0 +1,108 @@
++import assert from "node:assert/strict";
++import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import test from "node:test";
++
++import { egressProxy, isRequestAllowed, parseRequestPolicy, proxySpkiHash } from "../dist/lib/request-policy.js";
++
++const policy = parseRequestPolicy(JSON.stringify({
++  rules: [
++    { origin: "https://a.example", methods: ["GET"], types: ["document"], paths: ["/view.do"] },
++    { origin: "https://a.example", methods: ["POST"], types: ["fetch"], paths: ["/data.do"] },
++    { origin: "https://a.example", methods: ["GET"], types: ["script"], prefixes: ["/js/"] },
++    { origin: "https://a.example", methods: ["POST"], types: ["node"], paths: ["/login/tr.do"] },
++  ],
++}));
++
++test("allows only listed origin, method, type and path", () => {
++  assert.equal(isRequestAllowed(policy, "GET", "https://a.example/view.do?x=1", "document"), true);
++  assert.equal(isRequestAllowed(policy, "get", "https://a.example/view.do", "document"), true);
++  assert.equal(isRequestAllowed(policy, "POST", "https://a.example/view.do", "document"), false);
++  assert.equal(isRequestAllowed(policy, "GET", "https://a.example/view.do", "xhr"), false);
++  assert.equal(isRequestAllowed(policy, "GET", "https://a.example/other.do", "document"), false);
++  assert.equal(isRequestAllowed(policy, "GET", "https://b.example/view.do", "document"), false);
++  assert.equal(isRequestAllowed(policy, "GET", "http://a.example/view.do", "document"), false);
++  assert.equal(isRequestAllowed(policy, "GET", "https://a.example:8443/view.do", "document"), false);
++  assert.equal(isRequestAllowed(policy, "GET", "https://u:p@a.example/view.do", "document"), false);
++  assert.equal(isRequestAllowed(policy, "POST", "https://a.example/data.do", "fetch"), true);
++  assert.equal(isRequestAllowed(policy, "POST", "https://a.example/login/tr.do", "node"), true);
++  assert.equal(isRequestAllowed(policy, "GET", "not a url", "document"), false);
++});
++
++test("prefix rules match directories only and resolve dot segments first", () => {
++  assert.equal(isRequestAllowed(policy, "GET", "https://a.example/js/app.js", "script"), true);
++  assert.equal(isRequestAllowed(policy, "GET", "https://a.example/jsx/app.js", "script"), false);
++  assert.equal(isRequestAllowed(policy, "GET", "https://a.example/js/../order.do", "script"), false);
++  assert.equal(isRequestAllowed(policy, "GET", "https://a.example/js/%2e%2e/order.do", "script"), false);
++  assert.equal(isRequestAllowed(policy, "GET", "https://a.example/js/app.js", "document"), false);
++});
++
++test("invalid policies are rejected", () => {
++  const bad = [
++    {},
++    { rules: [{ origin: "http://a.example", methods: ["GET"], types: ["document"], paths: ["/x"] }] },
++    { rules: [{ origin: "https://a.example/x", methods: ["GET"], types: ["document"], paths: ["/x"] }] },
++    { rules: [{ origin: "https://a.example", methods: [], types: ["document"], paths: ["/x"] }] },
++    { rules: [{ origin: "https://a.example", methods: ["PUT"], types: ["document"], paths: ["/x"] }] },
++    { rules: [{ origin: "https://a.example", methods: ["GET"], types: [], paths: ["/x"] }] },
++    { rules: [{ origin: "https://a.example", methods: ["GET"], types: ["document"] }] },
++    { rules: [{ origin: "https://a.example", methods: ["GET"], types: ["document"], paths: ["x"] }] },
++    { rules: [{ origin: "https://a.example", methods: ["GET"], types: ["document"], paths: ["/a/../b"] }] },
++    { rules: [{ origin: "https://a.example", methods: ["GET"], types: ["script"], prefixes: ["/js"] }] },
++    { rules: [{ origin: "https://a.example", methods: ["GET"], types: ["document"], paths: "/view.do" }] },
++    { rules: [{ origin: "https://a.example", methods: ["GET"], types: ["script"], prefixes: "/js/" }] },
++  ];
++  for (const policyJson of bad) {
++    assert.throws(() => parseRequestPolicy(JSON.stringify(policyJson)));
++  }
++});
++
++test("shipped policy files parse", () => {
++  for (const file of (process.env.POLICY_FILES ?? "").split(",").filter(Boolean)) {
++    assert.ok(parseRequestPolicy(readFileSync(file, "utf8")).rules.length > 0, file);
++  }
++});
++
++test("egress proxy must be a loopback http address", () => {
++  const saved = process.env.STOCK_MCP_EGRESS_PROXY;
++  try {
++    for (const bad of ["", "http://10.0.0.1:8080", "https://127.0.0.1:8080", "http://127.0.0.1", "http://127.0.0.1:80/x"]) {
++      process.env.STOCK_MCP_EGRESS_PROXY = bad;
++      assert.throws(() => egressProxy());
++    }
++    process.env.STOCK_MCP_EGRESS_PROXY = "http://127.0.0.1:8899";
++    assert.equal(egressProxy().port, "8899");
++  } finally {
++    if (saved === undefined) delete process.env.STOCK_MCP_EGRESS_PROXY;
++    else process.env.STOCK_MCP_EGRESS_PROXY = saved;
++  }
++});
++
++const TEST_CA = `-----BEGIN CERTIFICATE-----
++MIIBhTCCASugAwIBAgIUTbNwb2k1cXJZrlhlSrTQRPHAq5kwCgYIKoZIzj0EAwIw
++GDEWMBQGA1UEAwwNdGVzdC1wcm94eS1jYTAeFw0yNjEyMTkwNjA4MTBaFw0zNjEy
++MTYwNjA4MTBaMBgxFjAUBgNVBAMMDXRlc3QtcHJveHktY2EwWTATBgcqhkjOPQIB
++BggqhkjOPQMBBwNCAATqj/lJUlLqeACgLswsXtbcl70XWnQ8yjEpyNfwnMFPDTIt
++lSJOGiUJLyY5fRiY7JeMlUkeZpJVd4w4kJHbwGxpo1MwUTAdBgNVHQ4EFgQUJaKC
++3da5MoPAQ4mBHTsZHTELEt8wHwYDVR0jBBgwFoAUJaKC3da5MoPAQ4mBHTsZHTEL
++Et8wDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNIADBFAiAotGvIaJUUsHWG
++VnTy7pY9N6Nsk26Su3tMA+O5L5r+uQIhAP7mY6hRZ6C8Mq1r9KSasR5t9gHpXRSd
++gWktaOsZGb9I
++-----END CERTIFICATE-----`;
++const TEST_CA_SPKI_SHA256 = "RFNqdloREFBPEAkzJ+SR6HYLpoonFzO4v3JKvVKD/ks=";
++
++test("proxy SPKI pin is derived from the configured CA", () => {
++  const saved = process.env.STOCK_MCP_PROXY_CA;
++  const dir = mkdtempSync(join(tmpdir(), "proxy-ca-"));
++  writeFileSync(join(dir, "c.pem"), TEST_CA);
++  try {
++    delete process.env.STOCK_MCP_PROXY_CA;
++    assert.throws(() => proxySpkiHash());
++    process.env.STOCK_MCP_PROXY_CA = join(dir, "c.pem");
++    assert.equal(proxySpkiHash(), TEST_CA_SPKI_SHA256);
++  } finally {
++    if (saved === undefined) delete process.env.STOCK_MCP_PROXY_CA;
++    else process.env.STOCK_MCP_PROXY_CA = saved;
++  }
++});

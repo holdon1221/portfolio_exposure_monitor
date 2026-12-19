@@ -11,7 +11,10 @@ dependencies = [
 pem-probe = "portfolio_monitor.probe:main"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", { include-group = "scrape" }]
+scrape = [
+    "mitmproxy>=12",
+]
 
 [build-system]
 requires = ["hatchling"]
