@@ -443,14 +443,16 @@ def committed_minutes(conn: sqlite3.Connection, since: datetime) -> list[datetim
 
 
 def record_gap_range(conn: sqlite3.Connection, start: datetime, end: datetime, reason: str, now: datetime) -> None:
-    if minute_floor(start) > minute_floor(end):
-        return
     with write_tx(conn):
-        conn.execute(
-            """INSERT INTO collection_gaps (from_minute, to_minute, reason, recorded_at) VALUES (?, ?, ?, ?)
-               ON CONFLICT (from_minute) DO NOTHING""",
-            (iso(minute_floor(start)), iso(minute_floor(end)), reason, iso(now)),
-        )
+        start = minute_floor(start)
+        covered = conn.execute("SELECT MAX(to_minute) AS m FROM collection_gaps WHERE to_minute >= ?",
+                               (iso(start),)).fetchone()["m"]
+        if covered is not None:
+            start = max(start, parse_iso(covered) + timedelta(minutes=1))
+        if start > minute_floor(end):
+            return
+        conn.execute("INSERT INTO collection_gaps (from_minute, to_minute, reason, recorded_at) VALUES (?, ?, ?, ?)",
+                     (iso(start), iso(minute_floor(end)), reason, iso(now)))
 
 
 def latest_classification_recorded(conn: sqlite3.Connection, knowledge: datetime) -> datetime | None:

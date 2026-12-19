@@ -212,7 +212,8 @@ class Collector:
         repo.record_gap(self.conn, minute_floor(now), "restart", now)
         window = timedelta(seconds=self.settings.scheduler.late_window_seconds)
         beat = self.conn.execute("SELECT at FROM heartbeats WHERE component = 'collector'").fetchone()
-        since = min(minute_floor(now), parse_iso(beat["at"]) if beat else minute_floor(now)) - window - LATE_INTERVAL
+        anchors = [minute_floor(now), parse_iso(beat["at"]) if beat else None, repo.latest_committed_minute(self.conn)]
+        since = min(a for a in anchors if a is not None) - window - LATE_INTERVAL
         self.snapshotted = set(repo.committed_minutes(self.conn, since))
         state: dict = {"first": minute_floor(now)}
         try:
