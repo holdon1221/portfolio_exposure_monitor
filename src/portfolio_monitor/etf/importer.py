@@ -12,6 +12,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from portfolio_monitor.config import ConfigError, load_settings
+from portfolio_monitor.etf.rebalance import AnnouncementError, parse_announcement, record_announcement
 from portfolio_monitor.etf.versions import SOURCE_KINDS, Holding, Parsed, store_version
 from portfolio_monitor.market.book import VENUE_MARKET
 from portfolio_monitor.market.feeds import Session
@@ -152,7 +153,12 @@ def main(argv: list[str] | None = None) -> int:
     imp.add_argument("--effective-at")
     imp.add_argument("--published-at")
     imp.add_argument("--source-url")
+    ann = sub.add_parser("announce")
+    ann.add_argument("--config", type=Path, required=True)
+    ann.add_argument("--file", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.command == "announce":
+        return announce(args.config, args.file)
     try:
         etf = instrument(args.etf, 0)
         if etf is None:
@@ -174,6 +180,21 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     print(f"version {version}: {status}")
     return 0 if not status.startswith(("failed", "deferred")) else 1
+
+
+def announce(config: Path, path: Path) -> int:
+    try:
+        parsed = parse_announcement(read_limited(path))
+        settings = load_settings(config)
+        conn = connect(settings.db_path)
+        migrate(conn)
+        event_id = record_announcement(conn, parsed, datetime.now(timezone.utc))
+        conn.close()
+    except (AnnouncementError, HoldingsFileError, ConfigError, OSError, sqlite3.Error) as exc:
+        print(f"announce error: {exc}", file=sys.stderr)
+        return 2
+    print(f"event {event_id}: announced")
+    return 0
 
 
 if __name__ == "__main__":
