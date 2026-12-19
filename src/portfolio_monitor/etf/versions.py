@@ -27,6 +27,7 @@ JUMP_LOW, JUMP_HIGH = Decimal("0.5"), Decimal(2)
 MAX_DEPTH = 5
 UNMAPPED = "[notional not mapped] "
 BALANCING_KEYS = ("other-assets", "other-liabilities")
+BALANCING_SUFFIX = " not itemized (fund totals)"
 DEFAULT_REGISTRY = Path(__file__).with_name("registry.toml")
 ONE = Decimal(1)
 ZERO = Decimal(0)
@@ -347,7 +348,8 @@ class Composer:
                 self.isins_used.add(f"{r['component_key']}@{mapped[1]}")
                 recorded = parse_iso(mapped[1])
                 self.recorded = recorded if self.recorded is None else max(self.recorded, recorded)
-            if r["kind"] == "cash" and r["component_key"] in BALANCING_KEYS:
+            if instrument is None and r["kind"] == "cash" and version["origin"] == "sec" \
+                    and r["component_key"] in BALANCING_KEYS and (r["raw_name"] or "").endswith(BALANCING_SUFFIX):
                 instrument = InstrumentKey("unitemized", "ETF", r["component_key"])
             instrument = instrument or InstrumentKey("unresolved", "ETF", r["component_key"])
             derivative = r["kind"] == "derivative"

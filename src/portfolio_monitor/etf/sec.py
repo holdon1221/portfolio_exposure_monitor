@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from portfolio_monitor.adapters.common import ProviderError, ReadOnlyClient, Spacing
-from portfolio_monitor.etf.versions import BALANCING_KEYS, UNMAPPED, Holding, Parsed, RegistryEntry, store_version
+from portfolio_monitor.etf.versions import BALANCING_KEYS, BALANCING_SUFFIX, UNMAPPED, Holding, Parsed, RegistryEntry, store_version
 from portfolio_monitor.market.feeds import Session
 from portfolio_monitor.models import InstrumentKey, iso, parse_iso
 
@@ -286,7 +286,7 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
                                       (BALANCING_KEYS[1], -other_liabilities, "Payables and other liabilities")):
                 if amount:
                     merged[(key, "cash", None, False)] = {"value": amount, "notional": None, "quantity": None,
-                                                          "name": f"{name} not itemized (fund totals)"}
+                                                          "name": name + BALANCING_SUFFIX}
     holdings = []
     used: set[str] = set()
     for (identity, kind, instrument, _), row in sorted(merged.items(), key=lambda kv: str(kv[0])):
