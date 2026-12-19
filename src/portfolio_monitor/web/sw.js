@@ -26,5 +26,5 @@ self.addEventListener("fetch", (event) => {
       event.waitUntil(caches.open(CACHE).then((cache) => cache.put(event.request, copy)));
     }
     return response;
-  }).catch(() => caches.match(event.request)));
+  }).catch(() => caches.open(CACHE).then((cache) => cache.match(event.request))));
 });
