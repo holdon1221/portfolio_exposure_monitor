@@ -14,7 +14,7 @@ from portfolio_monitor.models import AccountFetch, FetchStatus, utc_now
 
 CODE_RE = re.compile(r"[0-9]{1,8}")
 VALUE_RE = re.compile(r"[A-Za-z0-9._:+-]{0,64}")
-NUMBER_RE = re.compile(r"-?[0-9]{1,30}(\.[0-9]{1,30})?([eE][-+]?[0-9]{1,3})?")
+NUMBER_RE = re.compile(r"-?(0|[1-9][0-9]{0,29})(\.[0-9]{1,30})?([eE][-+]?[0-9]{1,3})?")
 DROPPED = "[dropped]"
 
 

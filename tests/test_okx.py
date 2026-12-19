@@ -398,8 +398,10 @@ def test_numeric_raw_fields_drop_identifier_shaped_strings():
     bad = json.loads(json.dumps(FIXTURES["/api/v5/asset/balances"]))
     bad["data"][0]["availBal"] = "123-45-678"
     bad["data"][0]["frozenBal"] = "12.5"
+    bad["data"][0]["bal"] = "001234567890"
     fetch = run(make(Recorder({"/api/v5/asset/balances": lambda r: httpx.Response(200, json=bad)})))
     raw = next(r for r in fetch.raw if r.endpoint == "/api/v5/asset/balances")
     assert raw.payload["data"][0]["availBal"] == "[dropped]"
     assert raw.payload["data"][0]["frozenBal"] == "12.5"
+    assert raw.payload["data"][0]["bal"] == "[dropped]"
     assert raw.payload["data"][0]["ccy"] == "USDC"
