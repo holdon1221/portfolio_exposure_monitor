@@ -85,6 +85,7 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
     inputs.extend(("classification", ref) for ref in sorted(classify.used))
     if isinstance(compose, Composer):
         inputs.extend(("etf_version", ref) for ref in sorted(compose.used, key=int))
+        inputs.extend(("isin", ref) for ref in sorted(compose.isins_used))
         recorded.append(compose.recorded)
     recorded.append(repo.latest_classification_recorded(conn, knowledge))
     missing = sorted(a for a, s in states.items() if s["status"] == "missing")

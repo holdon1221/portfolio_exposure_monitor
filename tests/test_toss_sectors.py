@@ -215,3 +215,33 @@ def test_deepest_toss_path_breaks_ties():
     rows, problems = toss_rows(taxonomy, sectors, {("US", "NVDA"): {"2", "5"}}, {"IT/AI": "Enterprise Applications"},
                                [key], NOW)
     assert problems == {key: "unmapped_toss_sector"}
+
+
+def test_isin_map_is_point_in_time_and_ambiguity_deactivates(tmp_path):
+    from datetime import timedelta
+    conn = connect(tmp_path / "m.db")
+    migrate(conn)
+    later = NOW + timedelta(days=1)
+    assert repo.save_isin_map(conn, {"US5951121038": ("US", "MU")}, NOW) == 1
+    assert repo.save_isin_map(conn, {"US5951121038": ("US", "MU")}, NOW + timedelta(hours=1)) == 0
+    repo.save_isin_map(conn, {"US5951121038": None}, later)
+    assert repo.isin_keys(conn, NOW - timedelta(seconds=1)) == {}
+    assert repo.isin_keys(conn, NOW) == {"US5951121038": K("stock", "US", "MU")}
+    assert repo.isin_keys(conn, later) == {}
+
+
+def test_cash_rows_never_resolve_through_isin_map(tmp_path):
+    from datetime import date
+    from decimal import Decimal as D
+
+    from portfolio_monitor.etf.versions import Composer, Holding, Parsed, store_version
+    from portfolio_monitor.exposure.valuation import Market
+    conn = connect(tmp_path / "c.db")
+    migrate(conn)
+    repo.save_isin_map(conn, {"US5951121038": ("US", "MU")}, NOW)
+    fund = K("stock", "US", "FUND")
+    parsed = Parsed(date(2026, 12, 1), "issuer_full", [Holding("US5951121038", "cash", None, weight=D(1))],
+                    effective_at=NOW)
+    store_version(conn, fund, parsed, None, NOW, [], NOW)
+    comp = Composer(conn, Market({}, {"KRW": D(1)}), NOW, NOW)(fund)
+    assert [c.key.kind for c in comp.components] == ["unresolved"]
