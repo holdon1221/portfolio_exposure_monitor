@@ -1,0 +1,208 @@
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import sqlite3
+import uuid
+import zlib
+from datetime import datetime, timedelta
+
+from portfolio_monitor.config import AccountConfig
+from portfolio_monitor.models import (
+    AccountFetch,
+    FetchStatus,
+    InstrumentKey,
+    dumps,
+    iso,
+    minute_floor,
+    parse_iso,
+)
+from portfolio_monitor.storage.db import write_tx
+
+SNAPSHOT_KINDS = {"timely", "late", "restatement"}
+TOTAL_FIELDS = ("nav_krw", "usd_krw", "cash", "stablecoins", "long", "short", "net", "gross")
+
+
+def pack(value) -> bytes:
+    return zlib.compress(dumps(value).encode("utf-8"))
+
+
+def unpack(blob: bytes):
+    return json.loads(zlib.decompress(blob).decode("utf-8"))
+
+
+def ref_hash(hash_key: str, ref: str) -> str:
+    return hmac.new(hash_key.encode(), ref.encode(), hashlib.sha256).hexdigest()
+
+
+def register_account(conn: sqlite3.Connection, account: AccountConfig, now: datetime,
+                     ref: str | None = None, hash_key: str | None = None) -> None:
+    mask = digest = None
+    if ref is not None:
+        if not hash_key:
+            raise ValueError("hash_key is required to store an account reference")
+        mask = "*" * max(len(ref) - 4, 0) + ref[-4:]
+        digest = ref_hash(hash_key, ref)
+    with write_tx(conn):
+        conn.execute(
+            """INSERT INTO accounts (account_id, provider, account_type, label, parent_id, ref_mask, ref_hash, enabled, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT (account_id) DO UPDATE SET
+                 account_type = excluded.account_type, label = excluded.label, parent_id = excluded.parent_id,
+                 enabled = excluded.enabled,
+                 ref_mask = COALESCE(excluded.ref_mask, accounts.ref_mask),
+                 ref_hash = COALESCE(excluded.ref_hash, accounts.ref_hash)
+               WHERE accounts.provider = excluded.provider""",
+            (account.id, account.provider, account.type, account.label, account.parent, mask, digest,
+             int(account.enabled), iso(now)),
+        )
+        row = conn.execute("SELECT provider FROM accounts WHERE account_id = ?", (account.id,)).fetchone()
+        if row["provider"] != account.provider:
+            raise ValueError(f"account {account.id} is already registered for provider {row['provider']}")
+
+
+def instrument_id(conn: sqlite3.Connection, key: InstrumentKey, now: datetime, **attrs) -> int:
+    conn.execute(
+        """INSERT INTO instruments (kind, venue, symbol, isin, name, currency, contract_spec, resolution, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (kind, venue, symbol) DO NOTHING""",
+        (key.kind, key.venue, key.symbol, attrs.get("isin"), attrs.get("name"), attrs.get("currency"),
+         dumps(attrs["contract_spec"]) if attrs.get("contract_spec") is not None else None,
+         attrs.get("resolution", "resolved"), iso(now)),
+    )
+    row = conn.execute(
+        "SELECT instrument_id FROM instruments WHERE kind = ? AND venue = ? AND symbol = ?",
+        (key.kind, key.venue, key.symbol),
+    ).fetchone()
+    return row["instrument_id"]
+
+
+def _check_fetch(fetch: AccountFetch) -> None:
+    if fetch.status is FetchStatus.OK:
+        if fetch.received_at is None:
+            raise ValueError("successful fetch requires received_at")
+        return
+    if fetch.positions or fetch.cash or fetch.liabilities or fetch.equity_reported or fetch.unsettled:
+        raise ValueError("a failed fetch must not carry balances or positions")
+
+
+def record_fetch(conn: sqlite3.Connection, fetch: AccountFetch, scheduled_minute: datetime,
+                 attempt: int, now: datetime) -> str:
+    _check_fetch(fetch)
+    run_id = str(uuid.uuid4())
+    observed = fetch.observed_at
+    with write_tx(conn):
+        conn.execute(
+            """INSERT INTO collection_runs (run_id, account_id, scheduled_minute, attempt, requested_at, source_at,
+                 received_at, observed_at, recorded_at, status, error_code)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (run_id, fetch.account_id, iso(minute_floor(scheduled_minute)), attempt, iso(fetch.requested_at),
+             iso(fetch.source_at) if fetch.source_at else None,
+             iso(fetch.received_at) if fetch.received_at else None,
+             iso(observed) if observed else None, iso(now), fetch.status.value, fetch.error_code),
+        )
+        for raw in fetch.raw:
+            blob = pack(raw.payload)
+            conn.execute(
+                """INSERT INTO raw_responses (run_id, endpoint, redacted_payload, sha256, recorded_at)
+                   VALUES (?, ?, ?, ?, ?) ON CONFLICT (run_id, endpoint, sha256) DO NOTHING""",
+                (run_id, raw.endpoint, blob, hashlib.sha256(blob).hexdigest(), iso(now)),
+            )
+        if fetch.status is not FetchStatus.OK:
+            return run_id
+        conn.execute(
+            """INSERT INTO account_snapshots (run_id, account_id, observed_at, recorded_at, equity_reported, cash,
+                 cash_quality, unsettled, liabilities, nav_quality, detail)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (run_id, fetch.account_id, iso(observed), iso(now),
+             dumps(fetch.equity_reported) if fetch.equity_reported is not None else None,
+             dumps(fetch.cash), fetch.cash_quality.value,
+             dumps(fetch.unsettled) if fetch.unsettled is not None else None,
+             dumps(fetch.liabilities), fetch.nav_quality.value, dumps(fetch.detail)),
+        )
+        for p in fetch.positions:
+            conn.execute(
+                """INSERT INTO position_snapshots (run_id, account_id, position_key, instrument_id, quantity, currency,
+                     price, market_value, notional, margin, upnl, extra)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (run_id, fetch.account_id, p.position_key, instrument_id(conn, p.instrument, now), str(p.quantity),
+                 p.currency, *(None if v is None else str(v) for v in (p.price, p.market_value, p.notional,
+                                                                       p.margin, p.upnl)),
+                 dumps(p.extra)),
+            )
+    return run_id
+
+
+def latest_committed_minute(conn: sqlite3.Connection) -> datetime | None:
+    row = conn.execute("SELECT MAX(minute) AS m FROM portfolio_snapshots").fetchone()
+    return parse_iso(row["m"]) if row["m"] else None
+
+
+def record_gap(conn: sqlite3.Connection, first_minute: datetime, reason: str, now: datetime) -> tuple[str, str] | None:
+    last = latest_committed_minute(conn)
+    if last is None:
+        return None
+    start = last + timedelta(minutes=1)
+    end = minute_floor(first_minute) - timedelta(minutes=1)
+    if start > end:
+        return None
+    with write_tx(conn):
+        conn.execute(
+            """INSERT INTO collection_gaps (from_minute, to_minute, reason, recorded_at) VALUES (?, ?, ?, ?)
+               ON CONFLICT (from_minute, to_minute) DO NOTHING""",
+            (iso(start), iso(end), reason, iso(now)),
+        )
+    return iso(start), iso(end)
+
+
+def _account_key_ok(key: str) -> bool:
+    if key == "*":
+        return True
+    try:
+        uuid.UUID(key)
+    except ValueError:
+        return False
+    return True
+
+
+def write_portfolio_revision(conn: sqlite3.Connection, minute: datetime, kind: str, valuation_at: datetime,
+                             knowledge_at: datetime, computed_at: datetime, totals: dict,
+                             inputs: list[tuple[str, str]], exposures: dict[str, dict],
+                             calculation_version: str) -> tuple[int, int] | None:
+    if kind not in SNAPSHOT_KINDS:
+        raise ValueError(f"unknown snapshot kind {kind}")
+    if "*" not in exposures or not all(_account_key_ok(k) for k in exposures):
+        raise ValueError("exposures need a '*' portfolio row and UUID account keys")
+    unique_inputs = sorted(set(inputs))
+    inputs_sha = hashlib.sha256(dumps([calculation_version, unique_inputs]).encode()).hexdigest()
+    minute_s = iso(minute_floor(minute))
+    with write_tx(conn):
+        last = conn.execute(
+            "SELECT revision, inputs_sha256 FROM portfolio_snapshots WHERE minute = ? ORDER BY revision DESC LIMIT 1",
+            (minute_s,),
+        ).fetchone()
+        if last is not None and last["inputs_sha256"] == inputs_sha:
+            return None
+        if last is not None and kind == "timely":
+            raise ValueError("a timely revision can only be the first revision of a minute")
+        revision = 0 if last is None else last["revision"] + 1
+        values = [None if totals.get(f) is None else str(totals[f]) for f in TOTAL_FIELDS]
+        cur = conn.execute(
+            f"""INSERT INTO portfolio_snapshots (minute, revision, kind, valuation_at, knowledge_at, computed_at,
+                  inputs_sha256, {", ".join(TOTAL_FIELDS)}, nav_quality, completeness, missing_accounts,
+                  stale_sources, calculation_version)
+                VALUES ({", ".join("?" * (len(TOTAL_FIELDS) + 12))})""",
+            (minute_s, revision, kind, iso(valuation_at), iso(knowledge_at), iso(computed_at), inputs_sha, *values,
+             totals["nav_quality"], totals["completeness"], dumps(totals.get("missing_accounts", [])),
+             dumps(totals.get("stale_sources", [])), calculation_version),
+        )
+        snapshot_id = cur.lastrowid
+        conn.executemany(
+            "INSERT INTO snapshot_inputs (snapshot_id, input_kind, input_ref) VALUES (?, ?, ?)",
+            [(snapshot_id, k, r) for k, r in unique_inputs],
+        )
+        conn.executemany(
+            "INSERT INTO exposure_snapshots (snapshot_id, account_key, payload) VALUES (?, ?, ?)",
+            [(snapshot_id, key, pack(payload)) for key, payload in exposures.items()],
+        )
+    return snapshot_id, revision

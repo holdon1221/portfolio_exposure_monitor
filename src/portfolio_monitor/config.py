@@ -1,0 +1,109 @@
+from __future__ import annotations
+
+import os
+import stat
+import tomllib
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+PROVIDERS = {"okx", "toss", "kiwoom", "shinhan", "mirae"}
+BASE_CURRENCIES = {"KRW", "USD"}
+
+
+class ConfigError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class SchedulerSettings:
+    cutoff_seconds: int = 50
+    fetch_timeout_seconds: int = 40
+    stale_after_seconds: int = 180
+    drop_after_seconds: int = 86400
+    late_window_seconds: int = 300
+
+
+@dataclass(frozen=True)
+class AccountConfig:
+    id: str
+    provider: str
+    type: str
+    label: str
+    secret: str
+    poll_seconds: int = 60
+    enabled: bool = True
+    parent: str | None = None
+
+
+@dataclass(frozen=True)
+class Settings:
+    data_dir: Path
+    secrets_file: Path
+    base_currency: str = "KRW"
+    scheduler: SchedulerSettings = field(default_factory=SchedulerSettings)
+    accounts: tuple[AccountConfig, ...] = ()
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "monitor.db"
+
+
+def _account(raw: dict) -> AccountConfig:
+    try:
+        account = AccountConfig(**raw)
+    except TypeError as exc:
+        raise ConfigError(f"invalid account entry: {exc}") from None
+    try:
+        uuid.UUID(account.id)
+    except ValueError:
+        raise ConfigError(f"account id must be a UUID: {account.label}") from None
+    if account.provider not in PROVIDERS:
+        raise ConfigError(f"unknown provider {account.provider!r} for {account.label}")
+    if account.poll_seconds < 60 or account.poll_seconds % 60:
+        raise ConfigError(f"poll_seconds must be a positive multiple of 60 for {account.label}")
+    return account
+
+
+def load_settings(path: Path) -> Settings:
+    with path.open("rb") as fh:
+        raw = tomllib.load(fh)
+    service = raw.get("service", {})
+    try:
+        scheduler = SchedulerSettings(**raw.get("scheduler", {}))
+    except TypeError as exc:
+        raise ConfigError(f"invalid scheduler section: {exc}") from None
+    if not 0 < scheduler.fetch_timeout_seconds <= scheduler.cutoff_seconds < 60:
+        raise ConfigError("scheduler requires 0 < fetch_timeout_seconds <= cutoff_seconds < 60")
+    accounts = tuple(_account(a) for a in raw.get("accounts", []))
+    ids = [a.id for a in accounts]
+    if len(ids) != len(set(ids)):
+        raise ConfigError("duplicate account id")
+    for account in accounts:
+        if account.parent is not None and account.parent not in ids:
+            raise ConfigError(f"unknown parent account for {account.label}")
+    base = service.get("base_currency", "KRW")
+    if base not in BASE_CURRENCIES:
+        raise ConfigError(f"base_currency must be one of {sorted(BASE_CURRENCIES)}")
+    if "data_dir" not in service or "secrets_file" not in service:
+        raise ConfigError("service.data_dir and service.secrets_file are required")
+    return Settings(
+        data_dir=Path(service["data_dir"]),
+        secrets_file=Path(service["secrets_file"]),
+        base_currency=base,
+        scheduler=scheduler,
+        accounts=accounts,
+    )
+
+
+def load_secrets(path: Path) -> dict:
+    info = path.stat()
+    if info.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+        raise ConfigError(f"secrets file must not be accessible by group or others: {path}")
+    if info.st_uid != os.getuid():
+        raise ConfigError(f"secrets file must be owned by the service user: {path}")
+    with path.open("rb") as fh:
+        secrets = tomllib.load(fh)
+    if not isinstance(secrets.get("app", {}).get("hash_key"), str) or len(secrets["app"]["hash_key"]) < 32:
+        raise ConfigError("secrets [app].hash_key must be a string of at least 32 characters")
+    return secrets
