@@ -10,7 +10,7 @@ from pathlib import Path
 from portfolio_monitor.classification.taxonomy import Taxonomy, TaxonomyError
 from portfolio_monitor.exposure.lookthrough import CASH, CRYPTO, EQUITY, OTHER, STABLECOINS, Classification
 from portfolio_monitor.market.feeds import sector_path
-from portfolio_monitor.models import InstrumentKey, parse_iso
+from portfolio_monitor.models import InstrumentKey, iso, parse_iso
 from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.db import write_tx
 
@@ -127,10 +127,15 @@ def load_toss_mapping(taxonomy: Taxonomy, path: Path = DEFAULT_TOSS_MAPPING) -> 
         data = tomllib.load(fh)
     mapping = {}
     for item in data.get("sector", []):
-        target = item.get("sub_industry")
+        path, target = item.get("path") if isinstance(item, dict) else None, item.get("sub_industry")
+        if not isinstance(path, str) or not path or set(item) - {"path", "sub_industry"} \
+                or not (target is None or isinstance(target, str)):
+            raise TaxonomyError("Toss sector mapping entries need a path and an optional sub_industry")
+        if path in mapping:
+            raise TaxonomyError(f"duplicate Toss sector mapping for {path}")
         if target is not None:
             taxonomy.path(target)
-        mapping[item["path"]] = target
+        mapping[path] = target
     return mapping
 
 
@@ -142,7 +147,7 @@ def toss_rows(taxonomy: Taxonomy, sectors: dict, members: dict, mapping: dict, h
         market = VENUE_MARKETS.get(key.venue)
         if key.kind != "stock" or market is None:
             continue
-        paths = sorted(sector_path(sectors, sid) for sid in members.get((market, key.symbol), ()))
+        paths = sorted(p for p in (sector_path(sectors, sid) for sid in members.get((market, key.symbol), ())) if p)
         if not paths:
             problems[key] = "not_in_toss_sectors"
             continue
@@ -160,14 +165,28 @@ def toss_rows(taxonomy: Taxonomy, sectors: dict, members: dict, mapping: dict, h
     return rows, problems
 
 
-def sync_toss(conn: sqlite3.Connection, rows: dict, problems: dict, now: datetime) -> int:
+def sync_toss(conn: sqlite3.Connection, rows: dict, problems: dict, now: datetime, taxonomy_version: str) -> int:
     written = 0
     with write_tx(conn):
         current = repo.latest_by_source(conn, "toss")
         for key, row in rows.items():
+            instrument = repo.instrument_id(conn, key, now)
             if not _same(current.get((key.kind, key.venue, key.symbol)), row):
-                repo.insert_classification_row(conn, repo.instrument_id(conn, key, now), row, now)
+                repo.insert_classification_row(conn, instrument, row, now)
                 written += 1
-    for key, reason in problems.items():
-        repo.enqueue_unclassified(conn, repo.instrument_id(conn, key, now), reason, now)
+            conn.execute("DELETE FROM reclassification_queue WHERE instrument_id = ?", (instrument,))
+        for key, reason in problems.items():
+            instrument = repo.instrument_id(conn, key, now)
+            existing = current.get((key.kind, key.venue, key.symbol))
+            if existing is not None and existing["asset_class"] != repo.REVOKED:
+                revoke = {"taxonomy_version": taxonomy_version, "asset_class": repo.REVOKED, "source": "toss",
+                          "evidence": {"reason": reason}, "confidence": Decimal(1),
+                          "valid_from": max(now, parse_iso(existing["valid_from"])), "fund": False}
+                repo.insert_classification_row(conn, instrument, revoke, now)
+                written += 1
+            conn.execute("""INSERT INTO reclassification_queue
+                              (instrument_id, reason, first_at, last_attempt_at, attempts)
+                            VALUES (?, ?, ?, NULL, 0)
+                            ON CONFLICT (instrument_id) DO UPDATE SET reason = excluded.reason""",
+                         (instrument, reason, iso(now)))
     return written
