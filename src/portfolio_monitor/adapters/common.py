@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 import time
 from collections.abc import Awaitable, Callable, Iterable
@@ -84,6 +85,29 @@ def raise_for_status(response: httpx.Response) -> None:
         raise AuthError(f"http_{response.status_code}")
     if response.status_code >= 400:
         raise ProviderError(f"http_{response.status_code}")
+
+
+class ClientState:
+    def __init__(self, intervals: dict[str, float]):
+        self.token: str | None = None
+        self.expires: datetime | None = None
+        self.spacing = {group: Spacing(interval) for group, interval in intervals.items()}
+        self._lock: asyncio.Lock | None = None
+        self._loop = None
+
+    def lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._loop is not loop:
+            self._lock, self._loop = asyncio.Lock(), loop
+        return self._lock
+
+
+_STATES: dict[tuple[str, str, str], ClientState] = {}
+
+
+def client_state(provider: str, client_id: str, secret: str, intervals: dict[str, float]) -> ClientState:
+    digest = hashlib.sha256(secret.encode()).hexdigest()
+    return _STATES.setdefault((provider, client_id, digest), ClientState(intervals))
 
 
 class ReadOnlyClient:

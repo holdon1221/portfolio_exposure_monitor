@@ -9,7 +9,7 @@ import pytest
 
 from portfolio_monitor.adapters import check_distinct_credentials
 from portfolio_monitor.adapters.common import guarded_fetch
-from portfolio_monitor.adapters import toss as toss_module
+from portfolio_monitor.adapters import common as common_module
 from portfolio_monitor.adapters.toss import TossAdapter
 from portfolio_monitor.config import AccountConfig, ConfigError
 from portfolio_monitor.models import CashQuality, FetchStatus, NavQuality
@@ -73,9 +73,9 @@ class Fake:
 
 @pytest.fixture(autouse=True)
 def fresh_client_state():
-    toss_module._STATES.clear()
+    common_module._STATES.clear()
     yield
-    toss_module._STATES.clear()
+    common_module._STATES.clear()
 
 
 def make(fake, clock=lambda: NOW, confirmed=True, creds=CREDS):
