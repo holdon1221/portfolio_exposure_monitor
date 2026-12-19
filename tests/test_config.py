@@ -47,6 +47,7 @@ secret = "okx_main"
     f'id = "{ACC}"\nprovider = "okx"\ntype = "m"\nlabel = "x"\nsecret = "s"\npoll_seconds = 30',
     f'id = "{ACC}"\nprovider = "okx"\ntype = "m"\nlabel = "x"\nsecret = "s"\nparent = "{ACC[:-1]}0"',
     f'id = "{ACC}"\nprovider = "okx"\ntype = "m"\nlabel = "x"\nsecret = "s"\nunknown = 1',
+    'id = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"\nprovider = "okx"\ntype = "m"\nlabel = "x"\nsecret = "s"',
 ])
 def test_invalid_accounts_rejected(tmp_path, account):
     with pytest.raises(ConfigError):

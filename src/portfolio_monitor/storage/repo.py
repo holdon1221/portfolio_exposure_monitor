@@ -7,6 +7,7 @@ import sqlite3
 import uuid
 import zlib
 from datetime import datetime, timedelta
+from decimal import Decimal
 
 from portfolio_monitor.config import AccountConfig
 from portfolio_monitor.models import (
@@ -139,17 +140,19 @@ def latest_committed_minute(conn: sqlite3.Connection) -> datetime | None:
 
 
 def record_gap(conn: sqlite3.Connection, first_minute: datetime, reason: str, now: datetime) -> tuple[str, str] | None:
-    last = latest_committed_minute(conn)
-    if last is None:
-        return None
-    start = last + timedelta(minutes=1)
     end = minute_floor(first_minute) - timedelta(minutes=1)
-    if start > end:
-        return None
     with write_tx(conn):
+        last = latest_committed_minute(conn)
+        if last is None:
+            return None
+        start = last + timedelta(minutes=1)
+        covered = conn.execute("SELECT MAX(to_minute) AS m FROM collection_gaps").fetchone()["m"]
+        if covered is not None:
+            start = max(start, parse_iso(covered) + timedelta(minutes=1))
+        if start > end:
+            return None
         conn.execute(
-            """INSERT INTO collection_gaps (from_minute, to_minute, reason, recorded_at) VALUES (?, ?, ?, ?)
-               ON CONFLICT (from_minute, to_minute) DO NOTHING""",
+            "INSERT INTO collection_gaps (from_minute, to_minute, reason, recorded_at) VALUES (?, ?, ?, ?)",
             (iso(start), iso(end), reason, iso(now)),
         )
     return iso(start), iso(end)
@@ -159,10 +162,9 @@ def _account_key_ok(key: str) -> bool:
     if key == "*":
         return True
     try:
-        uuid.UUID(key)
+        return str(uuid.UUID(key)) == key
     except ValueError:
         return False
-    return True
 
 
 def write_portfolio_revision(conn: sqlite3.Connection, minute: datetime, kind: str, valuation_at: datetime,
@@ -173,18 +175,25 @@ def write_portfolio_revision(conn: sqlite3.Connection, minute: datetime, kind: s
         raise ValueError(f"unknown snapshot kind {kind}")
     if "*" not in exposures or not all(_account_key_ok(k) for k in exposures):
         raise ValueError("exposures need a '*' portfolio row and UUID account keys")
+    for f in TOTAL_FIELDS:
+        value = totals.get(f)
+        if value is not None and not (isinstance(value, Decimal) and value.is_finite()):
+            raise ValueError(f"total {f} must be a finite Decimal")
     unique_inputs = sorted(set(inputs))
     inputs_sha = hashlib.sha256(dumps([calculation_version, unique_inputs]).encode()).hexdigest()
     minute_s = iso(minute_floor(minute))
     with write_tx(conn):
         last = conn.execute(
-            "SELECT revision, inputs_sha256 FROM portfolio_snapshots WHERE minute = ? ORDER BY revision DESC LIMIT 1",
+            """SELECT revision, inputs_sha256, knowledge_at FROM portfolio_snapshots WHERE minute = ?
+               ORDER BY revision DESC LIMIT 1""",
             (minute_s,),
         ).fetchone()
-        if last is not None and last["inputs_sha256"] == inputs_sha:
-            return None
+        if last is None and kind != "timely":
+            raise ValueError("the first revision of a minute must be timely")
         if last is not None and kind == "timely":
             raise ValueError("a timely revision can only be the first revision of a minute")
+        if last is not None and (last["inputs_sha256"] == inputs_sha or iso(knowledge_at) < last["knowledge_at"]):
+            return None
         revision = 0 if last is None else last["revision"] + 1
         values = [None if totals.get(f) is None else str(totals[f]) for f in TOTAL_FIELDS]
         cur = conn.execute(

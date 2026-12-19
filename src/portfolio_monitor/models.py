@@ -83,18 +83,23 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def iso(value: datetime) -> str:
-    if value.tzinfo is None:
+def _aware(value: datetime) -> datetime:
+    if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("naive datetime is not allowed")
+    return value
+
+
+def iso(value: datetime) -> str:
+    _aware(value)
     return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def parse_iso(value: str) -> datetime:
-    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+    return _aware(datetime.fromisoformat(value.replace("Z", "+00:00"))).astimezone(timezone.utc)
 
 
 def minute_floor(value: datetime) -> datetime:
-    return value.astimezone(timezone.utc).replace(second=0, microsecond=0)
+    return _aware(value).astimezone(timezone.utc).replace(second=0, microsecond=0)
 
 
 def next_minute(value: datetime) -> datetime:
