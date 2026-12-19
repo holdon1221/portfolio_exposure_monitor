@@ -28,7 +28,8 @@ from portfolio_monitor.etf.sec import USER_AGENT_ENV, SecClient, SecError, colle
 from portfolio_monitor.etf.versions import component_keys, load_registry, sync_registry
 from portfolio_monitor.config import AccountConfig, ConfigError, Settings, load_secrets, load_settings
 from portfolio_monitor.market.book import QuoteBook, ReplayRequired
-from portfolio_monitor.market.feeds import PublicFeeds, toss_prices, toss_sectors, toss_sessions, toss_usd_krw
+from portfolio_monitor.market.feeds import PublicFeeds, toss_listings, toss_prices, toss_sectors, toss_sessions, \
+    toss_usd_krw
 from portfolio_monitor.models import AccountFetch, FetchStatus, InstrumentKey, iso, minute_floor, parse_iso, utc_now
 from portfolio_monitor.snapshot import compute_snapshot, describe, write_snapshot
 from portfolio_monitor.storage import repo
@@ -189,9 +190,11 @@ class Collector:
 
     async def refresh_sectors(self) -> None:
         try:
+            repo.save_isin_map(self.conn, await toss_listings(self.toss_market), self.clock())
             sectors, members = await toss_sectors(self.toss_market)
             now = self.clock()
-            held = sorted(repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now),
+            positions = repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now)
+            held = sorted(positions | component_keys(self.conn, positions, now, now),
                           key=lambda k: (k.kind, k.venue, k.symbol))
             mapping = load_toss_mapping(self.taxonomy)
             classified = {InstrumentKey(k, v, s) for k, v, s in repo.latest_by_source(self.conn, "toss")}
