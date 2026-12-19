@@ -35,6 +35,7 @@ class AccountConfig:
     enabled: bool = True
     parent: str | None = None
     nav_confirmed: bool = False
+    timeout_seconds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -65,7 +66,16 @@ def _account(raw: dict) -> AccountConfig:
         raise ConfigError(f"unknown provider {account.provider!r} for {account.label}")
     if account.poll_seconds < 60 or account.poll_seconds % 60:
         raise ConfigError(f"poll_seconds must be a positive multiple of 60 for {account.label}")
+    if account.timeout_seconds is not None and not 0 < account.timeout_seconds < account.poll_seconds:
+        raise ConfigError(f"timeout_seconds must be positive and shorter than poll_seconds for {account.label}")
     return account
+
+
+def _depth(account_id: str, parents: dict) -> int:
+    depth = 0
+    while parents[account_id] is not None:
+        account_id, depth = parents[account_id], depth + 1
+    return depth
 
 
 def load_settings(path: Path) -> Settings:
@@ -82,9 +92,17 @@ def load_settings(path: Path) -> Settings:
     ids = [a.id for a in accounts]
     if len(ids) != len(set(ids)):
         raise ConfigError("duplicate account id")
+    parents = {a.id: a.parent for a in accounts}
     for account in accounts:
         if account.parent is not None and account.parent not in ids:
             raise ConfigError(f"unknown parent account for {account.label}")
+        seen, current = {account.id}, account.parent
+        while current is not None:
+            if current in seen:
+                raise ConfigError(f"parent cycle involving {account.label}")
+            seen.add(current)
+            current = parents[current]
+    accounts = tuple(sorted(accounts, key=lambda a: _depth(a.id, parents)))
     base = service.get("base_currency", "KRW")
     if base not in BASE_CURRENCIES:
         raise ConfigError(f"base_currency must be one of {sorted(BASE_CURRENCIES)}")
