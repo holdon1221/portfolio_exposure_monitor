@@ -33,7 +33,6 @@ class ConnectProxy:
         await asyncio.wait_for(writer.drain(), CONNECT_TIMEOUT)
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        upstream = None
         if self.active >= MAX_CLIENTS:
             try:
                 await self._reply(writer, "503 Service Unavailable")
@@ -42,6 +41,13 @@ class ConnectProxy:
             writer.close()
             return
         self.active += 1
+        try:
+            await self._serve(reader, writer)
+        finally:
+            self.active -= 1
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        upstream = None
         try:
             try:
                 head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), CONNECT_TIMEOUT)
@@ -74,10 +80,9 @@ class ConnectProxy:
             for w in writers:
                 try:
                     await asyncio.wait_for(w.wait_closed(), CONNECT_TIMEOUT)
-                except (OSError, TimeoutError, AttributeError):
+                except (OSError, TimeoutError, AttributeError, asyncio.CancelledError):
                     if getattr(w, "transport", None) is not None:
                         w.transport.abort()
-            self.active -= 1
 
     async def _pipe(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -126,7 +131,8 @@ def firewall_ok(ruleset: dict, user: str, uid: int, port: int) -> bool:
             continue
         if ours and matches == {"skuid": matches["skuid"]} and verdicts == ["drop"]:
             return allowed
-        if any(v in ("accept", "jump", "goto") for v in verdicts) and not ("skuid" in matches and not ours):
+        if any(v in ("accept", "jump", "goto", "return") for v in verdicts) \
+                and not ("skuid" in matches and not ours):
             return False
     return False
 

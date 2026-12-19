@@ -1,3 +1,5 @@
+table inet pem
+delete table inet pem
 table inet pem {
 	chain out {
 		type filter hook output priority 0; policy accept;

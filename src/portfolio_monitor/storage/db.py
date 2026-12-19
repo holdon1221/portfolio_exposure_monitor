@@ -10,6 +10,20 @@ MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 DB_MODES = {"": 0o640, "-wal": 0o640, "-shm": 0o660}
 
 
+def drop_foreign_sidecars(path: Path) -> None:
+    for suffix in ("-shm", "-wal"):
+        file = Path(f"{path}{suffix}")
+        try:
+            info = os.lstat(file)
+        except FileNotFoundError:
+            continue
+        if info.st_uid == os.getuid():
+            continue
+        if not stat.S_ISREG(info.st_mode) or (suffix == "-wal" and info.st_size):
+            raise PermissionError(f"{file} belongs to another user and is not an empty sidecar")
+        os.unlink(file)
+
+
 def share_with_group(path: Path) -> None:
     if not path.exists():
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
@@ -35,6 +49,7 @@ def connect(path: Path | str, readonly: bool = False) -> sqlite3.Connection:
     if readonly:
         conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, isolation_level=None, check_same_thread=False)
     else:
+        drop_foreign_sidecars(Path(path))
         share_with_group(Path(path))
         conn = sqlite3.connect(path, isolation_level=None)
         conn.execute("PRAGMA journal_mode=WAL")
