@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -17,6 +18,7 @@ from portfolio_monitor.adapters.common import (
     num,
     opt_num,
     prune,
+    raise_for_status,
 )
 from portfolio_monitor.models import (
     AccountFetch,
@@ -39,6 +41,11 @@ TOKEN_MARGIN = timedelta(seconds=60)
 OAUTH_ERRORS = {"invalid_request", "invalid_client", "invalid_grant", "unauthorized_client",
                 "unsupported_grant_type", "access_denied"}
 SYMBOL_RE = re.compile(r"[A-Za-z0-9.\-]{1,20}")
+ERROR_CODE_RE = re.compile(r"[a-z][a-z-]{0,39}")
+ACCOUNT_TYPE_RE = re.compile(r"[A-Z_]{1,40}")
+TOKEN_RETRY_CODES = {"expired-token", "token-revoked", "invalid-token"}
+GROUP_INTERVALS = {"AUTH": 0.25, "ACCOUNT": 1.1, "ASSET": 0.25, "ORDER_INFO": 0.4}
+PATH_GROUP = {TOKEN: "AUTH", ACCOUNTS: "ACCOUNT", HOLDINGS: "ASSET", BUYING_POWER: "ORDER_INFO"}
 VENUES = {("KR", "KRW"): "XKRX", ("US", "USD"): "US"}
 TOLERANCE = Decimal("0.01")
 RAW_KEEP = frozenset({
@@ -53,6 +60,43 @@ RAW_NUMERIC = frozenset({
 })
 
 
+class _ClientState:
+    def __init__(self):
+        self.token: str | None = None
+        self.expires: datetime | None = None
+        self.spacing = {group: Spacing(interval) for group, interval in GROUP_INTERVALS.items()}
+        self._lock: asyncio.Lock | None = None
+        self._loop = None
+
+    def lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._loop is not loop:
+            self._lock, self._loop = asyncio.Lock(), loop
+        return self._lock
+
+
+_STATES: dict[str, _ClientState] = {}
+
+
+def _error_code(response: httpx.Response) -> str | None:
+    try:
+        error = response.json().get("error")
+    except (ValueError, AttributeError):
+        return None
+    code = error.get("code") if isinstance(error, dict) else error
+    return code if isinstance(code, str) and ERROR_CODE_RE.fullmatch(code) else None
+
+
+def _raise(response: httpx.Response) -> None:
+    code = _error_code(response)
+    try:
+        raise_for_status(response)
+    except ProviderError as exc:
+        if code:
+            exc.code = f"toss_{code}"
+        raise
+
+
 class TossAdapter:
     provider = "toss"
 
@@ -62,60 +106,61 @@ class TossAdapter:
         self._client_id = creds["client_id"]
         self._client_secret = creds["client_secret"]
         seq = creds.get("account_seq")
+        if seq is not None and (isinstance(seq, bool) or not isinstance(seq, (int, str))):
+            raise ValueError("account_seq must be an integer")
         self._account_seq = None if seq is None else int(seq)
         self.client = ReadOnlyClient(ORIGINS[0], ALLOW, ORIGINS, transport=transport)
         self.clock = clock
         self.nav_confirmed = nav_confirmed
-        self.account_spacing = Spacing(1.1)
-        self.spacing = Spacing(0.25)
-        self._token: str | None = None
-        self._token_expires: datetime | None = None
+        self.state = _STATES.setdefault(self._client_id, _ClientState())
 
     async def _issue_token(self) -> str:
         body = urlencode({"grant_type": "client_credentials", "client_id": self._client_id,
                           "client_secret": self._client_secret}).encode()
-        try:
-            response = await self.client.request(
-                "POST", TOKEN, content=body, headers={"Content-Type": "application/x-www-form-urlencoded"})
-        except ProviderError as exc:
-            if exc.code == "http_400":
-                raise AuthError("toss_token_rejected") from None
-            raise
+        await self.state.spacing["AUTH"].wait()
+        response = await self.client.request(
+            "POST", TOKEN, content=body, headers={"Content-Type": "application/x-www-form-urlencoded"},
+            check_status=False)
         try:
             payload = response.json()
         except ValueError:
-            raise ParseError("invalid_json") from None
+            payload = None
+        error = payload.get("error") if isinstance(payload, dict) else None
+        if response.status_code in (400, 401, 403) or (response.status_code == 200 and error is not None):
+            raise AuthError(f"toss_{error}" if error in OAUTH_ERRORS else "toss_token_rejected")
+        raise_for_status(response)
         if not isinstance(payload, dict):
             raise ParseError("unexpected_shape")
-        if "error" in payload:
-            error = payload["error"]
-            raise AuthError(f"toss_{error}" if error in OAUTH_ERRORS else "toss_token_rejected")
         token = payload.get("access_token")
         expires_in = payload.get("expires_in")
         if not isinstance(token, str) or not token or not isinstance(expires_in, int) or expires_in <= 0:
             raise ParseError("unexpected_shape")
-        self._token = token
-        self._token_expires = self.clock() + timedelta(seconds=expires_in)
+        self.state.token = token
+        self.state.expires = self.clock() + timedelta(seconds=expires_in)
         return token
 
     async def _bearer(self) -> str:
-        if self._token and self._token_expires and self.clock() < self._token_expires - TOKEN_MARGIN:
-            return self._token
-        return await self._issue_token()
+        async with self.state.lock():
+            state = self.state
+            if state.token and state.expires and self.clock() < state.expires - TOKEN_MARGIN:
+                return state.token
+            return await self._issue_token()
 
     async def _get(self, path: str, params: dict | None = None, account_seq: int | None = None):
         for attempt in (0, 1):
-            headers = {"Authorization": f"Bearer {await self._bearer()}"}
+            token = await self._bearer()
+            headers = {"Authorization": f"Bearer {token}"}
             if account_seq is not None:
                 headers["X-Tossinvest-Account"] = str(account_seq)
-            await (self.account_spacing if path == ACCOUNTS else self.spacing).wait()
-            try:
-                response = await self.client.request("GET", path, params=params, headers=headers)
-            except AuthError as exc:
-                if attempt == 0 and exc.code == "http_401":
-                    self._token = None
+            await self.state.spacing[PATH_GROUP[path]].wait()
+            response = await self.client.request("GET", path, params=params, headers=headers, check_status=False)
+            if response.status_code == 401:
+                code = _error_code(response)
+                if attempt == 0 and code in TOKEN_RETRY_CODES:
+                    if self.state.token == token:
+                        self.state.token = None
                     continue
-                raise
+            _raise(response)
             break
         try:
             body = response.json()
@@ -128,7 +173,15 @@ class TossAdapter:
     def _select(self, accounts) -> int:
         if not isinstance(accounts, list) or not all(isinstance(a, dict) for a in accounts):
             raise ParseError("unexpected_shape")
-        seqs = {a.get("accountSeq"): a.get("accountType") for a in accounts}
+        seqs = {}
+        for a in accounts:
+            seq, kind = a.get("accountSeq"), a.get("accountType")
+            if isinstance(seq, bool) or not isinstance(seq, int) or not isinstance(kind, str) \
+                    or not ACCOUNT_TYPE_RE.fullmatch(kind):
+                raise ParseError("unexpected_account")
+            if seq in seqs:
+                raise ParseError("duplicate_account")
+            seqs[seq] = kind
         if self._account_seq is not None:
             if self._account_seq not in seqs:
                 raise ProviderError("account_not_found")
@@ -141,13 +194,13 @@ class TossAdapter:
     async def fetch(self, requested_at: datetime) -> AccountFetch:
         accounts = await self._get(ACCOUNTS)
         seq = self._select(accounts["result"])
+        account_type = next(a["accountType"] for a in accounts["result"] if a["accountSeq"] == seq)
         holdings = await self._get(HOLDINGS, account_seq=seq)
         bp_krw = await self._get(BUYING_POWER, {"currency": "KRW"}, account_seq=seq)
         bp_usd = await self._get(BUYING_POWER, {"currency": "USD"}, account_seq=seq)
         received_at = self.clock()
         raws = [RawResponse(path, prune(body, RAW_KEEP, RAW_NUMERIC)) for path, body in (
             (ACCOUNTS, accounts), (HOLDINGS, holdings), (BUYING_POWER, bp_krw), (BUYING_POWER, bp_usd))]
-        account_type = next(a.get("accountType") for a in accounts["result"] if a.get("accountSeq") == seq)
         return self._build(holdings["result"], bp_krw["result"], bp_usd["result"], account_type, raws,
                            requested_at, received_at)
 
