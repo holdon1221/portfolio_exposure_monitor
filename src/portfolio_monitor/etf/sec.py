@@ -35,6 +35,8 @@ ATOM = "{http://www.w3.org/2005/Atom}"
 CASH_CATEGORIES = ("STIV",)
 DERIVATIVE_CATEGORIES = ("DCO", "DCR", "DE", "DFE", "DIR", "DO")
 NEW_YORK = ZoneInfo("America/New_York")
+MAX_SESSION_GAP = timedelta(days=4)
+UNMAPPED = "[notional not mapped] "
 
 
 class SecError(ValueError):
@@ -74,10 +76,14 @@ class SecClient:
             try:
                 data = json.loads(await self._get(TICKERS_PATH))
                 fields = data["fields"]
+                if not isinstance(fields, list) or not isinstance(data["data"], list):
+                    raise TypeError
                 symbol, series = fields.index("symbol"), fields.index("seriesId")
                 rows = [r for r in data["data"] if isinstance(r, list) and len(r) == len(fields)]
             except (ValueError, KeyError, TypeError, AttributeError):
                 raise SecError("unexpected ticker map format") from None
+            if not rows:
+                raise SecError("ticker map has no rows")
             self._series = {str(r[symbol]).upper(): str(r[series]) for r in rows
                             if isinstance(r[series], str) and SERIES_RE.fullmatch(r[series])}
         return self._series.get(ticker.upper())
@@ -181,7 +187,7 @@ def _notional(item: ET.Element) -> Decimal | None:
     future = _child(info, "futrDeriv") if info is not None else None
     if future is None:
         return None
-    amount, currency = _number(_text(future, "notionalAmt")), _text(future, "curCd")
+    amount, currency = _number(_text(future, "notionalAmt")), _text(future, "curCd") or _text(item, "curCd")
     profile = (_text(future, "payOffProf") or "").lower()
     if amount is None or (currency not in (None, "USD")) or profile not in ("long", "short"):
         return None
@@ -211,6 +217,7 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
     if len(items) > MAX_HOLDINGS:
         raise SecError("too many holdings")
     for index, item in enumerate(items):
+        name_prefix = ""
         category = _text(item, "assetCat") or ""
         derivative = _child(item, "derivativeInfo") is not None or category in DERIVATIVE_CATEGORIES
         value = _number(_text(item, "valUSD"))
@@ -228,11 +235,15 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
             instrument = InstrumentKey("stock", "US", ticker)
         notional = _notional(item) if derivative else None
         if derivative:
-            kind = "derivative" if notional is not None else "other"
+            kind = "derivative"
+            if notional is None:
+                notional = Decimal(0)
+                name_prefix = UNMAPPED
         else:
             kind = "cash" if category in CASH_CATEGORIES else \
                 "security" if instrument is not None or category in ("EC", "EP", "DBT", "ABS-O", "ABS-MBS") else "other"
-        name = (_text(item, "name") or "unnamed")[:200]
+        name = ((name_prefix if derivative and notional == 0 and name_prefix else "")
+                + (_text(item, "name") or "unnamed"))[:200]
         key = (identity, kind, instrument) if identity else (f"{name[:40]}#{index}", kind, instrument)
         shares = instrument is not None and _text(item, "units") == "NS"
         row = merged.setdefault(key, {"value": Decimal(0), "notional": None, "name": name,
@@ -249,8 +260,9 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
     holdings = []
     seen: dict[str, int] = {}
     for (identity, kind, instrument), row in sorted(merged.items(), key=lambda kv: str(kv[0])):
-        component = identity if identity not in seen else f"{identity}~{kind}"
-        seen[component] = 1
+        base = str(identity)[:56]
+        seen[base] = seen.get(base, 0) + 1
+        component = base if seen[base] == 1 else f"{base}~{seen[base]}"
         quantity = row["quantity"] if row["quantity"] else None
         price = abs(row["value"] / quantity) if quantity else None
         holdings.append(Holding(component[:64], kind, instrument, quantity, None, row["value"], row["notional"],
@@ -265,8 +277,10 @@ def document_url(filing: Filing) -> str:
 def effective_for(as_of: date, sessions) -> tuple[datetime, str]:
     after = datetime.combine(as_of + timedelta(days=1), time(0), timezone.utc)
     starts = sorted(s.start for s in sessions)
-    if starts and starts[0] <= after <= starts[-1]:
-        return next(s for s in starts if s >= after), "rule"
+    before = [s for s in starts if s < after]
+    following = [s for s in starts if s >= after]
+    if before and following and following[0] - before[-1] <= MAX_SESSION_GAP:
+        return following[0], "rule"
     return datetime.combine(as_of + timedelta(days=1), time(0), NEW_YORK).astimezone(timezone.utc), "rule"
 
 
@@ -288,7 +302,9 @@ async def collect_one(conn: sqlite3.Connection, client: SecClient, key: Instrume
         raise SecError("filing belongs to a different series")
     now = clock()
     parsed.effective_at, parsed.effective_basis = effective_for(parsed.as_of_date, sessions_at(conn, "US", now))
-    return store_version(conn, key, parsed, url, now, [], now)[1]
+    status = store_version(conn, key, parsed, url, now, [], now)[1]
+    unmapped = sum(1 for h in parsed.holdings if h.raw_name and h.raw_name.startswith(UNMAPPED))
+    return f"{status}; {unmapped} derivatives without mapped notional" if unmapped else status
 
 
 async def collect(conn: sqlite3.Connection, client: SecClient, registry: dict,

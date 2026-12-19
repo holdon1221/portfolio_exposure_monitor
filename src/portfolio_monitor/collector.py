@@ -193,7 +193,8 @@ class Collector:
             repo.raise_alert(self.conn, "sec:holdings", "warning",
                              f"SEC holdings collection failed ({getattr(exc, 'code', type(exc).__name__)})", now)
             return
-        bad = sorted(k for k, s in results.items() if s == "not_found" or s.startswith("failed"))
+        bad = sorted(k for k, s in results.items() if s == "not_found" or s.startswith("failed")
+                     or "without mapped notional" in s)
         if bad:
             repo.raise_alert(self.conn, "sec:holdings", "warning",
                              f"SEC holdings unavailable or rejected for {', '.join(bad)}", now)
