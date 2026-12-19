@@ -180,17 +180,46 @@ def test_source_priority_applies_before_recency(monkeypatch):
     assert book.market([BTC], NOW, NOW)[0].prices[BTC].price == D(1)
 
 
-def test_identical_quotes_deduplicate_and_trim_signals_replay():
+def test_observations_are_kept_and_corrections_resolve_by_recording():
     book = QuoteBook()
-    for i in range(10):
-        t = NOW + timedelta(minutes=i)
-        book.add(batch("price", t, **{"asset:CRYPTO:BTC": Entry(D(1), "USDT", NOW)}), t, i + 1)
-    assert len(book._rows[("price", "asset:CRYPTO:BTC")]) == 1
-    for i in range(book_module.HISTORY + 5):
-        t = NOW + timedelta(hours=1, minutes=i)
-        book.add(batch("price", t, **{"asset:CRYPTO:BTC": Entry(D(i + 2), "USDT", t)}), t, 100 + i)
+    early, late = NOW - timedelta(minutes=10), NOW
+    book.add(batch("price", early, **{"asset:CRYPTO:BTC": Entry(D(1), "USDT", None)}), early, 1)
+    book.add(batch("price", late, **{"asset:CRYPTO:BTC": Entry(D(1), "USDT", None)}), late, 2)
+    m, _, stale = book.market([BTC], late, late)
+    assert m.prices[BTC].quality == "live" and stale == []
+    for i, price in enumerate((100, 110, 100)):
+        book.add(batch("price", NOW, **{"asset:CRYPTO:BTC": Entry(D(price), "USDT", NOW)}),
+                 NOW + timedelta(seconds=i + 1), 10 + i)
+    assert book.market([BTC], NOW, NOW + timedelta(seconds=10))[0].prices[BTC].price == D(100)
+    assert book.market([BTC], NOW, NOW + timedelta(seconds=2))[0].prices[BTC].price == D(110)
+
+
+def test_trim_keeps_answers_above_floor_and_requires_replay_below():
+    book = QuoteBook()
+    t1, t2, floor = NOW - timedelta(hours=3), NOW - timedelta(hours=2), NOW - timedelta(hours=1)
+    book.add(batch("price", t1, **{"asset:CRYPTO:BTC": Entry(D(1), "USDT", t1)}), t1, 1)
+    book.add(batch("price", t2, **{"asset:CRYPTO:BTC": Entry(D(2), "USDT", t2)}), NOW, 2)
+    for i in range(200):
+        tt = t1 + timedelta(seconds=i)
+        book.add(batch("price", tt, **{"asset:CRYPTO:BTC": Entry(D(0), "USDT", tt - timedelta(days=1))}), tt, 100 + i)
+    book.trim(floor)
+    assert book.market([BTC], floor, NOW - timedelta(minutes=30))[0].prices[BTC].price == D(1)
+    assert book.market([BTC], floor, NOW)[0].prices[BTC].price == D(2)
+    assert len(book._rows[("price", "asset:CRYPTO:BTC")]) == 2
     with pytest.raises(ReplayRequired):
-        book.market([BTC], NOW + timedelta(minutes=30), NOW + timedelta(days=1))
+        book.market([BTC], floor - timedelta(seconds=1), NOW)
+
+
+def test_primary_source_survives_many_backup_quotes(monkeypatch):
+    monkeypatch.setitem(book_module.SOURCE_PRIORITY, "backup", 5)
+    book = QuoteBook()
+    book.add(Batch("price", "okx", NOW - timedelta(hours=2),
+                   {"asset:CRYPTO:BTC": Entry(D(1), "USDT", NOW - timedelta(hours=2))}), NOW - timedelta(hours=2), 1)
+    for i in range(100):
+        tt = NOW - timedelta(minutes=100 - i)
+        book.add(Batch("price", "backup", tt, {"asset:CRYPTO:BTC": Entry(D(2), "USDT", tt)}), tt, 10 + i)
+    book.trim(NOW - timedelta(minutes=30))
+    assert book.market([BTC], NOW, NOW)[0].prices[BTC].price == D(1)
 
 
 def test_quality_live_close_stale():
@@ -203,9 +232,11 @@ def test_quality_live_close_stale():
     later = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
     m, _, stale = book.market([SAMSUNG], later, later)
     assert m.prices[SAMSUNG].quality == "stale"
-    book.add(batch("price", later, **{"stock:XKRX:005930": Entry(D(72000), "KRW", t)}), later, 2)
+    polled = later - timedelta(minutes=1)
+    book.add(batch("price", polled, **{"stock:XKRX:005930": Entry(D(72000), "KRW", t)}), polled, 2)
     m, _, stale = book.market([SAMSUNG], later, later)
     assert m.prices[SAMSUNG].quality == "close" and stale == []
+    assert book.market([SAMSUNG], later, polled - timedelta(seconds=1))[0].prices[SAMSUNG].quality == "stale"
     after = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)
     book.add(batch("price", after, **{"stock:XKRX:005930": Entry(D(72100), "KRW", after)}), after, 3)
     m, _, stale = book.market([SAMSUNG], later, later)
@@ -220,6 +251,19 @@ def test_quality_live_close_stale():
     book3 = QuoteBook()
     book3.add(batch("price", early, **{"stock:XKRX:005930": Entry(D(1), "KRW", early)}), early, 1)
     assert book3.market([SAMSUNG], inside, inside)[0].prices[SAMSUNG].quality == "stale"
+
+
+def test_us_session_across_utc_midnight():
+    book = QuoteBook()
+    us = Session(datetime(2026, 12, 1, 14, 30, tzinfo=timezone.utc), datetime(2026, 12, 1, 21, 0, tzinfo=timezone.utc))
+    book.sessions["US"] = [us]
+    last_trade = datetime(2026, 12, 1, 20, 59, 58, tzinfo=timezone.utc)
+    polled = datetime(2026, 12, 2, 0, 30, tzinfo=timezone.utc)
+    book.add(batch("price", polled, **{"stock:US:AAPL": Entry(D(170), "USD", last_trade)}), polled, 1)
+    assert book.market([AAPL], polled, polled)[0].prices[AAPL].quality == "close"
+    book.add(batch("price", polled, **{"stock:US:AAPL": Entry(D(171), "USD", us.end + timedelta(minutes=30))}),
+             polled, 2)
+    assert book.market([AAPL], polled, polled)[0].prices[AAPL].quality == "extended"
 
 
 def test_missing_fx_stays_missing_and_stale_fx_listed():
@@ -261,3 +305,9 @@ def test_upbit_decimal_precision_and_strict_times():
 def test_toss_price_sign_and_venue_currency(row):
     with pytest.raises(ParseError):
         asyncio.run(toss_prices(toss(lambda r: httpx.Response(200, json={"result": [row]})), [SAMSUNG]))
+
+
+def test_malformed_integrated_session_rejected():
+    body = {"result": {"previousBusinessDay": {"integrated": "closed"}, "today": {}, "nextBusinessDay": {}}}
+    with pytest.raises(ParseError):
+        asyncio.run(toss_sessions(toss(lambda r: httpx.Response(200, json=body)), "KR"))

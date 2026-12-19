@@ -123,7 +123,9 @@ async def toss_sessions(adapter: TossAdapter, market: str) -> list[Session]:
         if not isinstance(info, dict):
             raise ParseError("unexpected_shape")
         holder = info.get("integrated") if market == "KR" else info
-        regular = holder.get("regularMarket") if isinstance(holder, dict) else None
+        if holder is not None and not isinstance(holder, dict):
+            raise ParseError("bad_session")
+        regular = holder.get("regularMarket") if holder is not None else None
         if regular is None:
             continue
         if not isinstance(regular, dict):
