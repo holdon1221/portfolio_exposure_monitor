@@ -98,6 +98,10 @@ def test_rules_expand_once(conn):
                  "source_url": "https:///path", "additions": [{"name": "A"}]}).encode(), "host"),
     (json.dumps({"subject": "S&P 500", "announced_at": "2026-12-05T00:00:00Z", "effective_at": "2026-12-21T14:30:00Z",
                  "additions": [{"name": "A"}]}).encode(), "https"),
+    (json.dumps({"subject": "S&P 500", "announced_at": "2026-12-05T00:00:00Z", "effective_at": "2026-12-21T14:30:00Z",
+                 "source_url": "https://a b", "additions": [{"name": "A"}]}).encode(), "https"),
+    (json.dumps({"subject": "S&P 500", "announced_at": "2026-12-05T00:00:00Z", "effective_at": "2026-12-21T14:30:00Z",
+                 "source_url": "https://[::1/x", "additions": [{"name": "A"}]}).encode(), "https"),
     (json.dumps({"subject": "S&P 500", "announced_at": 5, "effective_at": "2026-12-21T14:30:00Z"}).encode(), "ISO"),
     (json.dumps({"subject": "S&P 500", "announced_at": "0001-01-01T00:00:00+14:00",
                  "effective_at": "2026-12-21T14:30:00Z"}).encode(), "announced_at"),
@@ -157,8 +161,11 @@ def test_partial_source_cannot_prove_deletion(conn):
     assert conn.execute("SELECT COUNT(*) FROM rebalance_observations WHERE kind = 'confirmed'").fetchone()[0] == 0
     version(conn, date(2026, 12, 22), ["CCC"], kind="partial", weights={"CCC": D("0.1")})
     evaluate(conn, datetime(2026, 12, 23, tzinfo=timezone.utc))
+    assert conn.execute("SELECT COUNT(*) FROM rebalance_observations WHERE kind = 'confirmed'").fetchone()[0] == 0
+    version(conn, date(2026, 12, 23), ["AAA", "CCC"])
+    evaluate(conn, datetime(2026, 12, 24, tzinfo=timezone.utc))
     row = conn.execute("SELECT evidence FROM rebalance_observations WHERE kind = 'confirmed'").fetchone()
-    assert json.loads(row["evidence"])["unverified"] == ["delete:stock:US:BBB"]
+    assert json.loads(row["evidence"])["matched"] == ["add:stock:US:CCC", "delete:stock:US:BBB"]
 
 
 def test_unresolved_names_are_effective_unverifiable(conn):
@@ -320,7 +327,56 @@ def test_carried_forward_holdings_are_estimated(conn):
         comp = Composer(conn, market, knowledge, knowledge, lambda e: carried_forward(conn, e, knowledge, knowledge))
         leaves = expand("a", FUND, D(60000), "exact", lambda k: Classification("Equity", entity="x"), comp,
                         shares=D(10)).leaves
-        return [leaf.quality for leaf in leaves], comp.flags
+        return [(leaf.exposure, leaf.quality) for leaf in leaves], comp.flags
 
-    assert run(datetime(2026, 12, 21, tzinfo=timezone.utc)) == (["exact"], set())
-    assert run(later) == (["estimated"], {"holdings_carried_forward:stock:US:FUND"})
+    assert run(datetime(2026, 12, 21, tzinfo=timezone.utc)) == ([(D(60000), "exact")], set())
+    assert run(later) == ([(D(60000), "estimated")], {"holdings_carried_forward:stock:US:FUND"})
+
+
+def test_holdings_closing_after_evaluation_time_do_not_count(conn):
+    record_announcement(conn, announcement(additions=[{"instrument": "stock:US:CCC"}]), NOW)
+    version(conn, date(2026, 12, 21), ["AAA", "CCC"], kind="pcf", recorded=datetime(2026, 12, 21, 14, 45,
+                                                                                    tzinfo=timezone.utc))
+    evaluate(conn, datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc))
+    assert conn.execute("SELECT COUNT(*) FROM rebalance_observations WHERE kind = 'confirmed'").fetchone()[0] == 0
+
+
+def test_reimport_after_rule_expansion_is_deduplicated(conn):
+    ann = announcement(additions=[{"instrument": "stock:US:CCC"}])
+    first, created = record_announcement(conn, ann, NOW)
+    assert created
+    expand_rules(conn, load_rules(), NOW)
+    assert record_announcement(conn, ann, NOW + timedelta(hours=1)) == (first, False)
+    assert conn.execute("SELECT COUNT(*) FROM rebalance_observations WHERE kind = 'announced'").fetchone()[0] == 1
+
+
+def test_holiday_and_revised_estimates(conn):
+    sp = [r for r in load_rules() if r.index_id == "S&P 500"]
+    march = [[iso(datetime(2027, 3, d, 13, 30, tzinfo=timezone.utc)),
+              iso(datetime(2027, 3, d, 20, tzinfo=timezone.utc))] for d in (17, 18, 22)]
+    repo.insert_calendar_version(conn, "US", march, NOW)
+    expand_rules(conn, sp, NOW)
+    estimates = {r[0] for r in conn.execute("SELECT scheduled_at_estimate FROM rebalance_events")}
+    assert "2027-03-18T20:00:00.000000Z" in estimates and iso(ESTIMATE) in estimates
+    early = datetime(2026, 12, 18, 14, 30, tzinfo=timezone.utc)
+    repo.insert_calendar_version(conn, "US", [[iso(early), iso(early + timedelta(hours=3, minutes=30))]],
+                                 NOW + timedelta(hours=1))
+    expand_rules(conn, sp, NOW + timedelta(hours=2))
+    expand_rules(conn, sp, NOW + timedelta(hours=3))
+    rows = conn.execute("""SELECT o.effective_at, o.evidence FROM rebalance_observations o JOIN rebalance_events e
+                           USING (event_id) WHERE e.scheduled_at_estimate = ? ORDER BY o.observation_id""",
+                        (iso(ESTIMATE),)).fetchall()
+    assert [r["effective_at"] for r in rows] == [iso(ESTIMATE), "2026-12-18T18:00:00.000000Z"]
+    assert json.loads(rows[1]["evidence"])["revised_from"] == iso(ESTIMATE)
+
+
+def test_observed_change_time_covers_backfilled_previous_version(conn):
+    late = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    for day, name, at in ((17, "OLD", late), (18, "NEW", datetime(2026, 12, 18, 23, tzinfo=timezone.utc))):
+        rows = [Holding(name, "security", K("stock", "US", name), weight=D(1))]
+        store_version(conn, FUND, Parsed(date(2026, 12, day), "issuer_full", rows,
+                                         effective_at=datetime(2026, 12, day, 23, tzinfo=timezone.utc)),
+                      None, at, [], at)
+    observe_changes(conn, datetime(2026, 12, 21, tzinfo=timezone.utc))
+    assert conn.execute("SELECT observed_at FROM rebalance_observations WHERE kind = 'observed_change'"
+                        ).fetchone()[0] == iso(late)

@@ -30,6 +30,8 @@ OUTCOMES = TERMINAL + ("pending_data", "stale")
 KEY_RE = re.compile(r"([a-z_]{1,16}):([A-Z0-9_]{1,16}):([A-Za-z0-9_.\-/]{1,32})")
 MIN_TIME = datetime(2000, 1, 1, tzinfo=timezone.utc)
 MAX_TIME = datetime(2100, 1, 1, tzinfo=timezone.utc)
+URL_RE = re.compile(r"https://[!-~]+")
+HOST_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)+")
 
 
 class AnnouncementError(ValueError):
@@ -88,12 +90,16 @@ def sessions_at(conn, market: str | None, knowledge: datetime) -> list[Session]:
 
 def rule_estimates(rule: Rule, now: datetime, sessions: list[Session] = ()) -> list[datetime]:
     closes = {s.start.astimezone(rule.tz).date(): s.end for s in sessions}
+    covered = (min(closes), max(closes)) if closes else None
     out = []
     for offset in range(HORIZON_MONTHS + 1):
         year, month = now.year + (now.month - 1 + offset) // 12, (now.month - 1 + offset) % 12 + 1
         if month not in rule.months:
             continue
         day = nth_weekday(year, month, rule.weekday, rule.nth)
+        if covered and covered[0] <= day <= covered[1] and day not in closes:
+            earlier = [d for d in closes if d < day]
+            day = max(earlier) if earlier else day
         at = closes.get(day) or datetime.combine(day, rule.close_local, rule.tz).astimezone(timezone.utc)
         if at >= now - MATCH_WINDOW:
             out.append(at)
@@ -121,17 +127,33 @@ def _event(conn, subject: str, kind: str, estimate: datetime, now: datetime) -> 
     return cur.lastrowid, True
 
 
+def _latest_estimates(conn, subject: str, tz: ZoneInfo) -> dict:
+    out = {}
+    for r in conn.execute("""SELECT e.event_id, e.scheduled_at_estimate, o.effective_at FROM rebalance_events e
+                             LEFT JOIN rebalance_observations o ON o.event_id = e.event_id
+                               AND o.kind = 'scheduled_estimate'
+                             WHERE e.subject_id = ? AND e.kind = 'scheduled'
+                             ORDER BY e.event_id, o.recorded_at, o.observation_id""", (subject,)):
+        estimate = parse_iso(r["effective_at"] or r["scheduled_at_estimate"])
+        nominal = parse_iso(r["scheduled_at_estimate"]).astimezone(tz)
+        out[(nominal.year, nominal.month)] = (r["event_id"], estimate)
+    return out
+
+
 def expand_rules(conn: sqlite3.Connection, rules: list[Rule], now: datetime) -> None:
     with write_tx(conn):
         for rule in rules:
-            existing = {parse_iso(r["scheduled_at_estimate"]).astimezone(rule.tz).date() for r in conn.execute(
-                "SELECT scheduled_at_estimate FROM rebalance_events WHERE subject_id = ? AND kind = 'scheduled'",
-                (rule.index_id,))}
+            existing = _latest_estimates(conn, rule.index_id, rule.tz)
             for estimate in rule_estimates(rule, now, sessions_at(conn, rule.market, now)):
-                if estimate.astimezone(rule.tz).date() in existing:
-                    continue
-                event_id, _ = _event(conn, rule.index_id, "scheduled", estimate, now)
-                _observe(conn, event_id, "scheduled_estimate", now, now, {"rule": rule.index_id})
+                local = estimate.astimezone(rule.tz)
+                known = existing.get((local.year, local.month))
+                if known is None:
+                    event_id, _ = _event(conn, rule.index_id, "scheduled", estimate, now)
+                    _observe(conn, event_id, "scheduled_estimate", now, now, {"rule": rule.index_id},
+                             effective_at=estimate)
+                elif known[1] != estimate:
+                    _observe(conn, known[0], "scheduled_estimate", now, now,
+                             {"rule": rule.index_id, "revised_from": iso(known[1])}, effective_at=estimate)
 
 
 def _scheduled_near(conn, subject: str, at: datetime) -> int | None:
@@ -203,8 +225,12 @@ def parse_announcement(data: bytes) -> dict:
     if not isinstance(subject, str) or not 0 < len(subject) <= 64:
         raise AnnouncementError("subject must be an index id or an instrument key")
     url = raw.get("source_url")
-    parts = urlsplit(url) if isinstance(url, str) and len(url) <= 500 else None
-    if parts is None or parts.scheme != "https" or not parts.hostname:
+    try:
+        parts = urlsplit(url) if isinstance(url, str) and len(url) <= 500 and URL_RE.fullmatch(url) else None
+        host = parts.hostname if parts else None
+    except ValueError:
+        parts = host = None
+    if parts is None or parts.scheme != "https" or not host or not HOST_RE.fullmatch(host):
         raise AnnouncementError("source_url must be an https URL with a host")
     changes = {f: _change_list(raw.get(f, []), f) for f in ("additions", "deletions", "weights")}
     if not any(changes.values()):
@@ -215,14 +241,14 @@ def parse_announcement(data: bytes) -> dict:
 
 def record_announcement(conn: sqlite3.Connection, ann: dict, now: datetime) -> tuple[int, bool]:
     with write_tx(conn):
-        event_id = _event_for(conn, ann["subject"], ann["effective_at"], now)
-        for row in conn.execute("""SELECT announced_at, effective_at, announced_changes, source_url
-                                   FROM rebalance_observations WHERE event_id = ? AND kind = 'announced'""",
-                                (event_id,)):
+        for row in conn.execute("""SELECT o.event_id, o.announced_at, o.effective_at, o.announced_changes, o.source_url
+                                   FROM rebalance_observations o JOIN rebalance_events e USING (event_id)
+                                   WHERE e.subject_id = ? AND o.kind = 'announced'""", (ann["subject"],)):
             if (row["announced_at"], row["effective_at"], row["source_url"]) == \
                     (iso(ann["announced_at"]), iso(ann["effective_at"]), ann["source_url"]) \
                     and json.loads(row["announced_changes"]) == ann["changes"]:
-                return event_id, False
+                return row["event_id"], False
+        event_id = _event_for(conn, ann["subject"], ann["effective_at"], now)
         _observe(conn, event_id, "announced", ann["announced_at"], now, {}, ann["announced_at"],
                  ann["effective_at"], ann["changes"], ann["source_url"])
     return event_id, True
@@ -285,7 +311,7 @@ def match_version(changes: dict, version, held: dict[str, Decimal]) -> tuple[str
                 "unverified": unverified, "unresolved": unresolved}
     if mismatched:
         return "mismatch", {**evidence, "mismatched": mismatched}
-    if matched and not weights_unresolved:
+    if matched and not weights_unresolved and not unverified:
         return "confirmed", evidence
     return "incomplete", evidence
 
@@ -339,8 +365,8 @@ def _evaluate_event(conn, event, now: datetime) -> None:
                      AND recorded_at <= ? ORDER BY as_of_date, recorded_at, version_id""",
                 (fund["instrument_id"], effective.date().isoformat(), iso(now))).fetchall():
             close = _as_of_close(version, sessions)
-            if close is None and version["as_of_date"] <= effective.date().isoformat() or \
-                    close is not None and close < effective:
+            if close is None and not effective.date().isoformat() < version["as_of_date"] < now.date().isoformat() \
+                    or close is not None and not effective <= close <= now:
                 continue
             examined = True
             result, evidence = match_version(changes, version, holdings_of(conn, version))
@@ -397,7 +423,8 @@ def observe_changes(conn: sqlite3.Connection, now: datetime) -> None:
                 continue
             with write_tx(conn):
                 event_id = _event_for(conn, subject, parse_iso(version["effective_at"]), now)
-                _observe(conn, event_id, "observed_change", parse_iso(version["retrieved_at"]), now,
+                observed = max(parse_iso(version["retrieved_at"]), parse_iso(previous["retrieved_at"]))
+                _observe(conn, event_id, "observed_change", observed, now,
                          {"version_id": version["version_id"], "previous_version_id": previous["version_id"],
                           "added": sorted(after - before), "removed": sorted(before - after)})
             seen.add(version["version_id"])
