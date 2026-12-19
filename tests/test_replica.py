@@ -264,7 +264,8 @@ def test_symlinked_live_database_into_replica_is_rejected(tmp_path):
     with pytest.raises(BackupError):
         publish_replica(live_dir / "monitor.db", replica)
     cfg = tmp_path / "c.toml"
-    cfg.write_text(f'[service]\ndata_dir = "{live_dir}"\nsecrets_file = "{tmp_path}/s.toml"\nreplica_dir = "{replica}"\n')
+    cfg.write_text(f'[service]\ndata_dir = "{live_dir}"\nsecrets_file = "{tmp_path}/s.toml"\n'
+                   f'replica_dir = "{replica}"\n')
     with pytest.raises(ConfigError):
         load_settings(cfg)
     conn.close()
