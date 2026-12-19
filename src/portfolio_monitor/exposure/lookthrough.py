@@ -11,9 +11,10 @@ CRYPTO = "Cryptocurrency"
 STABLECOINS = "Stablecoins"
 CASH = "Cash"
 ETF_CASH = "Cash (ETF-internal)"
+ETF_UNITEMIZED = "Unitemized balance (ETF-internal)"
 OTHER = "Other"
 UNKNOWN = "Unknown data"
-NON_RISK = frozenset({CASH, ETF_CASH})
+NON_RISK = frozenset({CASH, ETF_CASH, ETF_UNITEMIZED})
 MAX_DEPTH = 5
 ONE = Decimal(1)
 ZERO = Decimal(0)
@@ -150,8 +151,10 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
         if unknown:
             pass
         elif component.kind == "cash":
-            entity = f"cash:{component.key.symbol}"
-            out.leaves.append(Leaf(account, entity, Classification(ETF_CASH, entity=entity), child, child_quality,
+            unitemized = component.key.kind == "unitemized"
+            entity = f"{'unitemized' if unitemized else 'cash'}:{component.key.symbol}"
+            out.leaves.append(Leaf(account, entity, Classification(ETF_UNITEMIZED if unitemized else ETF_CASH,
+                                                                   entity=entity), child, child_quality,
                                    here + (entity,)))
         else:
             expand(account, component.key, child, child_quality, classify, compose, here, out, child_shares)

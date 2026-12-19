@@ -123,13 +123,18 @@ async function overview() {
     card("NAV", money(t.nav_krw, rate), partialNote),
     card("현금", amount(t.cash), partialNote),
     card("스테이블코인", amount(t.stablecoins), partialNote),
+    card("ETF 내부 현금", amount(latest.etf_internal.cash), "리스크 익스포져 제외"),
+    card("ETF 미항목화 잔액", amount(latest.etf_internal.unitemized),
+      "공시 총자산·총부채와 개별 보유내역의 차액 — 현금 아님, 리스크 익스포져 제외"),
     card("Long", amount(t.long), exposureNote),
     card("Short", amount(t.short), exposureNote),
     card("Gross", amount(t.gross), `${pct(latest.totals_pct.gross)} ${exposureNote}`),
     card("Net", amount(t.net), `${pct(latest.totals_pct.net)} ${exposureNote}`),
     card("계좌 커버리지", `${fresh}/${states.length}`, "최신 수집 계좌"),
-    card("분류 커버리지", latest.coverage.ratio === null ? "—" : pct(Number(latest.coverage.ratio) * 100),
-      `미확인 ${amount(latest.coverage.unknown_abs)} · 미평가 ${latest.coverage.unvalued_positions}건`));
+    card(unvalued ? "분류 커버리지 (평가분 기준)" : "분류 커버리지", latest.coverage.ratio === null ? "—"
+      : pct(Number(latest.coverage.ratio) * 100),
+      `분모: 평가된 리스크 Gross · 미확인 ${amount(latest.coverage.unknown_abs)} · 미평가 ${unvalued}건`
+        + (unvalued ? " — 미평가분이 빠져 전체 기준 분류율은 산출 불가" : "")));
   $("overview-meta").replaceChildren("품질 ", badge(latest.quality), " ", badge(latest.completeness),
     ` 기준 ${latest.as_of} · 계산 ${latest.retrieved_at} · rev ${latest.revision} (${latest.revision_kind})`);
   const end = new Date();
@@ -215,17 +220,25 @@ async function exposure() {
       series: [{ type: "bar", data: top.map((r) => convert(r.value, rate)) }] }, true);
   }
   const table = el("table", {}, el("tr", {}, el("th", {}, "항목"), el("th", {}, "Long"), el("th", {}, "Short"),
-    el("th", {}, "Net"), el("th", {}, "Gross"), el("th", {}, "% NAV"), el("th", {}, "품질"), el("th", {}, "")));
+    el("th", {}, "Net"), el("th", {}, "Gross"), el("th", {}, `${data.measure} % NAV`), el("th", {}, "Gross 구성비"),
+    el("th", {}, "품질"), el("th", {}, "")));
   for (const r of rows) {
     table.append(el("tr", {},
       el("td", {}, el("button", { class: "link", type: "button", onclick: () => drill(r) }, r.label)),
       el("td", {}, money(r.long, rate)), el("td", {}, money(r.short, rate)), el("td", {}, money(r.net, rate)),
-      el("td", {}, money(r.gross, rate)), el("td", {}, pct(r[`${data.measure}_pct`])), el("td", {}, badge(r.quality)),
+      el("td", {}, money(r.gross, rate)), el("td", {}, pct(r[`${data.measure}_pct`])),
+      el("td", {}, pct(r.share_of_gross_pct)), el("td", {}, badge(r.quality)),
       el("td", {}, el("button", { class: "link", type: "button", onclick: () => period(r) }, "기간"))));
   }
   const note = data.status === "missing" ? "이 계좌는 해당 시각에 누락 상태입니다."
     : `기준 ${data.as_of} · ${data.completeness} · 환율 ${rate ?? "없음"}`;
-  $("exposure-table").replaceChildren(el("p", { class: "muted" }, note), table);
+  const d = data.denominators || {};
+  const denominators = `% NAV 분모: NAV ${d.nav_ratios_defined ? money(d.nav, rate) : "미확정(비율 없음)"} · `
+    + `Gross 구성비 분모: 리스크 Gross ${money(d.gross, rate)} (항목 합 ${money(d.bucket_gross_sum, rate)}, `
+    + `구성비 합 ${pct(d.share_sum_pct)}) · 현금·ETF 내부 현금·미항목화 잔액은 리스크 익스포져에서 제외`
+    + (data.coverage && data.coverage.unvalued_positions ? ` · 미평가 ${data.coverage.unvalued_positions}건 제외` : "");
+  $("exposure-table").replaceChildren(el("p", { class: "muted" }, note), el("p", { class: "muted" }, denominators),
+    table);
   await drawPeriod();
 }
 

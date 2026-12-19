@@ -16,7 +16,8 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from portfolio_monitor.adapters.common import ProviderError, ReadOnlyClient, Spacing
-from portfolio_monitor.etf.versions import INDEX_SWAP, UNMAPPED, Holding, Parsed, RegistryEntry, store_version
+from portfolio_monitor.etf.versions import BALANCING_KEYS, BALANCING_SUFFIX, INDEX_SWAP, UNMAPPED, Holding, Parsed, \
+    RegistryEntry, store_version
 from portfolio_monitor.market.feeds import Session
 from portfolio_monitor.models import InstrumentKey, iso, parse_iso
 
@@ -314,11 +315,11 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
         if other_assets > net_assets * MAX_OTHER_ASSETS:
             raise SecError("fund totals show unitemized assets above the receivables limit")
         if Decimal(0) <= other_assets and other_liabilities >= 0:
-            for key, amount, name in (("other-assets", other_assets, "Receivables and other assets"),
-                                      ("other-liabilities", -other_liabilities, "Payables and other liabilities")):
+            for key, amount, name in ((BALANCING_KEYS[0], other_assets, "Receivables and other assets"),
+                                      (BALANCING_KEYS[1], -other_liabilities, "Payables and other liabilities")):
                 if amount:
                     merged[(key, "cash", None, (False, None))] = {"value": amount, "notional": None, "quantity": None,
-                                                          "name": f"{name} not itemized (fund totals)"}
+                                                          "name": name + BALANCING_SUFFIX}
     holdings = []
     used: set[str] = set()
     for (identity, kind, instrument, _), row in sorted(merged.items(), key=lambda kv: str(kv[0])):
