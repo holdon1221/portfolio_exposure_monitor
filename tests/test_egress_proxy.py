@@ -134,3 +134,10 @@ def test_raw_tcp_and_udp_are_killed():
         hook = EgressPolicy().tcp_start if make is tflow.ttcpflow else EgressPolicy().udp_start
         hook(f)
         assert f.error is not None
+
+
+def test_addon_loads_as_mitmproxy_script():
+    from mitmproxy.addons.script import load_script
+
+    module = load_script(str(ROOT / "src/portfolio_monitor/adapters/egress_proxy.py"))
+    assert module is not None and isinstance(module.addons[0], module.EgressPolicy)
