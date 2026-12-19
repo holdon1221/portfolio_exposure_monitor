@@ -557,3 +557,23 @@ def test_swap_legs_must_match_the_supported_shape_and_stay_separate():
         legs = sorted(((h.raw_name or "").startswith("[index swap] "), h.notional) for h in rows
                       if h.component_key.startswith("US00000000Z9"))
         assert legs == [(False, D(-400)), (True, D(1600))]
+
+
+def test_known_version_lookup_breaks_timestamp_ties_by_id(tmp_path):
+    import portfolio_monitor.etf.sec as sec
+    from portfolio_monitor.etf.sec import document_url
+    from portfolio_monitor.etf.versions import store_version
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+    url = document_url(parse_filing_feed(FEED))
+    parsed = parse_nport(DOC)[1]
+    parsed.origin, parsed.effective_at = "sec", NOW
+    parsed.parser_revision = "old"
+    store_version(conn, IVV, parsed, url, NOW, [], NOW)
+    parsed.parser_revision = sec.PARSER_REVISION
+    store_version(conn, IVV, parsed, url, NOW, [], NOW)
+    seen = []
+    client = SecClient(AGENT, transport=transport(seen))
+    registry = {IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
+    assert asyncio.run(collect(conn, client, registry, lambda: NOW)) == {"stock:US:IVV": "unchanged"}
+    assert not any("primary_doc" in path for path, _ in seen)
