@@ -253,7 +253,7 @@ def test_snapshot_uses_versions_and_records_inputs(conn):
           [Session(OPEN + timedelta(days=1), OPEN + timedelta(days=1, hours=7))])
     assert conn.execute("SELECT completeness FROM etf_versions WHERE version_id = 2").fetchone()[0] == "failed"
     book = QuoteBook()
-    book.add(Batch("price", "test", minute, {"stock:US:FUND": Entry(D("119.2"), "USD", minute),
+    book.add(Batch("price", "test", minute, {"stock:US:FUND": Entry(D(120), "USD", minute),
                                              "stock:US:AAA": Entry(D(66), "USD", minute),
                                              "stock:US:BBB": Entry(D(20), "USD", minute)}), minute, 1)
     book.add(Batch("fx", "test", minute, {"USD": Entry(D(1000), "KRW", minute)}), minute, 2)
@@ -261,6 +261,45 @@ def test_snapshot_uses_versions_and_records_inputs(conn):
     snap = compute_snapshot(conn, [ACCT], book, minute, boundary, boundary + timedelta(minutes=2), None,
                             timedelta(minutes=5), timedelta(minutes=30))
     assert ("etf_version", "1") in snap.inputs and ("price", "1#stock:US:AAA") in snap.inputs
-    assert snap.totals["long"].quantize(D(1)) == D(1192000) and snap.totals["nav_krw"] == D(1192000)
+    assert snap.totals["long"].quantize(D(1)) == D(1192000) and snap.totals["nav_krw"] == D(1200000)
     assert snap.knowledge_used == boundary
-    assert all(abs(r["krw"]) < 1 for r in snap.accounts[ACCT.id]["residuals"])
+    [residual] = snap.accounts[ACCT.id]["residuals"]
+    assert residual["path"] == "p/stock:US:FUND" and residual["krw"].quantize(D(1)) == D(8000)
+
+
+def test_mixed_identity_duplicates_are_stored_as_failed(conn):
+    dup = Parsed(DAY, "issuer_full", [_q(weight=D("0.5")), Holding("AAA", "security", None, weight=D("0.5"))])
+    version, status = store(conn, dup, T0)
+    assert version is not None and status.startswith("failed:")
+
+
+def test_split_detected_without_as_of_fx(conn):
+    parsed = Parsed(DAY, "issuer_full", [Holding("AAA", "security", A, quantity=D(100), weight=D(1), price=D(100),
+                                                 currency="USD")], shares_outstanding=D(1000), currency="KRW")
+    store(conn, parsed, T0)
+    comp = composer(conn, {A: 25}, OPEN)
+    out = expand("acct", FUND, D(100000), "exact", lambda k: EQ, comp, shares=D(10))
+    assert [(leaf.exposure, leaf.quality) for leaf in out.leaves] == [(D(100000), "estimated")]
+    assert comp.flags == {"possible_corporate_action:stock:US:FUND:stock:US:AAA"}
+
+
+def test_per_share_derivative_keeps_sign_at_a_premium(conn):
+    parsed = Parsed(DAY, "issuer_full", [_q(market_value=D(5000)),
+                                         Holding("SW", "derivative", None, quantity=D(3), market_value=D(0),
+                                                 notional=D(-500))],
+                    fund_net_assets=D(5000), shares_outstanding=D(1000), fund_close=D(5), currency="USD")
+    store(conn, parsed, T0)
+    out = expand("acct", FUND, D(60000), "exact", lambda k: EQ, composer(conn, {FUND: 6}, OPEN), shares=D(10))
+    swap = [leaf for leaf in out.leaves if leaf.path[-1] == "unresolved:ETF:SW"]
+    assert [(leaf.exposure, leaf.quality) for leaf in swap] == [(D(-5000), "exact")]
+
+
+def test_registry_leverage_is_captured_in_proxy_versions(conn, tmp_path):
+    lev = tmp_path / "l.toml"
+    lev.write_text('[[etf]]\nkind="stock"\nvenue="US"\nsymbol="FUND"\nissuer="i"\nsource="s"\nsource_ref="r"\n'
+                   'leverage="-2"\n')
+    sync_registry(conn, load_registry(lev), load_taxonomy(), T0)
+    store(conn, Parsed(DAY, "index_proxy", [_q(weight=D(1))]), T0)
+    conn.execute("UPDATE etf_metadata SET leverage = '3'")
+    out = expand("acct", FUND, D(1000), "exact", lambda k: EQ, composer(conn, {}, OPEN))
+    assert [leaf.exposure for leaf in out.leaves] == [D(-2000)]

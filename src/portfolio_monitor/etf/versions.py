@@ -113,8 +113,8 @@ def _key_text(key: InstrumentKey | None) -> str | None:
 
 
 def _digest(parsed: Parsed) -> str:
-    rows = sorted([h.component_key, h.kind, _key_text(h.instrument), _text(h.quantity), _text(h.weight),
-                   _text(h.market_value), _text(h.notional), _text(h.price), h.currency, _text(h.fx_rate)]
+    rows = sorted(dumps([h.component_key, h.kind, _key_text(h.instrument), _text(h.quantity), _text(h.weight),
+                         _text(h.market_value), _text(h.notional), _text(h.price), h.currency, _text(h.fx_rate)])
                   for h in parsed.holdings)
     head = [parsed.as_of_date.isoformat(), parsed.source_kind, _text(parsed.fund_net_assets),
             _text(parsed.shares_outstanding), _text(parsed.fund_close), parsed.currency, _text(parsed.multiple),
@@ -204,6 +204,10 @@ def store_version(conn: sqlite3.Connection, etf: InstrumentKey, parsed: Parsed, 
         if timing is None:
             _retrieval(conn, etf_id, retrieved_at, parsed, digest, None, "deferred: no session calendar")
             return None, "deferred"
+        multiple = parsed.multiple
+        if multiple is None and parsed.source_kind == "index_proxy":
+            meta = conn.execute("SELECT leverage FROM etf_metadata WHERE instrument_id = ?", (etf_id,)).fetchone()
+            multiple = _dec(meta["leverage"]) if meta else None
         last = conn.execute("""SELECT version_id FROM etf_versions WHERE etf_id = ? AND source_kind = ? AND
                                completeness != 'failed' ORDER BY recorded_at DESC, version_id DESC LIMIT 1""",
                             (etf_id, parsed.source_kind)).fetchone()
@@ -220,7 +224,7 @@ def store_version(conn: sqlite3.Connection, etf: InstrumentKey, parsed: Parsed, 
              parsed.source_kind, source_url, digest, completeness, _text(coverage),
              _text(parsed.fund_net_assets), _text(parsed.shares_outstanding),
              same_day["version_id"] if same_day else None, int(same_day is not None), _text(parsed.fund_close),
-             parsed.currency, _text(parsed.multiple)))
+             parsed.currency, _text(multiple)))
         version_id = cur.lastrowid
         if not problems:
             for h in parsed.holdings:
@@ -281,16 +285,18 @@ class Composer:
         rate, base = self.market.fx.get(source), self.market.fx.get(target)
         return rate / base if rate is not None and base else None
 
-    def _component_return(self, key: InstrumentKey, row, fund_currency: str | None) -> Decimal | None:
+    def _component_return(self, key: InstrumentKey, row,
+                          fund_currency: str | None) -> tuple[Decimal | None, Decimal | None]:
         quote = self.market.prices.get(key)
         price = _dec(row["price"])
         if quote is None or not price or row["currency"] is None or quote.currency != row["currency"]:
-            return None
+            return None, None
+        local = quote.price / price
         fx_now = self._fx(row["currency"], fund_currency)
         fx_asof = _dec(row["fx_rate"]) or (ONE if row["currency"] == fund_currency else None)
         if fx_now is None or not fx_asof:
-            return None
-        return quote.price * fx_now / (price * fx_asof)
+            return None, local
+        return local * fx_now / fx_asof, local
 
     def _build(self, key: InstrumentKey) -> Composition | None:
         version = version_at(self.conn, key, self.boundary, self.knowledge)
@@ -312,15 +318,18 @@ class Composer:
             exposure, physical = weights(r["kind"], _dec(r["weight"]), _dec(r["market_value"]), _dec(r["notional"]),
                                          _dec(r["quantity"]), _dec(r["price"]), r["currency"], _dec(r["fx_rate"]),
                                          net_assets, currency)
-            price_return = self._component_return(instrument, r, currency)
-            jump = price_return is not None and not JUMP_LOW <= price_return <= JUMP_HIGH
+            price_return, local = self._component_return(instrument, r, currency)
+            jump = local is not None and not JUMP_LOW <= local <= JUMP_HIGH
             if jump:
                 self.flags.add(f"possible_corporate_action:{_key_text(key)}:{_key_text(instrument)}")
-            quote = self.market.prices.get(instrument)
-            price_krw = self.market.to_krw(quote.price, quote.currency) if quote is not None else None
+            if derivative:
+                quantity, price_krw = _dec(r["notional"]), self.market.to_krw(ONE, currency)
+            else:
+                quote = self.market.prices.get(instrument)
+                quantity = _dec(r["quantity"])
+                price_krw = self.market.to_krw(quote.price, quote.currency) if quote is not None else None
             components.append(Component(instrument, r["kind"], exposure or ZERO, price_return, jump,
-                                        physical if derivative else None,
-                                        None if derivative else _dec(r["quantity"]), price_krw))
+                                        physical if derivative else None, quantity, price_krw))
         fund_quote = self.market.prices.get(key)
         close = _dec(version["fund_close"])
         fund_return = fund_quote.price / close if fund_quote is not None and close and currency \
