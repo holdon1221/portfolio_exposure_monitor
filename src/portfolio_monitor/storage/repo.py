@@ -12,8 +12,12 @@ from decimal import Decimal
 from portfolio_monitor.config import AccountConfig
 from portfolio_monitor.models import (
     AccountFetch,
+    CashQuality,
     FetchStatus,
     InstrumentKey,
+    NavQuality,
+    Position,
+    decimal_map,
     dumps,
     iso,
     minute_floor,
@@ -335,3 +339,71 @@ def due_reclassifications(conn: sqlite3.Connection, now: datetime, interval: tim
         (iso(now - interval),),
     ).fetchall()
     return [((r["kind"], r["venue"], r["symbol"]), r["instrument_id"]) for r in rows]
+
+
+def latest_successful_run(conn: sqlite3.Connection, account_id: str, boundary: datetime,
+                          knowledge: datetime) -> sqlite3.Row | None:
+    return conn.execute(
+        """SELECT * FROM collection_runs WHERE account_id = ? AND status = 'ok' AND observed_at <= ?
+             AND recorded_at <= ? ORDER BY observed_at DESC, recorded_at DESC, run_id DESC LIMIT 1""",
+        (account_id, iso(boundary), iso(knowledge)),
+    ).fetchone()
+
+
+def _dec(value: str | None) -> Decimal | None:
+    return None if value is None else Decimal(value)
+
+
+def load_fetch(conn: sqlite3.Connection, run_id: str) -> AccountFetch:
+    run = conn.execute("SELECT * FROM collection_runs WHERE run_id = ?", (run_id,)).fetchone()
+    snap = conn.execute("SELECT * FROM account_snapshots WHERE run_id = ?", (run_id,)).fetchone()
+    positions = [
+        Position(row["position_key"], InstrumentKey(row["kind"], row["venue"], row["symbol"]), Decimal(row["quantity"]),
+                 row["currency"], _dec(row["price"]), _dec(row["market_value"]), _dec(row["notional"]),
+                 _dec(row["margin"]), _dec(row["upnl"]), json.loads(row["extra"]))
+        for row in conn.execute(
+            """SELECT p.*, i.kind, i.venue, i.symbol FROM position_snapshots p JOIN instruments i USING (instrument_id)
+               WHERE p.run_id = ? ORDER BY p.position_key""", (run_id,))
+    ]
+    return AccountFetch(
+        account_id=run["account_id"], status=FetchStatus(run["status"]), requested_at=parse_iso(run["requested_at"]),
+        received_at=parse_iso(run["received_at"]), source_at=parse_iso(run["source_at"]) if run["source_at"] else None,
+        cash=decimal_map(snap["cash"]), cash_quality=CashQuality(snap["cash_quality"]),
+        unsettled=decimal_map(snap["unsettled"]), liabilities=decimal_map(snap["liabilities"]),
+        equity_reported=decimal_map(snap["equity_reported"]), nav_quality=NavQuality(snap["nav_quality"]),
+        positions=positions, detail=json.loads(snap["detail"]),
+    )
+
+
+def next_attempt(conn: sqlite3.Connection, account_id: str, minute: datetime) -> int:
+    row = conn.execute("SELECT MAX(attempt) AS a FROM collection_runs WHERE account_id = ? AND scheduled_minute = ?",
+                       (account_id, iso(minute_floor(minute)))).fetchone()
+    return 0 if row["a"] is None else row["a"] + 1
+
+
+def heartbeat(conn: sqlite3.Connection, component: str, now: datetime, detail: dict | None = None) -> None:
+    with write_tx(conn):
+        conn.execute(
+            """INSERT INTO heartbeats (component, at, detail) VALUES (?, ?, ?)
+               ON CONFLICT (component) DO UPDATE SET at = excluded.at, detail = excluded.detail""",
+            (component, iso(now), dumps(detail or {})),
+        )
+
+
+def raise_alert(conn: sqlite3.Connection, key: str, severity: str, message: str, now: datetime) -> bool:
+    with write_tx(conn):
+        row = conn.execute("SELECT resolved_at FROM alerts WHERE alert_key = ?", (key,)).fetchone()
+        conn.execute(
+            """INSERT INTO alerts (alert_key, severity, message, first_at, last_at, count, resolved_at)
+               VALUES (?, ?, ?, ?, ?, 1, NULL)
+               ON CONFLICT (alert_key) DO UPDATE SET severity = excluded.severity, message = excluded.message,
+                 last_at = excluded.last_at, count = alerts.count + 1, resolved_at = NULL,
+                 first_at = CASE WHEN alerts.resolved_at IS NULL THEN alerts.first_at ELSE excluded.first_at END""",
+            (key, severity, message, iso(now), iso(now)),
+        )
+    return row is None or row["resolved_at"] is not None
+
+
+def resolve_alert(conn: sqlite3.Connection, key: str, now: datetime) -> None:
+    with write_tx(conn):
+        conn.execute("UPDATE alerts SET resolved_at = ? WHERE alert_key = ? AND resolved_at IS NULL", (iso(now), key))
