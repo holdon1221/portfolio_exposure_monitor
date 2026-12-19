@@ -183,6 +183,7 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
                            shares=p.quantity if p.extra.get("quantity_reported", True) else None)
         result.leaves.extend(expansion.leaves)
         result.residuals.extend(((p.position_key,) + path, r) for path, r in expansion.residuals)
+        result.unvalued.extend(f"{p.position_key}:{item}" for item in expansion.unvalued)
     for currency, value in zip(fetch.liabilities, debt_values):
         if value is None:
             result.unvalued.append(f"liability:{currency}")

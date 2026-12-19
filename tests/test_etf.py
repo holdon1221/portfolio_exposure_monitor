@@ -406,3 +406,24 @@ def test_migration_backfills_origin_and_index(tmp_path):
     assert c.execute("SELECT origin, index_id FROM etf_versions").fetchone()[:] == ("legacy", "S&P 500")
     with pytest.raises(Exception):
         c.execute("UPDATE etf_versions SET origin = 'manual'")
+
+
+def test_unknown_derivative_exposure_is_unvalued_not_zero(conn):
+    from portfolio_monitor.exposure.valuation import value_account
+    from portfolio_monitor.models import AccountFetch, CashQuality, FetchStatus, NavQuality, Position
+    parsed = Parsed(DAY, "issuer_full", [_q(market_value=D(990)),
+                                         Holding("SWAP", "derivative", None, market_value=D(10))],
+                    fund_net_assets=D(1000), currency="USD")
+    assert validate(parsed, None)[0] == "complete"
+    store(conn, parsed, T0)
+    comp = composer(conn, {}, OPEN)
+    out = expand("acct", FUND, D(1000), "exact", lambda k: EQ, comp)
+    assert [leaf.path[-1] for leaf in out.leaves] == ["stock:US:AAA"]
+    assert out.unvalued == ["stock:US:FUND/unresolved:ETF:SWAP"]
+    assert out.residuals == []
+    fetch = AccountFetch(account_id="acct", status=FetchStatus.OK, requested_at=OPEN, received_at=OPEN,
+                         cash={}, cash_quality=CashQuality.EXACT, nav_quality=NavQuality.EXACT,
+                         positions=[Position("p1", FUND, D(1), "USD", D(1000))])
+    market = Market({FUND: Quote(D(1000), "USD", "fresh")}, {"KRW": D(1), "USD": D(1)})
+    result = value_account(fetch, market, lambda k: EQ, composer(conn, {}, OPEN))
+    assert result.unvalued == ["p1:stock:US:FUND/unresolved:ETF:SWAP"]
