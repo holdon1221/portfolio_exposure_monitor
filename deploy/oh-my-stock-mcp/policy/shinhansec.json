@@ -1,0 +1,41 @@
+{
+  "rules": [
+    {
+      "origin": "https://shinhansec.com",
+      "methods": [
+        "GET"
+      ],
+      "types": [
+        "document"
+      ],
+      "paths": [
+        "/siw/etc/login/view.do",
+        "/siw/myasset/status/570101/view.do",
+        "/siw/myasset/status/570102/view.do",
+        "/siw/myasset/status/570104/view.do",
+        "/siw/myasset/balance/540101/view.do",
+        "/siw/myasset/balance/540401/view.do",
+        "/siw/myasset/balance/540801/view.do",
+        "/siw/myasset/balance/580001/view.do",
+        "/siw/myasset/balance/foreign_asset/view.do",
+        "/siw/myasset/details/551101/view.do",
+        "/siw/myasset/details/551301/view.do"
+      ]
+    },
+    {
+      "origin": "https://shinhansec.com",
+      "methods": [
+        "POST"
+      ],
+      "types": [
+        "fetch",
+        "xhr"
+      ],
+      "paths": [
+        "/siw/myasset/balance/580001V23/data.do",
+        "/siw/myasset/details/551101/data.do",
+        "/siw/myasset/details/551301/data.do"
+      ]
+    }
+  ]
+}
