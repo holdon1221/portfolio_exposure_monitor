@@ -294,13 +294,14 @@ def classifications_at(conn: sqlite3.Connection, boundary: datetime, knowledge: 
         rank = (row["valid_from"], row["recorded_at"], row["classification_id"])
         if slot not in latest or rank > latest[slot][0]:
             latest[slot] = (rank, dict(row))
-    best: dict[tuple, dict] = {}
-    for (key, source), (_, row) in latest.items():
+    best: dict[tuple, tuple] = {}
+    for (key, source), (rank, row) in latest.items():
         if row["asset_class"] == REVOKED:
             continue
-        if key not in best or CLASSIFICATION_PRECEDENCE[source] < CLASSIFICATION_PRECEDENCE[best[key]["source"]]:
-            best[key] = row
-    return best
+        ordered = (-CLASSIFICATION_PRECEDENCE[source], rank)
+        if key not in best or ordered > best[key][0]:
+            best[key] = (ordered, row)
+    return {key: value[1] for key, value in best.items()}
 
 
 def enqueue_unclassified(conn: sqlite3.Connection, instrument: int, reason: str, now: datetime) -> None:

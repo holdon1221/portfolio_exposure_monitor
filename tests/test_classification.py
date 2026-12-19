@@ -168,3 +168,20 @@ def test_classification_rows_are_append_only(conn):
     repo.insert_classification(conn, iid, classification_row(TAX, "Equity", "sec", T0, D(1), "Memory"), T0)
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("UPDATE classifications SET sector = 'x'")
+
+
+def test_removing_pending_override_prevents_it(conn):
+    future = T0 + timedelta(days=5)
+    sync_overrides(conn, load_overrides(TAX, future), T0, TAX.version)
+    assert sync_overrides(conn, {}, T0 + timedelta(hours=1), TAX.version) == 2
+    assert classifier_at(conn, future + timedelta(days=1), future + timedelta(days=1))(SAMSUNG) is None
+    assert sync_overrides(conn, {}, T0 + timedelta(hours=2), TAX.version) == 0
+
+
+def test_equal_precedence_sources_use_recency(conn):
+    iid = repo.instrument_id(conn, SAMSUNG, T0)
+    repo.insert_classification(conn, iid, classification_row(TAX, "Equity", "sec", T0, D(1), "Consumer Software"), T0)
+    later = T0 + timedelta(days=1)
+    repo.insert_classification(conn, iid, classification_row(TAX, "Equity", "krx", later, D(1), "Memory"), later)
+    assert classifier_at(conn, later, later)(SAMSUNG).sub_industry == "Memory"
+    assert classifier_at(conn, T0, later)(SAMSUNG).sub_industry == "Consumer Software"
