@@ -43,6 +43,9 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
         for leaf in risk:
             key, label = _bucket_key(leaf, dimension)
             b = buckets.setdefault(key, {"label": label, "long": ZERO, "short": ZERO, "quality": "exact"})
+            if dimension == "entity":
+                b.setdefault("path", _bucket_key(leaf, "sub_industry")[0])
+                b.setdefault("asset_class", leaf.classification.asset_class)
             if leaf.exposure > 0:
                 b["long"] += leaf.exposure
             else:

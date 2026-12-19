@@ -300,7 +300,8 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
             bucket = unpack_limited(stored["payload"], budget).get("dimensions", {}).get(level, {}).get(entity) \
                 if stored else None
             points.append({"as_of": row["minute"], "revision": row["revision"], "revision_kind": row["kind"],
-                           "quality": row["nav_quality"], "completeness": row["completeness"], "bucket": bucket})
+                           "quality": row["nav_quality"], "completeness": row["completeness"],
+                           "usd_krw": row["usd_krw"], "bucket": bucket})
         return jsonable({**_common(conn), "entity": entity, "level": level, "account": account,
                          "resolution": resolution, "points": points})
 
