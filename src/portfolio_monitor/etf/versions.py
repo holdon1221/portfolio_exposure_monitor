@@ -269,7 +269,7 @@ def version_at(conn: sqlite3.Connection, etf: InstrumentKey, boundary: datetime,
         """SELECT v.* FROM etf_versions v JOIN instruments i ON i.instrument_id = v.etf_id
            WHERE i.kind = ? AND i.venue = ? AND i.symbol = ? AND v.completeness != 'failed'
              AND v.effective_at <= ? AND v.recorded_at <= ? AND NOT EXISTS (
-               SELECT 1 FROM etf_versions c WHERE c.supersedes_version_id = v.version_id
+               SELECT 1 FROM etf_versions c WHERE c.supersedes_version_id = v.version_id AND c.origin = v.origin
                  AND c.completeness != 'failed' AND c.recorded_at <= ?)""",
         (etf.kind, etf.venue, etf.symbol, iso(boundary), iso(knowledge), iso(knowledge))).fetchall()
     if not rows:
