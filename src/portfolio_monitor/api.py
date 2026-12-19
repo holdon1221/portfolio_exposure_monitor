@@ -154,22 +154,12 @@ def _bucketed(conn: sqlite3.Connection, a: datetime, b: datetime, step: int, rev
                         (iso(a), iso(b), step)).fetchall()
 
 
-def _latest_mtime(directory: Path) -> float | None:
-    latest = None
+def _backup_time(path: Path) -> datetime | None:
     try:
-        entries = os.scandir(directory)
-    except OSError:
+        with path.open("rb") as fh:
+            return parse_iso(json.loads(fh.read(4096))["at"])
+    except (OSError, ValueError, KeyError, TypeError):
         return None
-    with entries:
-        for entry in entries:
-            if not entry.name.endswith(".enc"):
-                continue
-            try:
-                mtime = entry.stat().st_mtime
-            except OSError:
-                continue
-            latest = mtime if latest is None or mtime > latest else latest
-    return latest
 
 
 def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: Path | None = None,
@@ -413,13 +403,13 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
             """SELECT alert_key, severity, message, first_at, last_at, count FROM alerts WHERE resolved_at IS NULL
                ORDER BY last_at DESC LIMIT 200""")]
         disk = shutil.disk_usage(Path(db_path).parent)
-        latest_backup = _latest_mtime(Path(db_path).parent / "backups")
+        latest_backup = _backup_time(Path(db_path).parent / "backup-status.json")
         return {**_common(conn), "now": iso(now), "last_success": successes,
                 "heartbeat_age_seconds": None if beat is None else
                 int((now - parse_iso(beat["at"])).total_seconds()),
                 "last_snapshot": last, "error_streaks": streaks, "open_alerts": alerts,
                 "db_bytes": os.path.getsize(db_path), "disk_free_bytes": disk.free,
-                "last_backup": iso(datetime.fromtimestamp(latest_backup).astimezone()) if latest_backup else None}
+                "last_backup": iso(latest_backup) if latest_backup else None}
 
     if static_dir is not None:
         app.mount("/", StaticFiles(directory=static_dir, html=True), name="web")

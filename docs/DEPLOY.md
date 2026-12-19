@@ -17,10 +17,11 @@ for b in shinhansec miraeasset; do
   install -d -o pem-egress-$b -g pem-egress-$b -m 0711 /var/lib/pem-egress-$b
 done
 install -d -o pem -g pem -m 3770 /var/lib/portfolio-monitor
+install -d -o pem -g pem -m 0700 /var/lib/portfolio-monitor/backups
 install -d -o root -g root -m 0711 /etc/portfolio-monitor /etc/portfolio-monitor/policy
 ```
 
-`pem` runs the collector and backups and is the only user that can read broker credentials. `pem-api` serves the PWA: it shares the `pem` group so it can read the database (created with mode 0660), but has its own secrets file and cannot read `secrets.toml`, the backup key or backups. `pem-egress` runs the collector's CONNECT-only egress proxy. The data directory is setgid and sticky (3770): both services can create the database's shared-memory files, but neither can rename or replace files the other owns. Both socket groups must exist even if a broker is not used, because the collector unit lists them. Each broker's bridge socket is reachable only by that bridge and the collector; each egress proxy runs under its own user and owns its own state.
+`pem` runs the collector and backups and is the only user that can read broker credentials. `pem-api` serves the PWA: it shares the `pem` group so it can read the database (created with mode 0660), but has its own secrets file and cannot read `secrets.toml`, the backup key or backups. `pem-egress` runs the collector's CONNECT-only egress proxy. The database and its WAL are 0640 and only the shared-memory file is 0660, so the API cannot modify stored data while the collector runs; when the collector is stopped the API may create those files itself, so a fully compromised API could then alter history (not read credentials or reach the internet). That residual integrity risk is accepted; the API opens the database read-only and has no write endpoints. The backup job writes `backup-status.json`, which the API reads for health. The data directory is setgid and sticky (3770): both services can create the database's shared-memory files, but neither can rename or replace files the other owns. Both socket groups must exist even if a broker is not used, because the collector unit lists them. Each broker's bridge socket is reachable only by that bridge and the collector; each egress proxy runs under its own user and owns its own state.
 
 ## 2. Application
 
@@ -71,11 +72,14 @@ printf '[service]\ndata_dir = "/var/lib/portfolio-monitor"\nsecrets_file = "/etc
 The collector reaches the internet only through `pem-egress-connect`. Two layers enforce it: systemd limits the collector unit to loopback, and nftables limits the `pem` user to the proxy port (the collector refuses to start without that rule; Unix sockets to the bridges are unaffected):
 
 ```
-nft add table inet pem
-nft add chain inet pem out '{ type filter hook output priority 0; }'
-nft add rule inet pem out meta skuid pem oif lo tcp dport 3128 accept
-nft add rule inet pem out meta skuid pem drop
+install -d -m 0755 /etc/nftables.d
+install -m 0644 /opt/pem/app/deploy/nftables/pem.nft /etc/nftables.d/pem.nft
+grep -q 'nftables.d/pem.nft' /etc/nftables.conf || echo 'include "/etc/nftables.d/pem.nft"' >> /etc/nftables.conf
+systemctl enable --now nftables && nft -f /etc/nftables.d/pem.nft
+/opt/pem/app/.venv/bin/pem-egress-connect --check-firewall pem --listen 127.0.0.1:3128 && echo firewall ok
 ```
+
+The check (also run before every collector start) requires an output-hook filter chain in which the `pem` accept rule for loopback port 3128 precedes the `pem` drop rule, with no broader accept, jump or goto ahead of them. The rules persist across reboots through `nftables.service`.
 
 The proxy allows CONNECT to exact `host:443` pairs (OKX, Toss, Kiwoom, Upbit, SEC) and never decrypts traffic, so credentials never pass through it in clear text. Point the collector at it in `/etc/portfolio-monitor/collector.env` (create it with `install -o root -g pem -m 0640 /dev/null /etc/portfolio-monitor/collector.env`):
 
@@ -101,11 +105,10 @@ Shinhan and Mirae stay disabled until the user records that automated access is 
 5. In `secrets.toml`, each scraped account gets `socket = "/run/pem-$b/bridge.sock"` and its `account_number`.
 6. Restrict the bridge to its own proxy port, default-deny for everything else including UDP (systemd address filters cannot select ports):
    ```
-   nft add table inet pem
-   nft add chain inet pem out '{ type filter hook output priority 0; }'
-   nft add rule inet pem out meta skuid pem-$b oif lo tcp dport <port> accept
-   nft add rule inet pem out meta skuid pem-$b drop
+   meta skuid "pem-$b" oif "lo" tcp dport <port> accept
+   meta skuid "pem-$b" drop
    ```
+   Add these two lines inside `chain out` of `/etc/nftables.d/pem.nft` (with `$b` and `<port>` filled in), then run `nft -f /etc/nftables.d/pem.nft`.
    Persist the rules with the distribution's nftables service. `pem-mcp@$b` refuses to start when the drop rule for its user is not loaded.
 7. Install the units (section 5), then start `pem-egress@$b` first: it creates its CA under `/var/lib/pem-egress-$b/mitmproxy`. Make the public certificate readable: `chmod 0755 /var/lib/pem-egress-$b/mitmproxy && chmod 0644 /var/lib/pem-egress-$b/mitmproxy/mitmproxy-ca-cert.pem` (the private key stays owner-only). Then start `pem-mcp@$b`.
 8. Denied requests are logged as digit-masked path-only lines; review them before extending the policy file.
@@ -135,7 +138,7 @@ Verify the restriction: from a tailnet device without `tag:pem-client`, `curl -m
 
 ## 7. Gate 0
 
-Run `sudo -u pem /opt/pem/app/.venv/bin/pem-probe --config /etc/portfolio-monitor/config.toml` per account (add `--show-values` only to compare against the broker screen yourself). Follow ARCHITECTURE.md section 1.1; set `nav_confirmed = true` per account only after the reconciliation passes.
+Run `sudo -u pem sh -c 'set -a; . /etc/portfolio-monitor/collector.env; exec /opt/pem/app/.venv/bin/pem-probe --config /etc/portfolio-monitor/config.toml'` per account (the `pem` user can only reach the internet through the proxy settings in `collector.env`) (add `--show-values` only to compare against the broker screen yourself). Follow ARCHITECTURE.md section 1.1; set `nav_confirmed = true` per account only after the reconciliation passes.
 
 ## 8. Backups and restore drill
 

@@ -11,7 +11,7 @@ log = logging.getLogger("portfolio_monitor.egress_connect")
 
 DEFAULT_HOSTS = ("www.okx.com", "my.okx.com", "app.okx.com", "openapi.tossinvest.com", "api.kiwoom.com",
                  "api.upbit.com", "www.sec.gov")
-HOST_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+")
+HOST_RE = re.compile(r"([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 REQUEST_RE = re.compile(rb"CONNECT ([a-z0-9.-]{1,253}):(\d{1,5}) HTTP/1\.[01]")
 MAX_HEAD = 8192
 CONNECT_TIMEOUT = 10.0
@@ -22,7 +22,7 @@ MAX_CLIENTS = 64
 class ConnectProxy:
     def __init__(self, hosts, port: int = 443, connector=asyncio.open_connection):
         hosts = tuple(hosts)
-        if not hosts or any(not HOST_RE.fullmatch(h) or h.rsplit(".", 1)[-1].isdigit() for h in hosts):
+        if not hosts or any(not HOST_RE.fullmatch(h) for h in hosts):
             raise ValueError("allowed hosts must be lowercase DNS names")
         self.allowed = frozenset((h, port) for h in hosts)
         self.connector = connector
@@ -68,9 +68,16 @@ class ConnectProxy:
         except (OSError, TimeoutError):
             pass
         finally:
-            self.active -= 1
-            for w in ([writer] + ([upstream[1]] if upstream else [])):
+            writers = [writer] + ([upstream[1]] if upstream else [])
+            for w in writers:
                 w.close()
+            for w in writers:
+                try:
+                    await asyncio.wait_for(w.wait_closed(), CONNECT_TIMEOUT)
+                except (OSError, TimeoutError, AttributeError):
+                    if getattr(w, "transport", None) is not None:
+                        w.transport.abort()
+            self.active -= 1
 
     async def _pipe(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -90,6 +97,56 @@ class ConnectProxy:
                     pass
 
 
+def firewall_ok(ruleset: dict, user: str, uid: int, port: int) -> bool:
+    items = ruleset.get("nftables", [])
+    chain = next((i["chain"] for i in items if "chain" in i and i["chain"].get("table") == "pem"
+                  and i["chain"].get("name") == "out"), None)
+    if chain is None or chain.get("type") != "filter" or chain.get("hook") != "output":
+        return False
+    allowed = False
+    for item in items:
+        rule = item.get("rule")
+        if not rule or rule.get("chain") != "out" or rule.get("table") != "pem":
+            continue
+        matches, verdicts = {}, []
+        for expr in rule.get("expr", []):
+            if "match" in expr and expr["match"].get("op") == "==":
+                left = expr["match"]["left"]
+                key = left.get("meta", {}).get("key") or "/".join(
+                    str(v) for v in (left.get("payload", {}).get("protocol"), left.get("payload", {}).get("field")))
+                matches[key] = expr["match"]["right"]
+            elif any(k in expr for k in ("accept", "drop", "jump", "goto", "return", "reject")):
+                verdicts.append(next(iter(expr)))
+            else:
+                matches["?"] = expr
+        ours = "skuid" in matches and matches["skuid"] in (user, uid)
+        if ours and matches == {"skuid": matches["skuid"], "oif": "lo", "tcp/dport": port} \
+                and verdicts == ["accept"] and not allowed:
+            allowed = True
+            continue
+        if ours and matches == {"skuid": matches["skuid"]} and verdicts == ["drop"]:
+            return allowed
+        if any(v in ("accept", "jump", "goto") for v in verdicts) and not ("skuid" in matches and not ours):
+            return False
+    return False
+
+
+def check_firewall(user: str, port: int) -> int:
+    import json
+    import pwd
+    import subprocess
+    try:
+        uid = pwd.getpwnam(user).pw_uid
+        output = subprocess.run(["nft", "-j", "list", "chain", "inet", "pem", "out"], check=True,
+                                capture_output=True, timeout=10).stdout
+        ok = firewall_ok(json.loads(output), user, uid, port)
+    except (KeyError, OSError, subprocess.SubprocessError, ValueError):
+        ok = False
+    if not ok:
+        print(f"nftables chain inet pem out does not restrict {user} to 127.0.0.1:{port}", file=sys.stderr)
+    return 0 if ok else 1
+
+
 async def serve(host: str, port: int, hosts) -> None:
     proxy = ConnectProxy(hosts)
     server = await asyncio.start_server(proxy.handle, host, port, limit=MAX_HEAD)
@@ -106,7 +163,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="pem-egress-connect")
     parser.add_argument("--listen", default="127.0.0.1:3128")
     parser.add_argument("--allow", default=",".join(DEFAULT_HOSTS))
+    parser.add_argument("--check-firewall", metavar="USER")
     args = parser.parse_args(argv)
+    if args.check_firewall:
+        return check_firewall(args.check_firewall, int(args.listen.rpartition(":")[2]))
     host, _, port = args.listen.rpartition(":")
     if host not in ("127.0.0.1", "::1") or not port.isdigit():
         print("--listen must be a loopback address with a port", file=sys.stderr)

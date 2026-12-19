@@ -99,12 +99,12 @@ def test_database_files_are_group_shared(tmp_path):
         conn = connect(tmp_path / "m.db")
         migrate(conn)
         conn.execute("INSERT INTO heartbeats (component, at) VALUES ('x', 'y')")
-        for name in ("m.db", "m.db-wal", "m.db-shm"):
-            assert stat.S_IMODE((tmp_path / name).stat().st_mode) == 0o660, name
+        for name, mode in (("m.db", 0o640), ("m.db-wal", 0o640), ("m.db-shm", 0o660)):
+            assert stat.S_IMODE((tmp_path / name).stat().st_mode) == mode, name
         conn.close()
         os.chmod(tmp_path / "m.db", 0o600)
         connect(tmp_path / "m.db").close()
-        assert stat.S_IMODE((tmp_path / "m.db").stat().st_mode) == 0o660
+        assert stat.S_IMODE((tmp_path / "m.db").stat().st_mode) == 0o640
     finally:
         os.umask(old)
 
@@ -175,15 +175,41 @@ def test_permission_repair_refuses_links(tmp_path):
         connect(other)
 
 
-def test_collector_start_check_matches_name_or_uid():
-    import re
-    line = next(l for l in (UNITS / "pem-collector.service").read_text().splitlines()
-                if l.startswith("ExecStartPre="))
-    script = line.split("-c '", 1)[1].rsplit("'", 1)[0].replace("$$", "$")
-    pattern = re.search(r'grep -Eq "(.*)"', script).group(1).replace('\\"', '"').replace("$u", "998")
-    for listing in ('meta skuid "pem" drop', "meta skuid pem drop", "meta skuid 998 drop"):
-        assert re.search(pattern, listing)
-    for listing in ('meta skuid "pem-api" drop', "meta skuid 99 drop"):
-        assert not re.search(pattern, listing)
+def _rule(*exprs):
+    return {"rule": {"family": "inet", "table": "pem", "chain": "out", "expr": list(exprs)}}
+
+
+def _match(key, value):
+    left = {"payload": {"protocol": "tcp", "field": "dport"}} if key == "dport" else {"meta": {"key": key}}
+    return {"match": {"op": "==", "left": left, "right": value}}
+
+
+CHAIN = {"chain": {"family": "inet", "table": "pem", "name": "out", "type": "filter", "hook": "output", "prio": 0}}
+ACCEPT = _rule(_match("skuid", 998), _match("oif", "lo"), _match("dport", 3128), {"accept": None})
+DROP = _rule(_match("skuid", 998), {"drop": None})
+BRIDGE = _rule(_match("skuid", 997), _match("oif", "lo"), _match("dport", 8080), {"accept": None})
+
+
+@pytest.mark.parametrize("items, ok", [
+    ([CHAIN, ACCEPT, DROP], True),
+    ([CHAIN, BRIDGE, ACCEPT, DROP], True),
+    ([CHAIN, DROP], False),
+    ([CHAIN, _rule({"accept": None}), ACCEPT, DROP], False),
+    ([CHAIN, _rule(_match("skuid", 998), {"accept": None}), DROP], False),
+    ([CHAIN, _rule({"jump": {"target": "x"}}), ACCEPT, DROP], False),
+    ([CHAIN, ACCEPT], False),
+    ([{"chain": {**CHAIN["chain"], "hook": "input"}}, ACCEPT, DROP], False),
+    ([CHAIN, DROP, ACCEPT], False),
+    ([], False),
+])
+def test_firewall_check_requires_hooked_chain_and_order(items, ok):
+    from portfolio_monitor.adapters.egress_connect import firewall_ok
+    result = firewall_ok({"nftables": items}, "pem", 998, 3128)
+    assert result is ok
+
+
+def test_collector_unit_runs_firewall_check():
+    collector = (UNITS / "pem-collector.service").read_text()
+    assert "ExecStartPre=+/opt/pem/app/.venv/bin/pem-egress-connect --check-firewall pem" in collector
     api = (UNITS / "pem-api.service").read_text()
     assert "UMask=0007" in api
