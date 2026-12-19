@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the Portfolio Exposure Monitor backup every six hours
+
+[Timer]
+OnCalendar=*-*-* 00/6:17:00
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
