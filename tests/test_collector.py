@@ -428,3 +428,11 @@ def test_gap_range_does_not_collide_with_existing_gaps(env):
     gaps = [(r["from_minute"], r["to_minute"]) for r in conn.execute("SELECT * FROM collection_gaps ORDER BY from_minute")]
     assert gaps == [("2026-12-01T00:00:00.000000Z", "2026-12-01T00:02:00.000000Z"),
                     ("2026-12-01T00:03:00.000000Z", "2026-12-01T00:05:00.000000Z")]
+
+
+def test_gap_range_before_a_later_disjoint_gap(env):
+    conn, settings, _ = env
+    repo.record_gap_range(conn, M + timedelta(minutes=5), M + timedelta(minutes=6), "restart", M)
+    repo.record_gap_range(conn, M, M + timedelta(minutes=4), "skipped", M)
+    gaps = [(r["from_minute"], r["to_minute"]) for r in conn.execute("SELECT * FROM collection_gaps ORDER BY from_minute")]
+    assert gaps[0] == ("2026-12-01T00:00:00.000000Z", "2026-12-01T00:04:00.000000Z")
