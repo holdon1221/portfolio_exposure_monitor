@@ -101,7 +101,7 @@ def _derivative_leaf(account: str, p: Position, market: Market,
         exposure = None
         if delta_usd not in (None, ""):
             exposure = market.to_krw(Decimal(delta_usd), "USD")
-        elif delta_coin not in (None, "") and underlying in market.prices:
+        if exposure is None and delta_coin not in (None, "") and underlying in market.prices:
             quote = market.prices[underlying]
             exposure = market.to_krw(Decimal(delta_coin) * quote.price, quote.currency)
         if exposure is None:
@@ -189,9 +189,11 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
         base, rel = (provider, PROVIDER_REL_TOLERANCE) if provider is not None else (revalued, REVALUED_REL_TOLERANCE)
         if base is None:
             result.flags.append("remainder_unknown")
+            result.nav_quality = "indeterminate"
         elif abs(nav - base) > max(REMAINDER_TOLERANCE, abs(nav) * rel):
             result.leaves.append(unknown_leaf(account, f"unitemized:{account}", nav - base, ("unitemized",),
                                               "unitemized_balance"))
+            result.nav_quality = "indeterminate"
             if provider is None:
                 result.flags.append("remainder_from_revaluation")
     return result

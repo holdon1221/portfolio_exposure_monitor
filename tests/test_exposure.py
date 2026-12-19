@@ -385,3 +385,47 @@ def test_partial_classification_labels(level, key):
     agg = aggregate(leaves, D(100), True)
     expected = "Industrials" if level == "sector" else "Industrials > unspecified"
     assert list(agg["dimensions"][level]) == [expected]
+
+
+def test_unexplained_remainder_downgrades_nav_quality():
+    pos = Position("x", X, D(10), "KRW", D(800), D(8000), extra={"value_krw": "8000"})
+    result = value_account(fetch([pos], equity={"KRW": D(12_000)}), Market({}, {"KRW": ONE}), {X: CX}.get, compose)
+    assert [leaf.exposure for leaf in result.leaves if leaf.reason == "unitemized_balance"] == [D(4000)]
+    assert result.nav_quality == "indeterminate"
+
+
+def test_derivative_mtm_stays_at_asof_value():
+    comps = {A: Composition("issuer_full", (Component(X, "security", D("0.8"), D("1.625")),
+                                            Component(Y, "derivative", D("1.0"), ONE, mtm_weight=D("0.2"))),
+                            fund_return=D("1.5"))}
+    out = run_expand(comps, value=D(1500))
+    assert out.residuals == []
+    x = [leaf for leaf in out.leaves if leaf.entity == "X Corp"]
+    assert [leaf.exposure for leaf in x] == [D(1300)]
+
+
+def test_unknown_leaves_inherit_approximated_quality():
+    comps = {A: Composition("index_proxy", (Component(B, "security", ONE, ONE),), multiple=D(2)),
+             B: Composition("partial", (Component(X, "security", D("0.5"), ONE),), coverage=D("0.5"),
+                            fund_return=ONE)}
+    out = run_expand(comps)
+    assert {leaf.quality for leaf in out.leaves} == {"approximated"}
+
+
+def test_index_approximation_drifts_with_component_returns():
+    comps = {A: Composition("index_proxy", (Component(X, "security", D("0.5"), D("1.2")),
+                                            Component(Y, "security", D("0.5"), D("0.8"))), multiple=D(2),
+                            fund_return=ONE)}
+    out = run_expand(comps)
+    assert sorted((leaf.entity, leaf.exposure) for leaf in out.leaves) == [("X Corp", D(1200)), ("Y Corp", D(800))]
+    no_index_return = {A: Composition("index_proxy", comps[A].components, multiple=D(2))}
+    out = run_expand(no_index_return)
+    assert sorted((leaf.entity, leaf.exposure) for leaf in out.leaves) == [("X Corp", D(1200)), ("Y Corp", D(800))]
+
+
+def test_option_coin_delta_used_when_usd_fx_missing():
+    opt = Position("pos:opt", K("option", "OKX", "BTC-USD-261225-120000-C"), D(-1), "BTC", None,
+                   extra={"instType": "OPTION", "spec": {}, "deltaBS": "-600", "deltaPA": "-0.004"})
+    m = Market({BTC: Quote(D(100_000), "USDT", "live")}, {"USDT": D(1500)})
+    result = value_account(fetch([opt]), m, classify, compose)
+    assert [leaf.exposure for leaf in result.leaves] == [D(-600_000)]
