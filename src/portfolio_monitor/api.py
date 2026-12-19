@@ -123,7 +123,9 @@ def _shares(payload: dict, buckets: dict) -> tuple[dict, dict]:
     total = Decimal(str(totals["gross"])) if totals.get("gross") is not None else None
     grosses = {k: Decimal(str(v["gross"])) for k, v in buckets.items()}
     shares = {k: g / total * 100 if total else None for k, g in grosses.items()}
-    return shares, {"nav": payload.get("nav"), "nav_ratios_defined": payload.get("ratios_defined"), "gross": total,
+    nav = Decimal(str(payload["nav"])) if payload.get("nav") is not None else None
+    defined = bool(payload.get("ratios_defined")) and nav is not None and nav > 0
+    return shares, {"nav": nav, "nav_ratios_defined": defined, "gross": total,
                     "bucket_gross_sum": sum(grosses.values(), Decimal(0)),
                     "share_sum_pct": sum(shares.values(), Decimal(0)) if total else None}
 
