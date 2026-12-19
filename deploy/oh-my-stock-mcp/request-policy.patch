@@ -363,10 +363,10 @@ index 0000000..26a80b2
 +});
 diff --git a/tests/request-policy.test.mjs b/tests/request-policy.test.mjs
 new file mode 100644
-index 0000000..44cee0c
+index 0000000..7ec4e31
 --- /dev/null
 +++ b/tests/request-policy.test.mjs
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,100 @@
 +import assert from "node:assert/strict";
 +import { execFileSync } from "node:child_process";
 +import { mkdtempSync, readFileSync } from "node:fs";
@@ -454,8 +454,9 @@ index 0000000..44cee0c
 +  const dir = mkdtempSync(join(tmpdir(), "proxy-ca-"));
 +  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=ca",
 +    "-keyout", join(dir, "k.pem"), "-out", join(dir, "c.pem"), "-days", "1"], { stdio: "ignore" });
-+  const expected = execFileSync("sh", ["-c",
-+    `openssl x509 -in ${join(dir, "c.pem")} -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64`]).toString().trim();
++  execFileSync("openssl", ["x509", "-in", join(dir, "c.pem"), "-pubkey", "-noout", "-out", join(dir, "pub.pem")]);
++  execFileSync("openssl", ["pkey", "-pubin", "-in", join(dir, "pub.pem"), "-outform", "der", "-out", join(dir, "pub.der")]);
++  const expected = execFileSync("openssl", ["dgst", "-sha256", "-binary", join(dir, "pub.der")]).toString("base64");
 +  try {
 +    delete process.env.STOCK_MCP_PROXY_CA;
 +    assert.throws(() => proxySpkiHash());
