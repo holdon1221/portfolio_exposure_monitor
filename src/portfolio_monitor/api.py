@@ -38,6 +38,9 @@ MAX_RANGE = timedelta(days=366)
 ACCOUNT_KEY = r"^(\*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
 TOTAL_FIELDS = ("nav_krw", "usd_krw", "cash", "stablecoins", "long", "short", "net", "gross")
 LEVEL = "^(" + "|".join(DIMENSIONS) + ")$"
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+       "connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; "
+       "frame-ancestors 'none'; form-action 'self'")
 
 
 class Login(BaseModel):
@@ -190,6 +193,8 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
             response.headers["Cache-Control"] = "no-store"
             response.headers["Pragma"] = "no-cache"
         response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Content-Security-Policy"] = CSP
+        response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
 
@@ -257,7 +262,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                    "revision_kind": r["kind"], "quality": r["nav_quality"], "completeness": r["completeness"],
                    "missing_accounts": json.loads(r["missing_accounts"]),
                    "stale_sources": json.loads(r["stale_sources"]),
-                   **{f: r[f] for f in ("nav_krw", "gross", "net", "long", "short")}} for r in rows]
+                   **{f: r[f] for f in ("nav_krw", "usd_krw", "gross", "net", "long", "short")}} for r in rows]
         return {**envelope, "from": iso(a), "to": iso(b), "resolution": resolution, "revision_mode": revision,
                 "points": points, "gaps": gaps}
 
