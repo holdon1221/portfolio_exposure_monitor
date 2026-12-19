@@ -358,8 +358,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
     def holdings(etf_id: int = PathParam(ge=1, le=2 ** 62), limit: int = Query(500, ge=1, le=5000),
                  offset: int = Query(0, ge=0, le=10 ** 6), conn=Depends(db)) -> dict:
         etf = conn.execute("SELECT kind, venue, symbol FROM instruments WHERE instrument_id = ?", (etf_id,)).fetchone()
-        snap = conn.execute("""SELECT valuation_at, knowledge_at FROM portfolio_snapshots
-                               ORDER BY minute DESC, revision DESC LIMIT 1""").fetchone()
+        snap = conn.execute("SELECT * FROM portfolio_snapshots ORDER BY minute DESC, revision DESC LIMIT 1").fetchone()
         boundary, knowledge = (parse_iso(snap["valuation_at"]), parse_iso(snap["knowledge_at"])) if snap \
             else (utc_now(), utc_now())
         key = InstrumentKey(etf["kind"], etf["venue"], etf["symbol"]) if etf else None
@@ -370,7 +369,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                                  currency, fx_rate FROM etf_holdings WHERE version_id = ?
                                ORDER BY component_key LIMIT ? OFFSET ?""",
                             (version["version_id"], limit, offset)).fetchall()
-        return {**_common(conn), "version": dict(version), "holdings": [dict(r) for r in rows], "limit": limit,
+        return {**(_envelope(snap) if snap else _common(conn)), "version": dict(version), "holdings": [dict(r) for r in rows], "limit": limit,
                 "offset": offset}
 
     @app.get("/v1/rebalance-events", dependencies=[Depends(user)])

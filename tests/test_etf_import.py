@@ -76,6 +76,9 @@ def test_import_round_trip_uses_covering_calendar(conn, tmp_path):
                        currency="USD") == (None, "deferred")
     repo.insert_calendar_version(conn, "US", [[iso(OPEN - timedelta(days=1)), iso(OPEN - timedelta(hours=17))],
                                               [iso(OPEN), iso(OPEN + timedelta(hours=7))]], T0 - timedelta(days=2))
+    ending = [[iso(OPEN - timedelta(days=2)), iso(OPEN - timedelta(days=2) + timedelta(hours=7))],
+              [iso(OPEN - timedelta(days=1)), iso(OPEN - timedelta(hours=17))]]
+    repo.insert_calendar_version(conn, "US", ending, T0 - timedelta(minutes=30))
     version, status = import_file(conn, FUND, path, date(2026, 12, 1), "issuer_full", T0, fund_net_assets=D(1000),
                                   currency="USD")
     assert status == "new"
@@ -121,6 +124,7 @@ def test_holdings_api_uses_point_in_time_selection(tmp_path):
                         client=("127.0.0.1", 50000))
     assert client.post("/v1/login", json={"password": "pw pw pw pw"}).status_code == 200
     body = client.get("/v1/etfs/1/holdings").json()
+    assert body["as_of"] == iso(minute) and body["revision"] == 0
     assert body["version"]["source_kind"] == "issuer_full"
     assert [h["component_key"] for h in body["holdings"]] == ["OLD"]
     assert body["holdings"][0]["price"] == "5" and body["holdings"][0]["currency"] == "USD"
