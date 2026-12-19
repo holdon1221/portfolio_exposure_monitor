@@ -145,6 +145,24 @@ def _bucketed(conn: sqlite3.Connection, a: datetime, b: datetime, step: int, rev
                         (iso(a), iso(b), step)).fetchall()
 
 
+def _latest_mtime(directory: Path) -> float | None:
+    latest = None
+    try:
+        entries = os.scandir(directory)
+    except OSError:
+        return None
+    with entries:
+        for entry in entries:
+            if not entry.name.endswith(".enc"):
+                continue
+            try:
+                mtime = entry.stat().st_mtime
+            except OSError:
+                continue
+            latest = mtime if latest is None or mtime > latest else latest
+    return latest
+
+
 def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: Path | None = None,
                sessions: Sessions | None = None) -> FastAPI:
     app = FastAPI(title="Portfolio Exposure Monitor", docs_url=None, redoc_url=None, openapi_url=None)
@@ -368,9 +386,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
             """SELECT alert_key, severity, message, first_at, last_at, count FROM alerts WHERE resolved_at IS NULL
                ORDER BY last_at DESC LIMIT 200""")]
         disk = shutil.disk_usage(Path(db_path).parent)
-        backup_dir = Path(db_path).parent / "backups"
-        latest_backup = max((e.stat().st_mtime for e in os.scandir(backup_dir) if e.name.endswith(".enc")),
-                            default=None) if backup_dir.is_dir() else None
+        latest_backup = _latest_mtime(Path(db_path).parent / "backups")
         return {**_common(conn), "now": iso(now), "last_success": successes,
                 "heartbeat_age_seconds": None if beat is None else
                 int((now - parse_iso(beat["at"])).total_seconds()),
