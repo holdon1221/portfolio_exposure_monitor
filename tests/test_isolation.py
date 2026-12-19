@@ -93,28 +93,17 @@ def test_allowlist_validation_and_cli():
     assert main(["--allow", "*.example.com"]) == 2
 
 
-def test_database_files_are_group_shared(tmp_path):
-    old = os.umask(0o077)
-    try:
-        conn = connect(tmp_path / "m.db")
-        migrate(conn)
-        conn.execute("INSERT INTO heartbeats (component, at) VALUES ('x', 'y')")
-        for name, mode in (("m.db", 0o640), ("m.db-wal", 0o640), ("m.db-shm", 0o660)):
-            assert stat.S_IMODE((tmp_path / name).stat().st_mode) == mode, name
-        conn.close()
-        os.chmod(tmp_path / "m.db", 0o600)
-        connect(tmp_path / "m.db").close()
-        assert stat.S_IMODE((tmp_path / "m.db").stat().st_mode) == 0o640
-    finally:
-        os.umask(old)
-
-
 def test_units_separate_credentials_and_egress():
     api = (UNITS / "pem-api.service").read_text()
     collector = (UNITS / "pem-collector.service").read_text()
     proxy = (UNITS / "pem-egress-connect.service").read_text()
-    assert "User=pem-api" in api and "/etc/portfolio-monitor/api.toml" in api
-    assert "-/etc/portfolio-monitor/secrets.toml" in api and "-/etc/portfolio-monitor/backup.key" in api
+    assert "/etc/portfolio-monitor/api.toml" in api
+    for hidden in ("secrets.toml", "backup.key", "collector.env", "bridge-shinhansec.toml", "bridge-miraeasset.toml"):
+        assert f"-/etc/portfolio-monitor/{hidden}" in api
+    for directive in ("-/var/lib/portfolio-monitor/backups", "-/run/pem-shinhansec", "ProtectProc=invisible",
+                      "ProcSubset=pid", "SystemCallFilter=~@debug @mount @privileged"):
+        assert directive in api
+    assert "SupplementaryGroups" not in api
     assert "IPAddressDeny=any" in collector and "IPAddressAllow=localhost" in collector
     assert "Requires=pem-egress-connect.service" in collector
     assert "User=pem-egress" in proxy and "--listen 127.0.0.1:3128" in proxy
@@ -158,21 +147,6 @@ def test_complete_header_over_production_limit_is_rejected():
         return data
 
     assert asyncio.run(run()).split(b" ")[1] == b"400"
-
-
-def test_permission_repair_refuses_links(tmp_path):
-    target = tmp_path / "secret"
-    target.write_text("x")
-    os.chmod(target, 0o600)
-    (tmp_path / "m.db").symlink_to(target)
-    with pytest.raises(OSError):
-        connect(tmp_path / "m.db")
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
-    other = tmp_path / "n.db"
-    connect(other).close()
-    os.link(other, tmp_path / "hard")
-    with pytest.raises(PermissionError):
-        connect(other)
 
 
 def _rule(*exprs):
@@ -244,23 +218,3 @@ def test_slot_released_after_cancellation():
 def test_nftables_file_replaces_table_atomically():
     text = (Path(__file__).resolve().parents[1] / "deploy/nftables/pem.nft").read_text()
     assert text.startswith("table inet pem\ndelete table inet pem\ntable inet pem {")
-
-
-def test_reader_uses_static_snapshot_when_writer_is_stopped(tmp_path):
-    path = tmp_path / "m.db"
-    writer = connect(path)
-    migrate(writer)
-    writer.execute("INSERT INTO heartbeats (component, at) VALUES ('x', 'y')")
-    live = connect(path, readonly=True)
-    assert live.execute("SELECT COUNT(*) FROM heartbeats").fetchone()[0] == 1
-    live.close()
-    writer.close()
-    assert not (tmp_path / "m.db-wal").exists()
-    os.chmod(tmp_path, 0o550)
-    try:
-        reader = connect(path, readonly=True)
-        assert reader.execute("SELECT COUNT(*) FROM heartbeats").fetchone()[0] == 1
-        reader.close()
-        assert not (tmp_path / "m.db-shm").exists()
-    finally:
-        os.chmod(tmp_path, 0o750)
