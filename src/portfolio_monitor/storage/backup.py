@@ -131,6 +131,8 @@ def write_status(data_dir: Path, name: str, now: datetime) -> None:
 
 
 def publish_replica(db_path: Path, replica_dir: Path) -> None:
+    if os.path.realpath(replica_dir) == os.path.realpath(db_path.parent):
+        raise BackupError("replica directory must differ from the live data directory")
     fd, tmp = tempfile.mkstemp(prefix=".monitor.", suffix=".db", dir=replica_dir)
     os.close(fd)
     try:
@@ -147,10 +149,14 @@ def publish_replica(db_path: Path, replica_dir: Path) -> None:
         status = db_path.parent / STATUS_FILE
         if status.exists():
             fd, copy = tempfile.mkstemp(prefix=".status.", dir=replica_dir)
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(status.read_bytes()[:4096])
-            os.chmod(copy, 0o640)
-            os.replace(copy, replica_dir / STATUS_FILE)
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(status.read_bytes()[:4096])
+                os.chmod(copy, 0o640)
+                os.replace(copy, replica_dir / STATUS_FILE)
+            finally:
+                if os.path.exists(copy):
+                    os.unlink(copy)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)

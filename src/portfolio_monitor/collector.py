@@ -22,7 +22,7 @@ from portfolio_monitor.adapters.toss import TossAdapter
 from portfolio_monitor.classification.resolver import load_overrides, sync_overrides
 from portfolio_monitor.classification.taxonomy import load_taxonomy
 from portfolio_monitor.etf.rebalance import load_rules, maintain as maintain_rebalance
-from portfolio_monitor.storage.backup import publish_replica
+from portfolio_monitor.storage.backup import BackupError, publish_replica
 from portfolio_monitor.etf.sec import USER_AGENT_ENV, SecClient, SecError, collect, user_agent
 from portfolio_monitor.etf.versions import component_keys, load_registry, sync_registry
 from portfolio_monitor.config import AccountConfig, ConfigError, Settings, load_secrets, load_settings
@@ -42,6 +42,7 @@ CALENDAR_INTERVAL = timedelta(hours=1)
 DISK_FREE_FRACTION = 0.05
 RESIDUAL_TOLERANCE = Decimal("0.01")
 SEC_INTERVAL = timedelta(hours=6)
+REPLICA_INTERVAL = timedelta(seconds=60)
 log = logging.getLogger("portfolio_monitor.collector")
 
 
@@ -77,6 +78,7 @@ class Collector:
         self.calendars_at: datetime | None = None
         self.rebalance_at: datetime | None = None
         self.sec_at: datetime | None = None
+        self.replica_at: datetime | None = None
         self.sec: SecClient | None = None
         self.registry = load_registry()
         self.rules = load_rules()
@@ -239,12 +241,13 @@ class Collector:
         return True
 
     async def publish(self, now: datetime) -> None:
-        if self.settings.replica_dir is None:
+        if self.settings.replica_dir is None or (self.replica_at is not None and now - self.replica_at < REPLICA_INTERVAL):
             return
+        self.replica_at = now
         try:
             await asyncio.to_thread(publish_replica, self.settings.db_path, self.settings.replica_dir)
             repo.resolve_alert(self.conn, "replica", now)
-        except (OSError, sqlite3.Error) as exc:
+        except (OSError, sqlite3.Error, BackupError) as exc:
             log.warning("replica publish failed (%s)", type(exc).__name__)
             repo.raise_alert(self.conn, "replica", "warning", "read-only replica for the API could not be published",
                              now)
