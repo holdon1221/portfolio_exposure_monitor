@@ -53,7 +53,7 @@ def compose(key):
     return COMPOSITIONS.get(key)
 
 
-def eth_swap(qty, key="pos:eth", notional="2000"):
+def eth_swap(qty, key="pos:eth", notional="2142.86"):
     spec = {"ctVal": "0.1", "ctMult": "1", "ctValCcy": "ETH", "ctType": "linear", "settleCcy": "USDT",
             "instFamily": "ETH-USDT"}
     return Position(key, K("swap", "OKX", "ETH-USDT-SWAP"), D(qty), "USDT", D(4000),
@@ -74,18 +74,24 @@ def market(**extra_prices):
     return Market(prices, {"KRW": ONE, "USDT": D(1500), "USD": D(1400)})
 
 
+NAV_60M = D(60_000_000)
+
+
 def prd_example():
     positions = [Position("QQQ", QQQ, D(10)), Position("SMH", SMH, D(5)), Position("USD", USD_ETF, D(5)),
                  Position("RXL", RXL, D(5)), eth_swap("-5")]
-    return value_account(fetch(positions, cash={"KRW": D(35_000_000)}, equity={"KRW": D(60_000_000)}), market(),
-                         classify, compose)
+    return value_account(fetch(positions), market(), classify, compose)
+
+
+def by_label(buckets):
+    return {b["label"]: b for b in buckets.values()}
 
 
 def test_prd_section6_example_exact():
     result = prd_example()
-    assert result.nav_krw == D(60_000_000) and result.unvalued == [] and result.flags == []
-    agg = aggregate(result.leaves, result.nav_krw, True)
-    sub = agg["dimensions"]["sub_industry"]
+    assert result.unvalued == [] and result.flags == []
+    agg = aggregate(result.leaves, NAV_60M, True)
+    sub = by_label(agg["dimensions"]["sub_industry"])
     assert sub["Semiconductors"]["long"] == D(17_500_000)
     assert sub["Pharmaceuticals"]["long"] == D(10_000_000)
     assert sub["Application Software"]["long"] == D(3_000_000)
@@ -98,8 +104,7 @@ def test_prd_section6_example_exact():
     assert (t["long"], t["short"], t["gross"], t["net"]) == (D(35_000_000), D(3_000_000), D(38_000_000),
                                                              D(32_000_000))
     assert round(t["gross_pct"], 3) == D("63.333") and round(t["net_pct"], 3) == D("53.333")
-    assert t["cash"] == D(35_000_000)
-    assert "Cash" not in agg["dimensions"]["asset_class"]
+    assert t["cash"] == 0 and "Cash" not in agg["dimensions"]["asset_class"]
     cov = agg["coverage"]
     assert (cov["total_abs"], cov["unknown_abs"], cov["classified_abs"]) == (D(38_000_000), D(2_500_000),
                                                                              D(35_500_000))
@@ -115,7 +120,7 @@ def test_leverage_multiple_applied_once():
 
 def test_ratios_undefined_when_nav_partial_or_nonpositive():
     result = prd_example()
-    partial = aggregate(result.leaves, result.nav_krw, False)
+    partial = aggregate(result.leaves, NAV_60M, False)
     assert partial["totals"]["gross_pct"] is None and partial["coverage"]["partial"] is True
     assert round(partial["dimensions"]["sector"]["Health Care"]["gross_pct_of_known"], 3) == D("16.667")
     assert aggregate(result.leaves, D(0), True)["totals"]["net_pct"] is None
@@ -129,13 +134,14 @@ def test_inverse_contract_and_notional_check():
                    extra={"instType": "SWAP", "spec": spec, "notionalUsd": "700"})
     result = value_account(fetch([inv]), market(), classify, compose)
     assert [(leaf.entity, leaf.exposure, leaf.quality) for leaf in result.leaves] == [("BTC", D(980_000), "exact")]
+    assert result.flags == []
     bad = Position("pos:inv", inv.instrument, D(7), "BTC", D(100_000), extra=dict(inv.extra, notionalUsd="800"))
     result = value_account(fetch([bad]), market(), classify, compose)
     assert result.leaves[0].quality == "estimated" and result.flags == ["notional_mismatch:pos:inv"]
 
 
 def test_hedge_mode_legs_keep_signs():
-    result = value_account(fetch([eth_swap("5", "pos:long", "2000"), eth_swap("-2", "pos:short", "800")]),
+    result = value_account(fetch([eth_swap("5", "pos:long", "2142.86"), eth_swap("-2", "pos:short", "857.14")]),
                            market(), classify, compose)
     agg = aggregate(result.leaves, None, False)
     eth = agg["dimensions"]["entity"]["ETH"]
@@ -145,15 +151,21 @@ def test_hedge_mode_legs_keep_signs():
 
 def test_option_uses_provider_delta_or_is_unvalued():
     spec = {"ctVal": "1", "ctMult": "0.01", "ctValCcy": "BTC", "ctType": "", "instFamily": "BTC-USD"}
-    opt = Position("pos:opt", K("option", "OKX", "BTC-USD-261225-120000-C"), D(1), "BTC", D("0.01"),
-                   extra={"instType": "OPTION", "spec": spec, "deltaBS": "0.004"})
-    m = market(**{})
+    opt = Position("pos:opt", K("option", "OKX", "BTC-USD-261225-120000-C"), D(-1), "BTC", D("0.01"),
+                   extra={"instType": "OPTION", "spec": {}, "deltaBS": "-600", "deltaPA": "-0.004"})
+    m = market()
     m.prices[BTC] = Quote(D(100_000), "USDT", "live")
     result = value_account(fetch([opt]), m, classify, compose)
-    assert [(leaf.entity, leaf.exposure) for leaf in result.leaves] == [("BTC", D(600_000))]
-    nodelta = Position("pos:opt", opt.instrument, D(1), "BTC", D("0.01"), extra=dict(opt.extra, deltaBS=None))
+    assert [(leaf.entity, leaf.exposure) for leaf in result.leaves] == [("BTC", D(-840_000))]
+    coin_only = Position("pos:opt", opt.instrument, D(-1), "BTC", None, extra=dict(opt.extra, deltaBS=None))
+    result = value_account(fetch([coin_only]), m, classify, compose)
+    assert [(leaf.entity, leaf.exposure) for leaf in result.leaves] == [("BTC", D(-600_000))]
+    nodelta = Position("pos:opt", opt.instrument, D(1), "BTC", D("0.01"),
+                       extra=dict(opt.extra, deltaBS=None, deltaPA=None))
     result = value_account(fetch([nodelta]), m, classify, compose)
     assert result.leaves == [] and result.unvalued == ["pos:opt"]
+    agg = aggregate(result.leaves, D(1), True, result.unvalued)
+    assert agg["coverage"]["partial"] is True and agg["coverage"]["unvalued_positions"] == 1
 
 
 def test_missing_contract_spec_is_unvalued_not_zero():
@@ -197,18 +209,15 @@ def test_cycle_goes_to_unknown():
 
 
 def test_partial_file_keeps_uncovered_and_residual_outside_exposure():
-    comps = {A: Composition("partial", (Component(X, "security", D("0.6"), D("1.1")),), coverage=D("0.6"),
-                            fund_return=D("1.05"))}
+    comps = {A: Composition("partial", (Component(X, "security", D("0.6"), D("1.2")),), coverage=D("0.6"),
+                            fund_return=D("1.5"))}
     out = run_expand(comps)
-    child = D(1000) * D("0.6") * D("1.1") / D("1.05")
-    close = lambda a, b: abs(a - b) < D("1e-18")
     equity = [leaf for leaf in out.leaves if leaf.classification.asset_class == EQUITY]
-    assert len(equity) == 1 and equity[0].entity == "X Corp" and close(equity[0].exposure, child)
+    assert [(leaf.entity, leaf.exposure, leaf.quality) for leaf in equity] == [("X Corp", D(480), "estimated")]
     unknown = [leaf for leaf in out.leaves if leaf.reason == "holdings_incomplete"]
-    assert len(unknown) == 1 and unknown[0].exposure == D(400)
-    assert len(out.residuals) == 1 and out.residuals[0][0] == ("etf:T:A",)
-    assert close(out.residuals[0][1], D(1000) - child - D(400))
-    assert close(sum(leaf.exposure for leaf in out.leaves), child + D(400))
+    assert [leaf.exposure for leaf in unknown] == [D(400)]
+    assert out.residuals == [(("etf:T:A",), D(120))]
+    assert sum(leaf.exposure for leaf in out.leaves) == D(880)
 
 
 def test_coverage_above_one_never_reverses_sign():
@@ -219,10 +228,10 @@ def test_coverage_above_one_never_reverses_sign():
 
 
 def test_swap_book_counts_notional_not_collateral():
-    comps = {A: Composition("issuer_full", (Component(X, "security", D("0.5"), ONE),
-                                            Component(X, "derivative", D("1.5"), ONE),
+    comps = {A: Composition("issuer_full", (Component(X, "security", D("0.45"), ONE),
+                                            Component(X, "derivative", D("1.55"), ONE, mtm_weight=D("0.05")),
                                             Component(K("cash", "T", "USD"), "cash", D("0.5"), ONE)),
-                            fund_return=ONE)}
+                            fund_return=ONE, multiple=D(2))}
     out = run_expand(comps)
     agg = aggregate(out.leaves, D(1000), True)
     assert agg["dimensions"]["entity"]["X Corp"]["long"] == D(2000)
@@ -235,6 +244,94 @@ def test_corporate_action_component_uses_asof_weight():
                             fund_return=D("1.25"))}
     out = run_expand(comps)
     assert out.leaves[0].exposure == D(800) and out.leaves[0].quality == "estimated"
+
+
+def test_per_share_lookthrough_is_exact():
+    comps = {A: Composition("issuer_full", (Component(X, "security", D("0.9"), D("1.1"), quantity=D(2000),
+                                                      price_krw=D(50)),), shares_outstanding=D(1000),
+                            fund_return=ONE)}
+    out = expand(ACC, A, D(1100), "exact", {X: CX}.get, comps.get, shares=D(10))
+    assert [(leaf.entity, leaf.exposure, leaf.quality) for leaf in out.leaves] == [("X Corp", D(1000), "exact")]
+    assert out.residuals == [(("etf:T:A",), D(100))]
+
+
+def test_inverse_approximation_uncovered_follows_parent_sign():
+    comps = {A: Composition("index_proxy", (Component(X, "security", D("0.75"), ONE),), coverage=D("0.75"),
+                            multiple=D(-2))}
+    out = run_expand(comps)
+    assert [(leaf.entity, leaf.exposure) for leaf in out.leaves if leaf.reason is None] == [("X Corp", D(-1500))]
+    assert [leaf.exposure for leaf in out.leaves if leaf.reason == "holdings_incomplete"] == [D(250)]
+    assert out.residuals == []
+
+
+def test_fund_without_holdings_is_unknown():
+    fund = Classification(EQUITY, "Industrials", entity="Some ETF", fund=True)
+    out = expand(ACC, A, D(100), "exact", {A: fund}.get, {}.get)
+    assert [(leaf.classification.asset_class, leaf.reason) for leaf in out.leaves] == [("Unknown data",
+                                                                                       "holdings_missing")]
+
+
+def test_weakest_quality_survives_recursion():
+    comps = {A: Composition("index_proxy", (Component(B, "security", ONE, ONE),), multiple=D(2)),
+             B: Composition("issuer_full", (Component(X, "security", ONE, ONE),), fund_return=ONE)}
+    out = run_expand(comps)
+    assert [(leaf.exposure, leaf.quality) for leaf in out.leaves] == [(D(2000), "approximated")]
+
+
+def test_same_named_groups_stay_separate():
+    s1 = Classification(EQUITY, "Industrials", "Services", entity="a")
+    s2 = Classification(EQUITY, "Communication Services", "Services", entity="b")
+    leaves = expand(ACC, X, D(10), "exact", {X: s1}.get, {}.get).leaves + \
+        expand(ACC, Y, D(20), "exact", {Y: s2}.get, {}.get).leaves
+    groups = aggregate(leaves, D(30), True)["dimensions"]["industry_group"]
+    assert {k: b["gross"] for k, b in groups.items()} == {"Industrials > Services": D(10),
+                                                         "Communication Services > Services": D(20)}
+
+
+def test_notional_check_converts_to_usd():
+    swap = eth_swap("-1")
+    m = market()
+    for reported, flagged in (("428.57", False), ("400", True), ("442", True)):
+        pos = Position(swap.position_key, swap.instrument, D(-1), "USDT", D(4000),
+                       extra=dict(swap.extra, notionalUsd=reported))
+        result = value_account(fetch([pos]), m, classify, compose)
+        assert result.leaves[0].exposure == D(-600_000)
+        assert bool(result.flags) is flagged
+
+
+def test_okx_upl_legs_count_in_nav_not_risk():
+    principal = Position("trading:USDT", USDT, D(100), "USDT", extra={"wallet": "trading"})
+    upl = Position("trading_upl:USDT", USDT, D(10), "USDT", extra={"wallet": "trading_upl"})
+    result = value_account(fetch([principal, upl], equity={"USDT": D(110)}), Market({}, {"USDT": D(1500)}),
+                           classify, compose)
+    assert result.nav_krw == D(165_000)
+    assert [leaf.exposure for leaf in result.leaves] == [D(150_000)]
+
+
+def test_failed_fetch_has_no_nav():
+    failed = AccountFetch(account_id=ACC, status=FetchStatus.TIMEOUT, requested_at=NOW)
+    result = value_account(failed, market(), classify, compose)
+    assert result.nav_krw is None and result.nav_quality == "missing" and result.leaves == []
+
+
+def test_remainder_uses_provider_values_not_revaluation():
+    pos = Position("x", X, D(10), "KRW", D(800), D(8000), extra={"value_krw": "8000"})
+    result = value_account(fetch([pos], equity={"KRW": D(8000)}), Market({X: Quote(D(1000), "KRW", "live")},
+                                                                         {"KRW": ONE}), {X: CX}.get, compose)
+    assert [leaf.reason for leaf in result.leaves] == [None]
+    assert result.leaves[0].exposure == D(10_000)
+
+
+def test_valuation_falls_back_when_quantity_or_fx_missing():
+    scraped = Position("cma", K("unresolved", "SCRAPED", "h"), D(0), "KRW", None, D(5000),
+                       extra={"quantity_reported": False, "value_krw": "5000"})
+    result = value_account(fetch([scraped]), Market({scraped.instrument: Quote(D(1), "KRW", "live")}, {"KRW": ONE}),
+                           classify, compose)
+    assert result.leaves[0].exposure == D(5000)
+    foreign = Position("f", X, D(2), "KRW", D(100))
+    result = value_account(fetch([foreign]), Market({X: Quote(D(1), "JPY", "live")}, {"KRW": ONE}), {X: CX}.get,
+                           compose)
+    assert result.leaves[0].exposure == D(200)
 
 
 def test_cash_excluded_stablecoins_included():
@@ -275,6 +372,7 @@ def test_unitemized_remainder_becomes_unknown():
     stock = Position("x", X, D(10), "KRW", D(9_000_000))
     result = value_account(fetch([stock], equity={"KRW": D(100_000_000)}), Market({}, {"KRW": ONE}),
                            {X: CX}.get, compose)
+    assert result.flags == ["remainder_from_revaluation"]
     unknown = [leaf for leaf in result.leaves if leaf.reason == "unitemized_balance"]
     assert len(unknown) == 1 and unknown[0].exposure == D(10_000_000)
 
@@ -285,5 +383,5 @@ def test_partial_classification_labels(level, key):
     partial = Classification(EQUITY, "Industrials", None, None, None, "P")
     leaves = expand(ACC, X, D(100), "exact", {X: partial}.get, {}.get).leaves
     agg = aggregate(leaves, D(100), True)
-    expected = "Industrials" if level == "sector" else "Industrials / unspecified"
+    expected = "Industrials" if level == "sector" else "Industrials > unspecified"
     assert list(agg["dimensions"][level]) == [expected]
