@@ -1,0 +1,196 @@
+import asyncio
+import base64
+import os
+import stat
+from datetime import datetime, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+
+from portfolio_monitor.adapters import toss
+from portfolio_monitor.adapters.common import ReadOnlyClient
+from portfolio_monitor.adapters.egress_connect import ConnectProxy, main as proxy_main
+from portfolio_monitor.api import create_app
+from portfolio_monitor.auth import hash_password
+from portfolio_monitor.storage.backup import STATUS_FILE, publish_replica
+from portfolio_monitor.storage.db import connect, migrate
+
+TOSS_SPEC = """GET /api/v1/accounts
+GET /api/v1/buying-power
+GET /api/v1/candles
+GET /api/v1/commissions
+POST /api/v1/conditional-orders
+GET /api/v1/conditional-orders
+GET /api/v1/conditional-orders/{conditionalOrderId}
+DELETE /api/v1/conditional-orders/{conditionalOrderId}
+POST /api/v1/conditional-orders/{conditionalOrderId}/modify
+GET /api/v1/exchange-rate
+GET /api/v1/holdings
+GET /api/v1/market-calendar/KR
+GET /api/v1/market-calendar/US
+GET /api/v1/market-indicators/prices
+GET /api/v1/market-indicators/{symbol}/candles
+GET /api/v1/market-indicators/{symbol}/investor-trading
+GET /api/v1/orderbook
+GET /api/v1/orders
+POST /api/v1/orders
+GET /api/v1/orders/{orderId}
+POST /api/v1/orders/{orderId}/cancel
+POST /api/v1/orders/{orderId}/modify
+GET /api/v1/price-limits
+GET /api/v1/prices
+GET /api/v1/rankings
+GET /api/v1/rankings/investor-trading
+GET /api/v1/sectors
+GET /api/v1/sectors/rankings
+GET /api/v1/sectors/{sectorId}
+GET /api/v1/sectors/{sectorId}/etfs
+GET /api/v1/sectors/{sectorId}/stocks
+GET /api/v1/sellable-quantity
+GET /api/v1/stocks
+GET /api/v1/stocks/all
+GET /api/v1/stocks/{symbol}/credit-trades
+GET /api/v1/stocks/{symbol}/investor-trading
+GET /api/v1/stocks/{symbol}/program-trades
+GET /api/v1/stocks/{symbol}/securities-lending
+GET /api/v1/stocks/{symbol}/short-selling
+GET /api/v1/stocks/{symbol}/warnings
+GET /api/v1/trades
+GET /api/v1/transactions
+POST /oauth2/token"""
+
+
+def test_toss_allowlist_rejects_every_order_endpoint():
+    client = ReadOnlyClient(toss.ORIGINS[0], toss.ALLOW, toss.ORIGINS)
+    allowed = []
+    for line in TOSS_SPEC.splitlines():
+        method, path = line.split()
+        concrete = path.replace("{orderId}", "1").replace("{conditionalOrderId}", "1").replace("{symbol}", "A") \
+            .replace("{sectorId}", "1")
+        try:
+            client.check(method, concrete)
+            allowed.append((method, path))
+        except PermissionError:
+            pass
+    assert all(method in ("GET", "POST") for method, _ in allowed)
+    assert [p for m, p in allowed if m == "POST"] == ["/oauth2/token"]
+    assert not any("order" in p or "transactions" in p or "sellable" in p for _, p in allowed)
+    assert ("GET", "/api/v1/holdings") in allowed and ("GET", "/api/v1/accounts") in allowed
+
+
+def live_db(tmp_path):
+    path = tmp_path / "live" / "monitor.db"
+    path.parent.mkdir()
+    conn = connect(path)
+    migrate(conn)
+    conn.execute("INSERT INTO heartbeats (component, at) VALUES ('collector', '2026-12-01T00:00:00.000000Z')")
+    return conn, path
+
+
+def test_publish_replica_is_consistent_private_and_journal_free(tmp_path):
+    conn, path = live_db(tmp_path)
+    (path.parent / STATUS_FILE).write_text('{"at": "2026-12-01T00:00:00.000000Z", "file": "x.enc"}')
+    replica = tmp_path / "replica"
+    replica.mkdir()
+    publish_replica(path, replica)
+    target = replica / "monitor.db"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
+    assert (replica / STATUS_FILE).read_text().startswith('{"at"')
+    os.chmod(replica, 0o550)
+    try:
+        reader = connect(target, readonly=True, snapshot=True)
+        assert reader.execute("SELECT component FROM heartbeats").fetchone()[0] == "collector"
+        assert reader.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+        reader.close()
+        assert sorted(p.name for p in replica.iterdir()) == [STATUS_FILE, "monitor.db"]
+    finally:
+        os.chmod(replica, 0o750)
+    conn.execute("INSERT INTO heartbeats (component, at) VALUES ('api', 'x')")
+    publish_replica(path, replica)
+    reader = connect(target, readonly=True, snapshot=True)
+    assert reader.execute("SELECT COUNT(*) FROM heartbeats").fetchone()[0] == 2
+    reader.close()
+    conn.close()
+
+
+def test_api_serves_from_replica_only(tmp_path):
+    conn, path = live_db(tmp_path)
+    replica = tmp_path / "replica"
+    replica.mkdir()
+    publish_replica(path, replica)
+    conn.close()
+    os.chmod(replica, 0o550)
+    try:
+        app = create_app(replica / "monitor.db", hash_password("pw pw pw pw"), "k" * 48, snapshot=True)
+        client = TestClient(app, base_url="https://testserver", client=("127.0.0.1", 50000))
+        assert client.post("/v1/login", json={"password": "pw pw pw pw"}).status_code == 200
+        assert client.get("/v1/health").status_code == 200
+        assert sorted(p.name for p in replica.iterdir()) == ["monitor.db"]
+    finally:
+        os.chmod(replica, 0o750)
+
+
+def test_collector_publishes_replica(tmp_path):
+    from portfolio_monitor.collector import Collector
+    from portfolio_monitor.config import Settings
+    from portfolio_monitor.market.book import QuoteBook
+
+    conn, path = live_db(tmp_path)
+    replica = tmp_path / "replica"
+    replica.mkdir()
+    settings = Settings(data_dir=path.parent, secrets_file=tmp_path / "s.toml", accounts=(), replica_dir=replica)
+    now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    collector = Collector(settings, conn, {}, None, None, QuoteBook(), clock=lambda: now)
+    asyncio.run(collector.publish(now))
+    assert (replica / "monitor.db").exists()
+    os.chmod(replica, 0o500)
+    try:
+        asyncio.run(collector.publish(now))
+    finally:
+        os.chmod(replica, 0o700)
+    alert = conn.execute("SELECT resolved_at FROM alerts WHERE alert_key = 'replica'").fetchone()
+    assert alert is not None and alert[0] is None
+
+
+async def _proxy_status(proxy, header: bytes) -> bytes:
+    async def connector(host, port):
+        reader = asyncio.StreamReader()
+        reader.feed_eof()
+
+        class W:
+            def write(self, d): pass
+            async def drain(self): pass
+            def can_write_eof(self): return False
+            def close(self): pass
+            async def wait_closed(self): pass
+
+        return reader, W()
+
+    proxy.connector = connector
+    server = await asyncio.start_server(proxy.handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    async with server:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(b"CONNECT openapi.tossinvest.com:443 HTTP/1.1\r\n" + header + b"\r\n")
+        await writer.drain()
+        data = await asyncio.wait_for(reader.read(), 5)
+        writer.close()
+    return data.split(b" ")[1]
+
+
+@pytest.mark.parametrize("header, status", [
+    (b"", b"407"),
+    (b"Proxy-Authorization: Basic " + base64.b64encode(b"pem:wrong-token") + b"\r\n", b"407"),
+    (b"Proxy-Authorization: Bearer x\r\n", b"407"),
+    (b"Proxy-Authorization: Basic " + base64.b64encode(b"pem:" + b"t" * 40) + b"\r\n", b"200"),
+])
+def test_proxy_requires_collector_token(header, status):
+    proxy = ConnectProxy(["openapi.tossinvest.com"], token="t" * 40)
+    assert asyncio.run(_proxy_status(proxy, header)) == status
+
+
+def test_proxy_refuses_to_start_without_token(monkeypatch):
+    monkeypatch.delenv("PEM_PROXY_TOKEN", raising=False)
+    assert proxy_main([]) == 2
+    monkeypatch.setenv("PEM_PROXY_TOKEN", "short")
+    assert proxy_main([]) == 2

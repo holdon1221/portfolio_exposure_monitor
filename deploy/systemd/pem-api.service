@@ -3,8 +3,8 @@ Description=Portfolio Exposure Monitor read-only API and PWA
 After=network-online.target
 
 [Service]
-User=pem
-Group=pem
+User=pem-api
+Group=pem-api
 ExecStart=/opt/pem/app/.venv/bin/pem-api --config /etc/portfolio-monitor/api.toml --port 8787
 Restart=always
 RestartSec=5
@@ -23,7 +23,8 @@ MemoryDenyWriteExecute=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 IPAddressDeny=any
 IPAddressAllow=localhost
-ReadWritePaths=/var/lib/portfolio-monitor
+ReadOnlyPaths=/var/lib/pem-replica
+InaccessiblePaths=-/var/lib/portfolio-monitor
 InaccessiblePaths=-/etc/portfolio-monitor/secrets.toml -/etc/portfolio-monitor/backup.key
 InaccessiblePaths=-/etc/portfolio-monitor/collector.env -/var/lib/portfolio-monitor/backups
 InaccessiblePaths=-/etc/portfolio-monitor/bridge-shinhansec.toml -/etc/portfolio-monitor/bridge-miraeasset.toml

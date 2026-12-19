@@ -130,6 +130,32 @@ def write_status(data_dir: Path, name: str, now: datetime) -> None:
     os.replace(tmp, data_dir / STATUS_FILE)
 
 
+def publish_replica(db_path: Path, replica_dir: Path) -> None:
+    fd, tmp = tempfile.mkstemp(prefix=".monitor.", suffix=".db", dir=replica_dir)
+    os.close(fd)
+    try:
+        src = connect(db_path, readonly=True)
+        dst = sqlite3.connect(tmp)
+        try:
+            src.backup(dst)
+            dst.execute("PRAGMA journal_mode=DELETE")
+        finally:
+            dst.close()
+            src.close()
+        os.chmod(tmp, 0o640)
+        os.replace(tmp, replica_dir / "monitor.db")
+        status = db_path.parent / STATUS_FILE
+        if status.exists():
+            fd, copy = tempfile.mkstemp(prefix=".status.", dir=replica_dir)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(status.read_bytes()[:4096])
+            os.chmod(copy, 0o640)
+            os.replace(copy, replica_dir / STATUS_FILE)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def create_backup(db_path: Path, backup_dir: Path, key: bytes, now: datetime) -> Path:
     private_dir(backup_dir)
     target = backup_dir / f"{now.astimezone(timezone.utc).strftime(NAME_FORMAT)}.enc"

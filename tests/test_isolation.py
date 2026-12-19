@@ -172,9 +172,9 @@ BRIDGE = _rule(_match("skuid", 997), _match("oif", "lo"), _match("dport", 8080),
 
 
 @pytest.mark.parametrize("items, ok", [
-    ([CHAIN, ACCEPT, API_REPLY, DROP], True),
-    ([CHAIN, BRIDGE, ACCEPT, API_REPLY, DROP], True),
-    ([CHAIN, ACCEPT, DROP], False),
+    ([CHAIN, ACCEPT, DROP], True),
+    ([CHAIN, BRIDGE, ACCEPT, DROP], True),
+    ([CHAIN, ACCEPT, API_REPLY, DROP], False),
     ([CHAIN, ACCEPT, OPEN_REPLY, DROP], False),
     ([CHAIN, DROP], False),
     ([CHAIN, _rule({"accept": None}), ACCEPT, DROP], False),
@@ -200,7 +200,7 @@ def test_collector_unit_runs_firewall_check():
 
 def test_return_before_drop_is_a_bypass():
     from portfolio_monitor.adapters.egress_connect import firewall_ok
-    items = [CHAIN, _rule({"return": None}), ACCEPT, API_REPLY, DROP]
+    items = [CHAIN, _rule({"return": None}), ACCEPT, DROP]
     assert firewall_ok({"nftables": items}, "pem", 998, 3128) is False
 
 
@@ -234,8 +234,8 @@ def test_bridge_rules_need_no_api_reply_rule():
     bridge_accept = _rule(_match("skuid", 997), _match("oif", "lo"), _match("dport", 8081), {"accept": None})
     bridge_drop = _rule(_match("skuid", 997), {"drop": None})
     items = [CHAIN, ACCEPT, API_REPLY, DROP, bridge_accept, bridge_drop]
-    assert firewall_ok({"nftables": items}, "pem-shinhansec", 997, 8081, replies_required=False)
-    assert not firewall_ok({"nftables": items}, "pem-shinhansec", 997, 9999, replies_required=False)
+    assert firewall_ok({"nftables": items}, "pem-shinhansec", 997, 8081)
+    assert not firewall_ok({"nftables": items}, "pem-shinhansec", 997, 9999)
 
 
 def test_bridge_check_rejects_api_exception_and_shared_sets():
@@ -248,10 +248,8 @@ def test_bridge_check_rejects_api_exception_and_shared_sets():
                     {"accept": None})
     shared = _rule({"match": {"op": "==", "left": {"meta": {"key": "skuid"}}, "right": {"set": [996, 997]}}},
                    {"accept": None})
-    assert not firewall_ok({"nftables": [CHAIN, b_accept, b_reply, b_drop]}, "pem-x", 997, 8081,
-                           replies_required=False)
-    assert not firewall_ok({"nftables": [CHAIN, shared, b_accept, b_drop]}, "pem-x", 997, 8081,
-                           replies_required=False)
+    assert not firewall_ok({"nftables": [CHAIN, b_accept, b_reply, b_drop]}, "pem-x", 997, 8081)
+    assert not firewall_ok({"nftables": [CHAIN, shared, b_accept, b_drop]}, "pem-x", 997, 8081)
 
 
 def test_named_set_references_are_not_assumed_foreign():
@@ -259,4 +257,4 @@ def test_named_set_references_are_not_assumed_foreign():
     b_accept = _rule(_match("skuid", 997), _match("oif", "lo"), _match("dport", 8081), {"accept": None})
     b_drop = _rule(_match("skuid", 997), {"drop": None})
     named = _rule(_match("skuid", "@trusted"), {"accept": None})
-    assert not firewall_ok({"nftables": [CHAIN, named, b_accept, b_drop]}, "pem-x", 997, 8081, replies_required=False)
+    assert not firewall_ok({"nftables": [CHAIN, named, b_accept, b_drop]}, "pem-x", 997, 8081)
