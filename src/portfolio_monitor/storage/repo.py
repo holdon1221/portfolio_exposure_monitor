@@ -219,7 +219,7 @@ def write_portfolio_revision(conn: sqlite3.Connection, minute: datetime, kind: s
 
 
 def insert_price_batch(conn: sqlite3.Connection, kind: str, source: str, received_at: datetime, payload: dict,
-                       now: datetime) -> int:
+                       now: datetime) -> tuple[int, datetime]:
     blob = pack(payload)
     digest = hashlib.sha256(blob).hexdigest()
     with write_tx(conn):
@@ -229,10 +229,11 @@ def insert_price_batch(conn: sqlite3.Connection, kind: str, source: str, receive
             (kind, source, iso(received_at), iso(now), blob, digest),
         )
         row = conn.execute(
-            "SELECT batch_id FROM price_batches WHERE kind = ? AND source = ? AND received_at = ? AND sha256 = ?",
+            """SELECT batch_id, recorded_at FROM price_batches
+               WHERE kind = ? AND source = ? AND received_at = ? AND sha256 = ?""",
             (kind, source, iso(received_at), digest),
         ).fetchone()
-    return row["batch_id"]
+    return row["batch_id"], parse_iso(row["recorded_at"])
 
 
 def recent_price_batches(conn: sqlite3.Connection, since: datetime) -> list[dict]:

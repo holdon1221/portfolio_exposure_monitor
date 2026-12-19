@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -62,10 +63,15 @@ def _time(value) -> datetime | None:
 def _millis(value) -> datetime | None:
     if value in (None, ""):
         return None
+    if isinstance(value, bool) or not str(value).isdigit():
+        raise ParseError("bad_time")
     try:
-        return datetime.fromtimestamp(int(value) / 1000, timezone.utc)
-    except (TypeError, ValueError, OverflowError):
+        return datetime.fromtimestamp(int(str(value)) / 1000, timezone.utc)
+    except (ValueError, OverflowError, OSError):
         raise ParseError("bad_time") from None
+
+
+VENUE_CURRENCY = {"XKRX": "KRW", "US": "USD"}
 
 
 async def toss_prices(adapter: TossAdapter, keys: list[InstrumentKey]) -> Batch:
@@ -82,10 +88,13 @@ async def toss_prices(adapter: TossAdapter, keys: list[InstrumentKey]) -> Batch:
                 raise ParseError("unexpected_shape")
             for row in rows:
                 symbol = row.get("symbol")
-                if symbol not in chunk or row.get("currency") not in ("KRW", "USD"):
+                if symbol not in chunk or row.get("currency") != VENUE_CURRENCY[venue]:
                     raise ParseError("unexpected_item")
+                price = num(row.get("lastPrice"), "lastPrice")
+                if price <= 0:
+                    raise ParseError("bad_number")
                 batch.entries[key_string(InstrumentKey("stock", venue, symbol))] = Entry(
-                    num(row.get("lastPrice"), "lastPrice"), row["currency"], _time(row.get("timestamp")))
+                    price, row["currency"], _time(row.get("timestamp")))
     batch.received_at = adapter.clock()
     return batch
 
@@ -117,6 +126,8 @@ async def toss_sessions(adapter: TossAdapter, market: str) -> list[Session]:
         regular = holder.get("regularMarket") if isinstance(holder, dict) else None
         if regular is None:
             continue
+        if not isinstance(regular, dict):
+            raise ParseError("bad_session")
         start, end = _time(regular.get("startTime")), _time(regular.get("endTime"))
         if start is None or end is None or end <= start:
             raise ParseError("bad_session")
@@ -136,7 +147,7 @@ class PublicFeeds:
     @staticmethod
     def _json(response: httpx.Response):
         try:
-            return response.json()
+            return json.loads(response.text, parse_float=Decimal)
         except ValueError:
             raise ParseError("invalid_json") from None
 
