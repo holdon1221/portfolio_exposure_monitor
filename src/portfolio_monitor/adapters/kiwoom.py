@@ -54,7 +54,7 @@ DOMESTIC_CODE_RE = re.compile(r"A?([0-9A-Z]{6})")
 US_SYMBOL_RE = re.compile(r"[A-Z0-9.\-]{1,12}")
 CURRENCY_RE = re.compile(r"[A-Z]{3}")
 TOLERANCE = Decimal("1")
-REL_TOLERANCE = Decimal("0.005")
+REL_TOLERANCE = Decimal("0.0005")
 DOMESTIC_LIABILITIES = ("tot_loan_amt", "tot_crd_loan_amt", "tot_crd_ls_amt")
 DEPOSIT_LIABILITIES = ("ch_uncla_tot", "crd_int_npay", "etc_loan_tot")
 RAW_NUMERIC = frozenset({
@@ -203,7 +203,11 @@ class KiwoomAdapter:
                 raise ParseError("unexpected_shape")
             rows.extend(page_rows)
             pages.append(payload)
-            first = first or payload
+            if first is None:
+                first = payload
+            elif any(_canonical(first.get(k), k) != _canonical(payload.get(k), k)
+                     for k in set(first) | set(payload) if k in RAW_NUMERIC and k != "return_code"):
+                raise ParseError("inconsistent_pages")
             cont = response.headers.get("cont-yn")
             next_key = response.headers.get("next-key")
             if cont in (None, "", "N"):

@@ -208,7 +208,7 @@ def test_liabilities_are_explicit_and_reconciled():
     fake = Fake()
     p1 = copy.deepcopy(KT00018_P1)
     p1.update(tot_loan_amt="000000050000", prsm_dpst_aset_amt="000000950000")
-    p2 = dict(KT00018_P2, tot_loan_amt="000000050000")
+    p2 = dict(KT00018_P2, **{k: v for k, v in p1.items() if k != "acnt_evlt_remn_indv_tot"})
     pages = iter([p1, p2])
     fake.overrides["kt00018"] = lambda r: httpx.Response(
         200, json=next(pages), headers={"cont-yn": "Y" if r.headers.get("cont-yn") != "Y" else "N",
@@ -223,7 +223,8 @@ def test_liabilities_are_explicit_and_reconciled():
 def test_overlapping_liability_fields_are_not_double_counted():
     fake = Fake()
     p1 = dict(KT00018_P1, tot_loan_amt="50000", tot_crd_loan_amt="50000", prsm_dpst_aset_amt="950000")
-    pages = iter([p1, KT00018_P2])
+    p2 = dict(KT00018_P2, **{k: v for k, v in p1.items() if k != "acnt_evlt_remn_indv_tot"})
+    pages = iter([p1, p2])
     fake.overrides["kt00018"] = lambda r: httpx.Response(
         200, json=next(pages), headers={"cont-yn": "Y" if r.headers.get("cont-yn") != "Y" else "N",
                                         "next-key": "page2"})
@@ -336,3 +337,23 @@ def test_kiwoom_accounts_need_distinct_app_keys():
     with pytest.raises(ConfigError):
         check_distinct_credentials([a, b], {"k1": {"app_key": "a", "secret_key": "s"},
                                             "k2": {"app_key": "a", "secret_key": "s"}})
+
+
+def test_summary_fields_must_match_across_pages():
+    fake = Fake()
+    pages = iter([KT00018_P1, dict(KT00018_P2, tot_crd_ls_amt="50000")])
+    fake.overrides["kt00018"] = lambda r: httpx.Response(
+        200, json=next(pages), headers={"cont-yn": "Y" if r.headers.get("cont-yn") != "Y" else "N",
+                                        "next-key": "page2"})
+    assert run(make(fake)).error_code == "inconsistent_pages"
+
+
+def test_us_row_tolerance_follows_architecture():
+    fake = Fake()
+    bad = copy.deepcopy(UST21070)
+    bad["result_list"][0]["evlt_amt_krw"] = "2398200"
+    fake.overrides["ust21070"] = lambda r: httpx.Response(200, json=dict(bad, tot_evlt_amt_krw="2398200"))
+    fake.overrides["ust21120"] = lambda r: httpx.Response(200, json=dict(UST21120, aset_evlt_amt="2638200"))
+    fetch = run(make(fake))
+    assert fetch.detail["reconciliation"]["us_rows_consistent"] is False
+    assert fetch.nav_quality is NavQuality.INDETERMINATE
