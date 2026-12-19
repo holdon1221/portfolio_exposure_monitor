@@ -17,6 +17,7 @@ MAX_HEAD = 8192
 CONNECT_TIMEOUT = 10.0
 IDLE_TIMEOUT = 300.0
 MAX_CLIENTS = 64
+API_PORT = 8787
 
 
 class ConnectProxy:
@@ -128,6 +129,9 @@ def firewall_ok(ruleset: dict, user: str, uid: int, port: int) -> bool:
         if ours and matches == {"skuid": matches["skuid"], "oif": "lo", "tcp/dport": port} \
                 and verdicts == ["accept"] and not allowed:
             allowed = True
+            continue
+        if ours and matches == {"skuid": matches["skuid"], "oif": "lo", "tcp/sport": API_PORT} \
+                and verdicts == ["accept"]:
             continue
         if ours and matches == {"skuid": matches["skuid"]} and verdicts == ["drop"]:
             return allowed

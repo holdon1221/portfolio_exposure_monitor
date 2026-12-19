@@ -4,6 +4,7 @@ table inet pem {
 	chain out {
 		type filter hook output priority 0; policy accept;
 		meta skuid "pem" oif "lo" tcp dport 3128 accept
+		meta skuid "pem" oif "lo" tcp sport 8787 accept
 		meta skuid "pem" drop
 	}
 }
