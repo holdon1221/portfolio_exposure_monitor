@@ -1,7 +1,13 @@
 from __future__ import annotations
 
+import argparse
+import json
 import os
+import re
+import secrets
 import stat
+import sys
+import tempfile
 import tomllib
 import uuid
 from dataclasses import dataclass, field
@@ -138,3 +144,94 @@ def load_secrets(path: Path) -> dict:
     if not isinstance(secrets.get("app", {}).get("hash_key"), str) or len(secrets["app"]["hash_key"]) < 32:
         raise ConfigError("secrets [app].hash_key must be a string of at least 32 characters")
     return secrets
+
+
+ENV_FIELDS = ("api_key", "secret_key", "passphrase", "client_id", "client_secret", "app_key", "app_secret")
+ENV_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+SECTION_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+
+
+def parse_env(path: Path) -> dict[str, str]:
+    values = {}
+    with path.open(encoding="utf-8") as fh:
+        for number, raw in enumerate(fh, 1):
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            name, sep, value = line.removeprefix("export ").partition("=")
+            name, value = name.strip(), value.strip()
+            if not sep or not ENV_NAME_RE.fullmatch(name):
+                raise ConfigError(f"{path}:{number}: expected NAME=value")
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                value = value[1:-1]
+            if not value or any(ord(c) < 32 for c in value):
+                raise ConfigError(f"{path}:{number}: {name} is empty or contains control characters")
+            values[name] = value
+    return values
+
+
+def env_sections(values: dict[str, str]) -> dict[str, dict[str, str]]:
+    sections: dict[str, dict[str, str]] = {}
+    for name, value in values.items():
+        lowered = name.lower()
+        field_name = next((f for f in ENV_FIELDS if lowered.endswith("_" + f)), None)
+        section = lowered[:-len(field_name) - 1] if field_name else ""
+        if not field_name or not SECTION_RE.fullmatch(section) or section == "app":
+            raise ConfigError(f"cannot map {name} to a secrets section; expected PREFIX_{{{', '.join(ENV_FIELDS)}}}")
+        sections.setdefault(section, {})[field_name] = value
+    return sections
+
+
+def write_private_toml(path: Path, data: dict[str, dict[str, str]]) -> None:
+    lines = []
+    for section in sorted(data):
+        if not SECTION_RE.fullmatch(section) or not all(isinstance(v, str) for v in data[section].values()):
+            raise ConfigError(f"section [{section}] must have a simple name and string values")
+        lines.append(f"[{section}]")
+        for key in sorted(data[section]):
+            if not SECTION_RE.fullmatch(key):
+                raise ConfigError(f"key {key!r} in [{section}] is not a simple name")
+            lines.append(f"{key} = {json.dumps(data[section][key])}")
+        lines.append("")
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = os.lstat(path.parent)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ConfigError(f"{path.parent} must be a directory owned by this user with mode 0700")
+    fd, tmp = tempfile.mkstemp(prefix=".secrets.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines))
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def import_env(env_path: Path, secrets_path: Path) -> dict[str, list[str]]:
+    incoming = env_sections(parse_env(env_path))
+    current = read_private_toml(secrets_path) if secrets_path.exists() else {}
+    app = dict(current.get("app", {}))
+    app.setdefault("hash_key", secrets.token_urlsafe(48))
+    app.setdefault("session_key", secrets.token_urlsafe(48))
+    merged = {**current, "app": app}
+    for section, values in incoming.items():
+        merged[section] = {**merged.get(section, {}), **values}
+    write_private_toml(secrets_path, merged)
+    return {section: sorted(values) for section, values in incoming.items()}
+
+
+def secrets_main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="pem-secrets")
+    sub = parser.add_subparsers(dest="command", required=True)
+    imp = sub.add_parser("import-env")
+    imp.add_argument("--env", type=Path, required=True)
+    imp.add_argument("--secrets", type=Path, required=True)
+    args = parser.parse_args(argv)
+    try:
+        imported = import_env(args.env, args.secrets)
+    except (ConfigError, OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        print(f"import error: {exc}", file=sys.stderr)
+        return 2
+    for section, fields in sorted(imported.items()):
+        print(f"[{section}] {', '.join(fields)}")
+    return 0
