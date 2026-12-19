@@ -450,3 +450,14 @@ def test_legacy_unmapped_marker_rows_are_unknown(conn):
     out = expand("acct", FUND, D(1000), "exact", lambda k: EQ, composer(conn, {}, OPEN))
     assert out.unvalued == ["stock:US:FUND/unresolved:ETF:SW"]
     assert [leaf.path[-1] for leaf in out.leaves] == ["stock:US:AAA"]
+
+
+def test_marker_is_per_row_for_exact_and_legacy_legs(conn):
+    rows = [Holding("A-FUT", "derivative", A, notional=D(-50), market_value=D(0)),
+            Holding("B-LEG", "derivative", B, notional=D(0), market_value=D(0), raw_name="[notional not mapped] X"),
+            Holding("C", "cash", None, weight=D(1))]
+    store(conn, Parsed(DAY, "issuer_full", rows, shares_outstanding=D(100), currency="USD"), T0)
+    out = expand("acct", FUND, D(1000), "exact", lambda k: EQ, composer(conn, {}, OPEN), shares=D(10))
+    values = {leaf.path[-1]: leaf.exposure for leaf in out.leaves}
+    assert values["stock:US:AAA"] == D(-5000) and "stock:US:BBB" not in values
+    assert out.unvalued == ["stock:US:FUND/stock:US:BBB"]

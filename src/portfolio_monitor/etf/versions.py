@@ -335,6 +335,7 @@ class Composer:
             instrument = InstrumentKey(r["ikind"], r["venue"], r["symbol"]) if r["ikind"] else \
                 InstrumentKey("unresolved", "ETF", r["component_key"])
             derivative = r["kind"] == "derivative"
+            marker = derivative and (r["raw_name"] or "").startswith(UNMAPPED)
             exposure, physical = weights(r["kind"], _dec(r["weight"]), _dec(r["market_value"]), _dec(r["notional"]),
                                          _dec(r["quantity"]), _dec(r["price"]), r["currency"], _dec(r["fx_rate"]),
                                          net_assets, currency)
@@ -349,7 +350,6 @@ class Composer:
                 quote = self.market.prices.get(instrument)
                 quantity = _dec(r["quantity"])
                 price_krw = self.market.to_krw(quote.price, quote.currency) if quote is not None else None
-            marker = derivative and (r["raw_name"] or "").startswith(UNMAPPED)
             if marker:
                 exposure = None
             weight = exposure if derivative else exposure or ZERO
