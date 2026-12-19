@@ -194,6 +194,14 @@ def test_naive_datetimes_are_rejected(conn):
         repo.write_portfolio_revision(conn, naive, "timely", T0, T0, T0, totals(), [], {"*": {}}, "v1")
     with pytest.raises(ValueError):
         parse_iso("2026-12-01T00:00:00")
+    repo.write_portfolio_revision(conn, T0, "timely", T0, T0, T0, totals(), [("run", "a")], {"*": {}}, "v1")
+    with pytest.raises(ValueError):
+        repo.write_portfolio_revision(conn, T0, "late", T0, naive, T0, totals(), [("run", "a")], {"*": {}}, "v1")
+
+
+def test_gap_start_cannot_be_null(conn):
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("INSERT INTO collection_gaps (from_minute, to_minute, reason, recorded_at) VALUES (NULL, 'b', 'r', 'n')")
 
 
 def test_replace_cannot_bypass_append_only(conn):

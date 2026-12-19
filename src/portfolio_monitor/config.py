@@ -99,8 +99,12 @@ def load_settings(path: Path) -> Settings:
 
 
 def load_secrets(path: Path) -> dict:
-    with path.open("rb") as fh:
-        info = os.fstat(fh.fileno())
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise ConfigError(f"cannot open secrets file {path}: {exc.strerror}") from None
+    with os.fdopen(fd, "rb") as fh:
+        info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise ConfigError(f"secrets file must be a regular file: {path}")
         if info.st_mode & (stat.S_IRWXG | stat.S_IRWXO):

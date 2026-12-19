@@ -260,7 +260,7 @@ CREATE TABLE transfer_legs (
 CREATE INDEX ix_transfer_group ON transfer_legs (transfer_group);
 
 CREATE TABLE collection_gaps (
-    from_minute TEXT PRIMARY KEY,
+    from_minute TEXT NOT NULL PRIMARY KEY,
     to_minute TEXT NOT NULL,
     reason TEXT NOT NULL,
     recorded_at TEXT NOT NULL,
@@ -291,7 +291,7 @@ WHEN NOT EXISTS (SELECT 1 FROM account_snapshots s WHERE s.run_id = NEW.run_id A
 BEGIN SELECT RAISE(ABORT, 'position requires an account snapshot of the same account'); END;
 CREATE TRIGGER no_update_raw_responses BEFORE UPDATE ON raw_responses BEGIN SELECT RAISE(ABORT, 'append-only table raw_responses'); END;
 CREATE TRIGGER raw_retention_only BEFORE DELETE ON raw_responses
-WHEN OLD.recorded_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-90 days')
+WHEN substr(OLD.recorded_at, 1, 19) >= strftime('%Y-%m-%dT%H:%M:%S', 'now', '-90 days')
 BEGIN SELECT RAISE(ABORT, 'raw responses can only be deleted after 90 days'); END;
 CREATE TRIGGER no_update_collection_runs BEFORE UPDATE ON collection_runs BEGIN SELECT RAISE(ABORT, 'append-only table collection_runs'); END;
 CREATE TRIGGER no_delete_collection_runs BEFORE DELETE ON collection_runs BEGIN SELECT RAISE(ABORT, 'append-only table collection_runs'); END;

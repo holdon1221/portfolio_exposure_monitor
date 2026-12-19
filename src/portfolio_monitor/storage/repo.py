@@ -179,6 +179,7 @@ def write_portfolio_revision(conn: sqlite3.Connection, minute: datetime, kind: s
         value = totals.get(f)
         if value is not None and not (isinstance(value, Decimal) and value.is_finite()):
             raise ValueError(f"total {f} must be a finite Decimal")
+    valuation_s, knowledge_s, computed_s = iso(valuation_at), iso(knowledge_at), iso(computed_at)
     unique_inputs = sorted(set(inputs))
     inputs_sha = hashlib.sha256(dumps([calculation_version, unique_inputs]).encode()).hexdigest()
     minute_s = iso(minute_floor(minute))
@@ -192,7 +193,7 @@ def write_portfolio_revision(conn: sqlite3.Connection, minute: datetime, kind: s
             raise ValueError("the first revision of a minute must be timely")
         if last is not None and kind == "timely":
             raise ValueError("a timely revision can only be the first revision of a minute")
-        if last is not None and (last["inputs_sha256"] == inputs_sha or iso(knowledge_at) < last["knowledge_at"]):
+        if last is not None and (last["inputs_sha256"] == inputs_sha or knowledge_s < last["knowledge_at"]):
             return None
         revision = 0 if last is None else last["revision"] + 1
         values = [None if totals.get(f) is None else str(totals[f]) for f in TOTAL_FIELDS]
@@ -201,7 +202,7 @@ def write_portfolio_revision(conn: sqlite3.Connection, minute: datetime, kind: s
                   inputs_sha256, {", ".join(TOTAL_FIELDS)}, nav_quality, completeness, missing_accounts,
                   stale_sources, calculation_version)
                 VALUES ({", ".join("?" * (len(TOTAL_FIELDS) + 12))})""",
-            (minute_s, revision, kind, iso(valuation_at), iso(knowledge_at), iso(computed_at), inputs_sha, *values,
+            (minute_s, revision, kind, valuation_s, knowledge_s, computed_s, inputs_sha, *values,
              totals["nav_quality"], totals["completeness"], dumps(totals.get("missing_accounts", [])),
              dumps(totals.get("stale_sources", [])), calculation_version),
         )
