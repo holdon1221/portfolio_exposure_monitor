@@ -115,7 +115,7 @@ def covering_sessions(conn: sqlite3.Connection, etf: InstrumentKey, as_of: date,
                            ORDER BY recorded_at DESC, version_id DESC""", (market, iso(knowledge))).fetchall()
     for row in rows:
         sessions = [Session(parse_iso(s), parse_iso(e)) for s, e in json.loads(row["sessions"])]
-        if sessions and min(s.start for s in sessions) <= after:
+        if sessions and min(s.start for s in sessions) <= after <= max(s.start for s in sessions):
             return sessions
     return []
 
