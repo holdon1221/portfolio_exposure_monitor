@@ -103,7 +103,7 @@ class ConnectProxy:
                     pass
 
 
-def firewall_ok(ruleset: dict, user: str, uid: int, port: int) -> bool:
+def firewall_ok(ruleset: dict, user: str, uid: int, port: int, replies_required: bool = True) -> bool:
     items = ruleset.get("nftables", [])
     chain = next((i["chain"] for i in items if "chain" in i and i["chain"].get("table") == "pem"
                   and i["chain"].get("name") == "out"), None)
@@ -136,7 +136,7 @@ def firewall_ok(ruleset: dict, user: str, uid: int, port: int) -> bool:
             replies = True
             continue
         if ours and matches == {"skuid": matches["skuid"]} and verdicts == ["drop"]:
-            return allowed and replies
+            return allowed and (replies or not replies_required)
         if any(v in ("accept", "jump", "goto", "return") for v in verdicts) \
                 and not ("skuid" in matches and not ours):
             return False
@@ -151,7 +151,7 @@ def check_firewall(user: str, port: int) -> int:
         uid = pwd.getpwnam(user).pw_uid
         output = subprocess.run(["nft", "-j", "list", "chain", "inet", "pem", "out"], check=True,
                                 capture_output=True, timeout=10).stdout
-        ok = firewall_ok(json.loads(output), user, uid, port)
+        ok = firewall_ok(json.loads(output), user, uid, port, replies_required=user == "pem")
     except (KeyError, OSError, subprocess.SubprocessError, ValueError):
         ok = False
     if not ok:

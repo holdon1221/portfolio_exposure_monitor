@@ -67,7 +67,7 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
     inputs.extend(refs)
     if compose is None:
         compose = Composer(conn, market, boundary, knowledge,
-                           lambda etf_id: carried_forward(conn, etf_id, boundary, knowledge))
+                           lambda version: carried_forward(conn, version, boundary, knowledge))
     if quotes_recorded is not None:
         recorded.append(quotes_recorded)
     classify = classifier_at(conn, boundary, knowledge)

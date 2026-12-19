@@ -122,16 +122,18 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
     approximated = composition.multiple is not None and not disclosed_derivatives
     scale = composition.multiple if approximated else ONE
     base_return = composition.fund_return
-    if approximated and not base_return:
-        weights = sum((c.weight for c in composition.components), ZERO)
-        base_return = sum((c.weight * _effective_return(c) for c in composition.components), ZERO) / weights \
+    if not base_return:
+        physical = [c for c in composition.components if c.kind != "derivative"]
+        weights = sum((c.weight for c in physical), ZERO)
+        base_return = sum((c.weight * _effective_return(c) for c in physical), ZERO) / weights \
             if weights else None
     physical = ZERO
     for component in composition.components:
         exact_value = None if approximated else _per_share(composition, component, shares)
         if exact_value is not None and not component.corporate_action:
             child, child_quality = exact_value, worst(quality, composition.quality or quality)
-            child_shares = shares * component.quantity / composition.shares_outstanding
+            child_shares = None if component.kind == "derivative" else \
+                shares * component.quantity / composition.shares_outstanding
         else:
             drift = ONE
             if base_return:

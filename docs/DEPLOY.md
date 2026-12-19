@@ -107,7 +107,7 @@ Shinhan and Mirae stay disabled until the user records that automated access is 
    meta skuid "pem-$b" oif "lo" tcp dport <port> accept
    meta skuid "pem-$b" drop
    ```
-   Add these two lines inside `chain out` of `/etc/nftables.d/pem.nft` (with `$b` and `<port>` filled in), then run `nft -f /etc/nftables.d/pem.nft`.
+   Add these two lines inside `chain out` of `/etc/nftables.d/pem.nft` (with `$b` and `<port>` filled in), then run `nft -f /etc/nftables.d/pem.nft`. The bridge refuses to start unless these rules restrict `pem-$b` to its proxy port, checked the same way as the collector's rules.
    Persist the rules with the distribution's nftables service. `pem-mcp@$b` refuses to start when the drop rule for its user is not loaded.
 7. Install the units (section 5), then start `pem-egress@$b` first: it creates its CA under `/var/lib/pem-egress-$b/mitmproxy`. Make the public certificate readable: `chmod 0755 /var/lib/pem-egress-$b/mitmproxy && chmod 0644 /var/lib/pem-egress-$b/mitmproxy/mitmproxy-ca-cert.pem` (the private key stays owner-only). Then start `pem-mcp@$b`.
 8. Denied requests are logged as digit-masked path-only lines; review them before extending the policy file.
