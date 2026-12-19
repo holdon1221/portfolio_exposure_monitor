@@ -1,16 +1,21 @@
 diff --git a/src/brokers/miraeasset/adapter.ts b/src/brokers/miraeasset/adapter.ts
-index 9283449..c081821 100644
+index 9283449..1ec1d49 100644
 --- a/src/brokers/miraeasset/adapter.ts
 +++ b/src/brokers/miraeasset/adapter.ts
-@@ -13,6 +13,7 @@ import {
+@@ -13,6 +13,12 @@ import {
    extractPageSnapshot,
    saveDebugArtifacts,
  } from "../../lib/extraction.js";
-+import { isRequestAllowed, loadRequestPolicy, logDeniedRequest } from "../../lib/request-policy.js";
++import {
++  isRequestAllowed,
++  loadRequestPolicy,
++  logDeniedRequest,
++  tunnelThroughProxy,
++} from "../../lib/request-policy.js";
  import { StorageStateStore } from "../../lib/session-store.js";
  import type {
    BrokerAssetSnapshot,
-@@ -685,6 +686,11 @@ export class MiraeAssetBroker implements BrokerAdapter {
+@@ -685,11 +691,20 @@ export class MiraeAssetBroker implements BrokerAdapter {
        cookies?: CookiePair[];
      } = {},
    ): Promise<HttpResponse> {
@@ -22,19 +27,39 @@ index 9283449..c081821 100644
      return new Promise((resolve, reject) => {
        const request = httpsRequest(
          url,
+         {
+           method: options.method ?? "GET",
++          createConnection: (_options, done) => {
++            tunnelThroughProxy(new URL(url), done);
++            return undefined;
++          },
+           headers: {
+             "User-Agent": HTTP_USER_AGENT,
+             ...(options.cookies?.length
 diff --git a/src/lib/browser.ts b/src/lib/browser.ts
-index 2b48655..37ff06d 100644
+index 2b48655..7793f53 100644
 --- a/src/lib/browser.ts
 +++ b/src/lib/browser.ts
 @@ -3,6 +3,7 @@ import { access } from "node:fs/promises";
  import { chromium, type Browser, type BrowserContext } from "playwright";
  
  import type { AppConfig } from "../config.js";
-+import { installRequestPolicy, loadRequestPolicy } from "./request-policy.js";
++import { egressProxy, installRequestPolicy, loadRequestPolicy } from "./request-policy.js";
  
  export type BrowserSession = {
    browser: Browser;
-@@ -39,6 +40,7 @@ export async function createBrowserSession(
+@@ -30,8 +31,10 @@ export async function createBrowserSession(
+     storageStatePath?: string;
+   } = {},
+ ): Promise<BrowserSession> {
++  const proxy = egressProxy();
+   const launchOptions = {
+     headless: options.headless ?? config.browser.headless,
++    proxy: { server: proxy.origin, bypass: "" },
+     ...(config.browser.executablePath
+       ? { executablePath: config.browser.executablePath }
+       : config.browser.channel
+@@ -39,6 +42,7 @@ export async function createBrowserSession(
          : {}),
    };
  
@@ -42,11 +67,12 @@ index 2b48655..37ff06d 100644
    const browser = await chromium.launch(launchOptions);
  
    const hasStorageState = await fileExists(options.storageStatePath);
-@@ -49,10 +51,12 @@ export async function createBrowserSession(
+@@ -49,10 +53,13 @@ export async function createBrowserSession(
        width: 1440,
        height: 1200,
      },
 +    serviceWorkers: "block" as const,
++    ignoreHTTPSErrors: true,
      ...(hasStorageState ? { storageState: options.storageStatePath } : {}),
    };
  
@@ -57,11 +83,15 @@ index 2b48655..37ff06d 100644
      browser,
 diff --git a/src/lib/request-policy.ts b/src/lib/request-policy.ts
 new file mode 100644
-index 0000000..920f924
+index 0000000..19c6486
 --- /dev/null
 +++ b/src/lib/request-policy.ts
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,169 @@
 +import { readFileSync } from "node:fs";
++import { request as httpRequest } from "node:http";
++import { Socket } from "node:net";
++import type { Duplex } from "node:stream";
++import { connect as tlsConnect } from "node:tls";
 +
 +import type { BrowserContext } from "playwright";
 +
@@ -100,6 +130,9 @@ index 0000000..920f924
 +    }
 +    const paths = rule.paths ?? [];
 +    const prefixes = rule.prefixes ?? [];
++    if (!Array.isArray(paths) || !Array.isArray(prefixes)) {
++      invalid("paths and prefixes must be arrays");
++    }
 +    if (paths.length + prefixes.length === 0) {
 +      invalid("each rule needs paths or prefixes");
 +    }
@@ -112,6 +145,37 @@ index 0000000..920f924
 +    return { origin: rule.origin, methods: rule.methods, types: rule.types, paths, prefixes };
 +  });
 +  return { rules };
++}
++
++export function egressProxy(): URL {
++  const raw = process.env.STOCK_MCP_EGRESS_PROXY ?? "";
++  if (!/^http:\/\/127\.0\.0\.1:[0-9]{2,5}$/.test(raw)) {
++    throw new Error("STOCK_MCP_EGRESS_PROXY must be http://127.0.0.1:<port>");
++  }
++  return new URL(raw);
++}
++
++export function tunnelThroughProxy(target: URL, done: (error: Error | null, socket: Duplex) => void): void {
++  const proxy = egressProxy();
++  const connect = httpRequest({
++    host: proxy.hostname,
++    port: Number(proxy.port),
++    method: "CONNECT",
++    path: `${target.hostname}:443`,
++    headers: { host: `${target.hostname}:443` },
++  });
++  connect.once("connect", (response, socket) => {
++    if (response.statusCode !== 200) {
++      socket.destroy();
++      done(new Error(`egress proxy refused ${target.hostname}`), socket);
++      return;
++    }
++    const secure = tlsConnect({ socket, servername: target.hostname });
++    secure.once("secureConnect", () => done(null, secure));
++    secure.once("error", (error) => done(error, secure));
++  });
++  connect.once("error", (error) => done(error, new Socket()));
++  connect.end();
 +}
 +
 +export function loadRequestPolicy(): RequestPolicy {
@@ -175,7 +239,8 @@ index 0000000..920f924
 +    const status = response.status();
 +    if (status >= 300 && status < 400) {
 +      const location = response.headers()["location"];
-+      const method = status === 307 || status === 308 ? request.method() : "GET";
++      const original = request.method().toUpperCase();
++      const method = status === 307 || status === 308 || original === "HEAD" ? original : "GET";
 +      let target = "";
 +      try {
 +        target = location ? new URL(location, request.url()).href : "";
@@ -284,15 +349,15 @@ index 0000000..26a80b2
 +});
 diff --git a/tests/request-policy.test.mjs b/tests/request-policy.test.mjs
 new file mode 100644
-index 0000000..60e3970
+index 0000000..44250f9
 --- /dev/null
 +++ b/tests/request-policy.test.mjs
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,78 @@
 +import assert from "node:assert/strict";
 +import { readFileSync } from "node:fs";
 +import test from "node:test";
 +
-+import { isRequestAllowed, parseRequestPolicy } from "../dist/lib/request-policy.js";
++import { egressProxy, isRequestAllowed, parseRequestPolicy } from "../dist/lib/request-policy.js";
 +
 +const policy = parseRequestPolicy(JSON.stringify({
 +  rules: [
@@ -338,6 +403,8 @@ index 0000000..60e3970
 +    { rules: [{ origin: "https://a.example", methods: ["GET"], types: ["document"], paths: ["x"] }] },
 +    { rules: [{ origin: "https://a.example", methods: ["GET"], types: ["document"], paths: ["/a/../b"] }] },
 +    { rules: [{ origin: "https://a.example", methods: ["GET"], types: ["script"], prefixes: ["/js"] }] },
++    { rules: [{ origin: "https://a.example", methods: ["GET"], types: ["document"], paths: "/view.do" }] },
++    { rules: [{ origin: "https://a.example", methods: ["GET"], types: ["script"], prefixes: "/js/" }] },
 +  ];
 +  for (const policyJson of bad) {
 +    assert.throws(() => parseRequestPolicy(JSON.stringify(policyJson)));
@@ -347,5 +414,20 @@ index 0000000..60e3970
 +test("shipped policy files parse", () => {
 +  for (const file of (process.env.POLICY_FILES ?? "").split(",").filter(Boolean)) {
 +    assert.ok(parseRequestPolicy(readFileSync(file, "utf8")).rules.length > 0, file);
++  }
++});
++
++test("egress proxy must be a loopback http address", () => {
++  const saved = process.env.STOCK_MCP_EGRESS_PROXY;
++  try {
++    for (const bad of ["", "http://10.0.0.1:8080", "https://127.0.0.1:8080", "http://127.0.0.1", "http://127.0.0.1:80/x"]) {
++      process.env.STOCK_MCP_EGRESS_PROXY = bad;
++      assert.throws(() => egressProxy());
++    }
++    process.env.STOCK_MCP_EGRESS_PROXY = "http://127.0.0.1:8899";
++    assert.equal(egressProxy().port, "8899");
++  } finally {
++    if (saved === undefined) delete process.env.STOCK_MCP_EGRESS_PROXY;
++    else process.env.STOCK_MCP_EGRESS_PROXY = saved;
 +  }
 +});

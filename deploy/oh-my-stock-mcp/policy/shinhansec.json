@@ -10,16 +10,29 @@
       ],
       "paths": [
         "/siw/etc/login/view.do",
-        "/siw/myasset/status/570101/view.do",
-        "/siw/myasset/status/570102/view.do",
-        "/siw/myasset/status/570104/view.do",
         "/siw/myasset/balance/540101/view.do",
         "/siw/myasset/balance/540401/view.do",
         "/siw/myasset/balance/540801/view.do",
         "/siw/myasset/balance/580001/view.do",
         "/siw/myasset/balance/foreign_asset/view.do",
+        "/siw/myasset/details/550501/view.do",
+        "/siw/myasset/details/551001/view.do",
         "/siw/myasset/details/551101/view.do",
-        "/siw/myasset/details/551301/view.do"
+        "/siw/myasset/details/551201/view.do",
+        "/siw/myasset/details/551301/view.do",
+        "/siw/myasset/details/580801/view.do",
+        "/siw/myasset/details/580802/view.do",
+        "/siw/myasset/details/580803/view.do",
+        "/siw/myasset/details/580804/view.do",
+        "/siw/myasset/details/580805/view.do",
+        "/siw/myasset/details/580806/view.do",
+        "/siw/myasset/details/580808/view.do",
+        "/siw/myasset/details/580809/view.do",
+        "/siw/myasset/details/580810/view.do",
+        "/siw/myasset/details/844301/view.do",
+        "/siw/myasset/status/570101/view.do",
+        "/siw/myasset/status/570102/view.do",
+        "/siw/myasset/status/570104/view.do"
       ]
     },
     {
@@ -32,9 +45,33 @@
         "xhr"
       ],
       "paths": [
+        "/siw/myasset/balance/540101/data.do",
+        "/siw/myasset/balance/540401/data.do",
+        "/siw/myasset/balance/540801/data.do",
+        "/siw/myasset/balance/580001/data.do",
         "/siw/myasset/balance/580001V23/data.do",
+        "/siw/myasset/balance/foreign_asset/data.do",
+        "/siw/myasset/details/550501/data.do",
+        "/siw/myasset/details/551001/data.do",
         "/siw/myasset/details/551101/data.do",
-        "/siw/myasset/details/551301/data.do"
+        "/siw/myasset/details/551201/data.do",
+        "/siw/myasset/details/551301/data.do",
+        "/siw/myasset/details/580801/data.do",
+        "/siw/myasset/details/580802/data.do",
+        "/siw/myasset/details/580803/data.do",
+        "/siw/myasset/details/580803P01/data.do",
+        "/siw/myasset/details/580804/data.do",
+        "/siw/myasset/details/580805/data.do",
+        "/siw/myasset/details/580806/data.do",
+        "/siw/myasset/details/580808-1/data.do",
+        "/siw/myasset/details/580808-2/data.do",
+        "/siw/myasset/details/580808/data.do",
+        "/siw/myasset/details/580809/data.do",
+        "/siw/myasset/details/580810/data.do",
+        "/siw/myasset/details/844301/data.do",
+        "/siw/myasset/status/570101/data.do",
+        "/siw/myasset/status/570102/data.do",
+        "/siw/myasset/status/570104/data.do"
       ]
     }
   ]
