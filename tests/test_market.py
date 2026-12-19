@@ -144,15 +144,15 @@ def test_point_in_time_selection_and_corrections():
     book.add(batch("price", t0, **{"asset:CRYPTO:BTC": Entry(D(100), "USDT", t0)}), t0, 1)
     book.add(batch("price", NOW, **{"asset:CRYPTO:BTC": Entry(D(110), "USDT", NOW)}), NOW + timedelta(seconds=1), 2)
     book.add(batch("fx", t0, USDT=Entry(D(1500), "KRW", t0)), t0, 3)
-    m, refs, stale = book.market([BTC], NOW - timedelta(minutes=1), NOW)
+    m, refs, stale, _ = book.market([BTC], NOW - timedelta(minutes=1), NOW)
     assert m.prices[BTC].price == D(100) and m.fx == {"KRW": D(1), "USDT": D(1500)}
     assert refs == [("price", "1#asset:CRYPTO:BTC"), ("fx", "3#USDT")] and stale == []
-    m, _, _ = book.market([BTC], NOW, NOW)
+    m, _, _, _ = book.market([BTC], NOW, NOW)
     assert m.prices[BTC].price == D(100)
-    m, _, _ = book.market([BTC], NOW, NOW + timedelta(seconds=1))
+    m, _, _, _ = book.market([BTC], NOW, NOW + timedelta(seconds=1))
     assert m.prices[BTC].price == D(110)
     book.add(batch("price", NOW, **{"asset:CRYPTO:BTC": Entry(D(111), "USDT", NOW)}), NOW + timedelta(seconds=5), 4)
-    m, refs, _ = book.market([BTC], NOW, NOW + timedelta(seconds=10))
+    m, refs, _, _ = book.market([BTC], NOW, NOW + timedelta(seconds=10))
     assert m.prices[BTC].price == D(111) and refs[0] == ("price", "4#asset:CRYPTO:BTC")
 
 
@@ -185,7 +185,7 @@ def test_observations_are_kept_and_corrections_resolve_by_recording():
     early, late = NOW - timedelta(minutes=10), NOW
     book.add(batch("price", early, **{"asset:CRYPTO:BTC": Entry(D(1), "USDT", None)}), early, 1)
     book.add(batch("price", late, **{"asset:CRYPTO:BTC": Entry(D(1), "USDT", None)}), late, 2)
-    m, _, stale = book.market([BTC], late, late)
+    m, _, stale, _ = book.market([BTC], late, late)
     assert m.prices[BTC].quality == "live" and stale == []
     for i, price in enumerate((100, 110, 100)):
         book.add(batch("price", NOW, **{"asset:CRYPTO:BTC": Entry(D(price), "USDT", NOW)}),
@@ -225,28 +225,28 @@ def test_primary_source_survives_many_backup_quotes(monkeypatch):
 def test_quality_live_close_stale():
     book = QuoteBook()
     session = Session(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc), datetime(2026, 12, 1, 6, 30, tzinfo=timezone.utc))
-    book.sessions["KR"] = [session]
+    book.set_calendar("KR", [session], datetime(2026, 1, 1, tzinfo=timezone.utc), 0)
     t = datetime(2026, 12, 1, 6, 29, 30, tzinfo=timezone.utc)
     book.add(batch("price", t, **{"stock:XKRX:005930": Entry(D(72000), "KRW", t)}), t, 1)
     assert book.market([SAMSUNG], t + timedelta(seconds=10), t + timedelta(seconds=10))[0].prices[SAMSUNG].quality == "live"
     later = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
-    m, _, stale = book.market([SAMSUNG], later, later)
+    m, _, stale, _ = book.market([SAMSUNG], later, later)
     assert m.prices[SAMSUNG].quality == "stale"
     polled = later - timedelta(minutes=1)
     book.add(batch("price", polled, **{"stock:XKRX:005930": Entry(D(72000), "KRW", t)}), polled, 2)
-    m, _, stale = book.market([SAMSUNG], later, later)
+    m, _, stale, _ = book.market([SAMSUNG], later, later)
     assert m.prices[SAMSUNG].quality == "close" and stale == []
     assert book.market([SAMSUNG], later, polled - timedelta(seconds=1))[0].prices[SAMSUNG].quality == "stale"
     after = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)
     book.add(batch("price", after, **{"stock:XKRX:005930": Entry(D(72100), "KRW", after)}), after, 3)
-    m, _, stale = book.market([SAMSUNG], later, later)
+    m, _, stale, _ = book.market([SAMSUNG], later, later)
     assert m.prices[SAMSUNG].quality == "extended" and stale == ["stock:XKRX:005930"]
     inside = datetime(2026, 12, 1, 3, 0, tzinfo=timezone.utc)
     early = datetime(2026, 12, 1, 2, 0, tzinfo=timezone.utc)
     book2 = QuoteBook()
-    book2.sessions["KR"] = [session]
+    book2.set_calendar("KR", [session], datetime(2026, 1, 1, tzinfo=timezone.utc), 0)
     book2.add(batch("price", early, **{"stock:XKRX:005930": Entry(D(1), "KRW", early)}), early, 1)
-    m, _, stale = book2.market([SAMSUNG], inside, inside)
+    m, _, stale, _ = book2.market([SAMSUNG], inside, inside)
     assert m.prices[SAMSUNG].quality == "stale" and stale == ["stock:XKRX:005930"]
     book3 = QuoteBook()
     book3.add(batch("price", early, **{"stock:XKRX:005930": Entry(D(1), "KRW", early)}), early, 1)
@@ -256,7 +256,7 @@ def test_quality_live_close_stale():
 def test_us_session_across_utc_midnight():
     book = QuoteBook()
     us = Session(datetime(2026, 12, 1, 14, 30, tzinfo=timezone.utc), datetime(2026, 12, 1, 21, 0, tzinfo=timezone.utc))
-    book.sessions["US"] = [us]
+    book.set_calendar("US", [us], datetime(2026, 1, 1, tzinfo=timezone.utc), 0)
     last_trade = datetime(2026, 12, 1, 20, 59, 58, tzinfo=timezone.utc)
     polled = datetime(2026, 12, 2, 0, 30, tzinfo=timezone.utc)
     book.add(batch("price", polled, **{"stock:US:AAPL": Entry(D(170), "USD", last_trade)}), polled, 1)
@@ -270,7 +270,7 @@ def test_missing_fx_stays_missing_and_stale_fx_listed():
     book = QuoteBook()
     old = NOW - timedelta(minutes=30)
     book.add(batch("fx", old, USD=Entry(D(1400), "KRW", old)), old, 1)
-    m, _, stale = book.market([], NOW, NOW)
+    m, _, stale, _ = book.market([], NOW, NOW)
     assert m.fx == {"KRW": D(1), "USD": D(1400)} and "USDT" not in m.fx and stale == ["fx:USD"]
 
 

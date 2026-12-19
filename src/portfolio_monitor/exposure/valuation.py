@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal
 
+from portfolio_monitor.adapters.common import ParseError, num
 from portfolio_monitor.exposure.lookthrough import (
     CASH,
     Classification,
@@ -99,18 +100,21 @@ def _derivative_leaf(account: str, p: Position, market: Market,
     if inst_type == "OPTION":
         delta_usd, delta_coin = p.extra.get("deltaBS"), p.extra.get("deltaPA")
         exposure = None
-        if delta_usd not in (None, ""):
-            exposure = market.to_krw(Decimal(delta_usd), "USD")
-        if exposure is None and delta_coin not in (None, "") and underlying in market.prices:
-            quote = market.prices[underlying]
-            exposure = market.to_krw(Decimal(delta_coin) * quote.price, quote.currency)
+        try:
+            if delta_usd not in (None, ""):
+                exposure = market.to_krw(num(delta_usd, "deltaBS"), "USD")
+            if exposure is None and delta_coin not in (None, "") and underlying in market.prices:
+                quote = market.prices[underlying]
+                exposure = market.to_krw(num(delta_coin, "deltaPA") * quote.price, quote.currency)
+        except ParseError:
+            exposure = None
         if exposure is None:
             return None, [f"option_without_delta:{p.position_key}"]
         return classified_leaf(account, underlying, classify(underlying), exposure, "estimated",
                                (p.instrument.symbol,)), []
     try:
-        size = p.quantity * Decimal(spec["ctVal"]) * Decimal(spec["ctMult"])
-    except (KeyError, TypeError, ArithmeticError):
+        size = p.quantity * num(spec["ctVal"], "ctVal") * num(spec["ctMult"], "ctMult")
+    except (KeyError, ParseError):
         return None, [f"missing_contract_spec:{p.position_key}"]
     if spec.get("ctType") == "linear":
         if p.price is None:
@@ -124,7 +128,12 @@ def _derivative_leaf(account: str, p: Position, market: Market,
         return None, [f"missing_fx:{p.position_key}"]
     quality, flags = "exact", []
     reported, usd_rate = p.extra.get("notionalUsd"), market.fx.get("USD")
-    if reported not in (None, "") and Decimal(reported) != 0:
+    try:
+        reported = None if reported in (None, "") else num(reported, "notionalUsd")
+    except ParseError:
+        reported = None
+        flags.append(f"notional_unparsed:{p.position_key}")
+    if reported is not None and reported != 0:
         if usd_rate is None:
             quality = "estimated"
             flags.append(f"notional_unchecked:{p.position_key}")

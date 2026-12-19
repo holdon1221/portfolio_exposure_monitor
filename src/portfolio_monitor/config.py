@@ -71,6 +71,13 @@ def _account(raw: dict) -> AccountConfig:
     return account
 
 
+def _depth(account_id: str, parents: dict) -> int:
+    depth = 0
+    while parents[account_id] is not None:
+        account_id, depth = parents[account_id], depth + 1
+    return depth
+
+
 def load_settings(path: Path) -> Settings:
     with path.open("rb") as fh:
         raw = tomllib.load(fh)
@@ -85,9 +92,17 @@ def load_settings(path: Path) -> Settings:
     ids = [a.id for a in accounts]
     if len(ids) != len(set(ids)):
         raise ConfigError("duplicate account id")
+    parents = {a.id: a.parent for a in accounts}
     for account in accounts:
         if account.parent is not None and account.parent not in ids:
             raise ConfigError(f"unknown parent account for {account.label}")
+        seen, current = {account.id}, account.parent
+        while current is not None:
+            if current in seen:
+                raise ConfigError(f"parent cycle involving {account.label}")
+            seen.add(current)
+            current = parents[current]
+    accounts = tuple(sorted(accounts, key=lambda a: _depth(a.id, parents)))
     base = service.get("base_currency", "KRW")
     if base not in BASE_CURRENCIES:
         raise ConfigError(f"base_currency must be one of {sorted(BASE_CURRENCIES)}")
