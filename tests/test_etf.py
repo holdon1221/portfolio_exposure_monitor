@@ -125,7 +125,8 @@ def test_unchanged_corrections_and_failed_versions(conn):
     assert conn.execute("SELECT COUNT(*) FROM etf_retrievals").fetchone()[0] == 5
     late = T0 + timedelta(days=3)
     assert version_at(conn, FUND, late, late)["version_id"] == v3
-    assert version_at(conn, FUND, OPEN, late)["version_id"] == v2
+    assert version_at(conn, FUND, OPEN, late) is None
+    assert version_at(conn, FUND, OPEN, T0 + timedelta(minutes=90))["version_id"] == v2
     assert version_at(conn, FUND, late, T0 + timedelta(minutes=30))["version_id"] == v1
 
 
@@ -303,3 +304,105 @@ def test_registry_leverage_is_captured_in_proxy_versions(conn, tmp_path):
     conn.execute("UPDATE etf_metadata SET leverage = '3'")
     out = expand("acct", FUND, D(1000), "exact", lambda k: EQ, composer(conn, {}, OPEN))
     assert [leaf.exposure for leaf in out.leaves] == [D(-2000)]
+
+
+def test_positive_fund_fields_and_dated_count_baseline(conn):
+    bad = Parsed(DAY, "issuer_full", [_q(weight=D(1))], shares_outstanding=D(-5))
+    assert validate(bad, None)[0] == "failed"
+    many = Parsed(date(2026, 12, 5), "issuer_full", [Holding(f"C{i}", "security", None, weight=D("0.1"))
+                                                     for i in range(10)])
+    at = T0 + timedelta(days=4)
+    store_version(conn, FUND, many, None, at, [], at)
+    few = Parsed(date(2026, 11, 30), "issuer_full", [_q(weight=D(1))], effective_at=T0)
+    assert store_version(conn, FUND, few, None, at, [], at)[1] == "new"
+
+
+def test_origins_keep_separate_lineage(conn):
+    manual = full()
+    sec = full(a="0.59", b="0.41")
+    sec.origin = "sec"
+    store(conn, manual, T0)
+    vid, status = store(conn, sec, T0 + timedelta(hours=1))
+    assert status == "new"
+    assert conn.execute("SELECT origin, supersedes_version_id FROM etf_versions WHERE version_id = ?",
+                        (vid,)).fetchone()[:] == ("sec", None)
+
+
+def test_correction_with_earlier_effective_time_wins(conn):
+    v1, _ = store(conn, full(effective_at=OPEN + timedelta(hours=2)), T0)
+    v2, s2 = store(conn, full(a="0.61", b="0.39", effective_at=OPEN), T0 + timedelta(hours=1))
+    assert s2 == "correction"
+    late = OPEN + timedelta(days=1)
+    assert version_at(conn, FUND, late, late)["version_id"] == v2
+
+
+def test_fund_return_estimated_from_components_without_fund_close(conn):
+    parsed = Parsed(DAY, "issuer_full", [Holding("AAA", "security", A, weight=D("0.5"), price=D(10), currency="USD"),
+                                         Holding("BBB", "security", B, weight=D("0.5"), price=D(10), currency="USD")],
+                    currency="USD")
+    store(conn, parsed, T0)
+    comp = composer(conn, {A: 15, B: 10}, OPEN)
+    out = expand("acct", FUND, D(1250), "exact", lambda k: EQ, comp)
+    assert {leaf.path[-1]: leaf.exposure for leaf in out.leaves} == {"stock:US:AAA": D(750), "stock:US:BBB": D(500)}
+
+
+def test_derivative_on_etf_does_not_pass_notional_as_shares(conn):
+    inner = Parsed(DAY, "issuer_full", [Holding("AAA", "security", A, quantity=D(10), weight=D(1), price=D(1),
+                                                currency="USD")], shares_outstanding=D(10), currency="USD")
+    store(conn, inner, T0, etf=INNER)
+    outer = Parsed(DAY, "issuer_full", [Holding("CASH", "cash", None, market_value=D(100)),
+                                        Holding("SW", "derivative", INNER, market_value=D(0), notional=D(-50))],
+                   fund_net_assets=D(100), shares_outstanding=D(100), currency="USD")
+    store(conn, outer, T0)
+    comp = composer(conn, {A: 2}, OPEN)
+    out = expand("acct", FUND, D(100), "exact", lambda k: EQ, comp, shares=D(10))
+    assert [leaf.exposure for leaf in out.leaves if leaf.path[-1] == "stock:US:AAA"] == [D(-5000)]
+
+
+def test_failed_correction_does_not_break_the_chain(conn):
+    v1, _ = store(conn, full(effective_at=OPEN + timedelta(hours=2)), T0)
+    bad = full(a="0.1", effective_at=OPEN + timedelta(hours=1))
+    v2, s2 = store(conn, bad, T0 + timedelta(hours=1))
+    assert s2.startswith("failed:")
+    v3, s3 = store(conn, full(a="0.61", b="0.39", effective_at=OPEN), T0 + timedelta(hours=2))
+    assert s3 == "correction"
+    assert conn.execute("SELECT supersedes_version_id FROM etf_versions WHERE version_id = ?", (v3,)).fetchone()[0] == v1
+    late = OPEN + timedelta(days=1)
+    assert version_at(conn, FUND, late, late)["version_id"] == v3
+
+
+def test_partial_fund_return_keeps_undisclosed_part_flat(conn):
+    parsed = Parsed(DAY, "partial", [Holding("AAA", "security", A, weight=D("0.4"), price=D(10), currency="USD")],
+                    currency="USD")
+    store(conn, parsed, T0)
+    out = expand("acct", FUND, D(1200), "exact", lambda k: EQ, composer(conn, {A: 15}, OPEN))
+    values = {leaf.path[-1]: leaf.exposure for leaf in out.leaves}
+    assert values["stock:US:AAA"] == D(600)
+
+
+def test_implausible_estimated_fund_return_is_not_used(conn):
+    parsed = Parsed(DAY, "issuer_full", [Holding("AAA", "security", A, weight=D("10"), price=D(10), currency="USD"),
+                                         Holding("BBB", "security", B, weight=D("-9"), price=D(10), currency="USD")],
+                    currency="USD")
+    store(conn, parsed, T0)
+    out = expand("acct", FUND, D(100), "exact", lambda k: EQ, composer(conn, {A: 10, B: D("11.1")}, OPEN))
+    values = {leaf.path[-1]: leaf.exposure for leaf in out.leaves}
+    assert values == {"stock:US:AAA": D(1000), "stock:US:BBB": D(-900)}
+
+
+def test_migration_backfills_origin_and_index(tmp_path):
+    from portfolio_monitor.storage.db import MIGRATIONS_DIR
+    c = connect(tmp_path / "old.db")
+    for sql in sorted(MIGRATIONS_DIR.glob("*.sql"))[:4]:
+        c.executescript(sql.read_text())
+    c.execute("PRAGMA user_version = 4")
+    c.execute("INSERT INTO instruments (kind, venue, symbol, created_at) VALUES ('stock', 'US', 'IVV', 'x')")
+    c.execute("INSERT INTO etf_metadata (instrument_id, index_id, updated_at) VALUES (1, 'S&P 500', 'x')")
+    c.execute("""INSERT INTO etf_versions (etf_id, as_of_date, effective_at, effective_basis, retrieved_at, recorded_at,
+                   source_kind, source_url, sha256, completeness) VALUES (1, '2026-09-30', 'x', 'rule', 'x', 'x',
+                   'issuer_full', 'https://www.sec.gov/Archives/edgar/data/1/000000000000000001/primary_doc.xml',
+                   'h', 'complete')""")
+    migrate(c)
+    assert c.execute("SELECT origin, index_id FROM etf_versions").fetchone()[:] == ("legacy", "S&P 500")
+    with pytest.raises(Exception):
+        c.execute("UPDATE etf_versions SET origin = 'manual'")

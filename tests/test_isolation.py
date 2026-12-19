@@ -227,3 +227,36 @@ def test_slot_released_after_cancellation():
 def test_nftables_file_replaces_table_atomically():
     text = (Path(__file__).resolve().parents[1] / "deploy/nftables/pem.nft").read_text()
     assert text.startswith("table inet pem\ndelete table inet pem\ntable inet pem {")
+
+
+def test_bridge_rules_need_no_api_reply_rule():
+    from portfolio_monitor.adapters.egress_connect import firewall_ok
+    bridge_accept = _rule(_match("skuid", 997), _match("oif", "lo"), _match("dport", 8081), {"accept": None})
+    bridge_drop = _rule(_match("skuid", 997), {"drop": None})
+    items = [CHAIN, ACCEPT, API_REPLY, DROP, bridge_accept, bridge_drop]
+    assert firewall_ok({"nftables": items}, "pem-shinhansec", 997, 8081, replies_required=False)
+    assert not firewall_ok({"nftables": items}, "pem-shinhansec", 997, 9999, replies_required=False)
+
+
+def test_bridge_check_rejects_api_exception_and_shared_sets():
+    from portfolio_monitor.adapters.egress_connect import firewall_ok
+    b_accept = _rule(_match("skuid", 997), _match("oif", "lo"), _match("dport", 8081), {"accept": None})
+    b_drop = _rule(_match("skuid", 997), {"drop": None})
+    b_reply = _rule(_match("skuid", 997), _match("oif", "lo"),
+                    {"match": {"op": "==", "left": {"payload": {"protocol": "tcp", "field": "sport"}}, "right": 8787}},
+                    {"match": {"op": "in", "left": {"ct": {"key": "state"}}, "right": "established"}},
+                    {"accept": None})
+    shared = _rule({"match": {"op": "==", "left": {"meta": {"key": "skuid"}}, "right": {"set": [996, 997]}}},
+                   {"accept": None})
+    assert not firewall_ok({"nftables": [CHAIN, b_accept, b_reply, b_drop]}, "pem-x", 997, 8081,
+                           replies_required=False)
+    assert not firewall_ok({"nftables": [CHAIN, shared, b_accept, b_drop]}, "pem-x", 997, 8081,
+                           replies_required=False)
+
+
+def test_named_set_references_are_not_assumed_foreign():
+    from portfolio_monitor.adapters.egress_connect import firewall_ok
+    b_accept = _rule(_match("skuid", 997), _match("oif", "lo"), _match("dport", 8081), {"accept": None})
+    b_drop = _rule(_match("skuid", 997), {"drop": None})
+    named = _rule(_match("skuid", "@trusted"), {"accept": None})
+    assert not firewall_ok({"nftables": [CHAIN, named, b_accept, b_drop]}, "pem-x", 997, 8081, replies_required=False)

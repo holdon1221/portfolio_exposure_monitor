@@ -107,7 +107,7 @@ Shinhan and Mirae stay disabled until the user records that automated access is 
    meta skuid "pem-$b" oif "lo" tcp dport <port> accept
    meta skuid "pem-$b" drop
    ```
-   Add these two lines inside `chain out` of `/etc/nftables.d/pem.nft` (with `$b` and `<port>` filled in), then run `nft -f /etc/nftables.d/pem.nft`.
+   Add these two lines inside `chain out` of `/etc/nftables.d/pem.nft` (with `$b` and `<port>` filled in), then run `nft -f /etc/nftables.d/pem.nft`. The bridge refuses to start unless these rules restrict `pem-$b` to its proxy port, checked the same way as the collector's rules.
    Persist the rules with the distribution's nftables service. `pem-mcp@$b` refuses to start when the drop rule for its user is not loaded.
 7. Install the units (section 5), then start `pem-egress@$b` first: it creates its CA under `/var/lib/pem-egress-$b/mitmproxy`. Make the public certificate readable: `chmod 0755 /var/lib/pem-egress-$b/mitmproxy && chmod 0644 /var/lib/pem-egress-$b/mitmproxy/mitmproxy-ca-cert.pem` (the private key stays owner-only). Then start `pem-mcp@$b`.
 8. Denied requests are logged as digit-masked path-only lines; review them before extending the policy file.
@@ -160,7 +160,7 @@ sudo -u pem sh -c 'set -a; . /etc/portfolio-monitor/collector.env; exec /opt/pem
 systemctl restart pem-collector
 ```
 
-`sec-check` prints the series, filing, holdings count and validation result without touching the database. N-PORT holdings lag the reporting date (monthly or quarterly, published weeks later); they are stored as of their reporting date and drifted with prices like any other version. A version becomes effective at the first stored US session after the reporting date, or at midnight New York time after it when no stored calendar covers that day; it is only used for minutes after it was recorded. Futures notionals are used when reported in USD with a payoff direction; other derivatives (swaps, forwards, options) enter at their reported market value as `other` until mapped. Issuer websites are not used: BlackRock's and Invesco's terms prohibit automated access, and KRX's terms forbid automated collection from its data portal.
+`sec-check` prints the series, filing, holdings count and validation result without touching the database. N-PORT holdings lag the reporting date (monthly or quarterly, published weeks later); they are stored as of their reporting date and drifted with prices like any other version. A version becomes effective at the first stored US session after the reporting date, or at midnight New York time after it when no stored calendar covers that day; it is only used for minutes after it was recorded. Versions stored before this release are marked `legacy` and keep their recorded lineage; new SEC and manual versions never link to them. Futures notionals are used when reported in USD with a payoff direction; other derivatives (swaps, forwards, options) enter at their reported market value as `other` until mapped. Issuer websites are not used: BlackRock's and Invesco's terms prohibit automated access, and KRX's terms forbid automated collection from its data portal.
 
 ## 10. ETF holdings import (fallback)
 

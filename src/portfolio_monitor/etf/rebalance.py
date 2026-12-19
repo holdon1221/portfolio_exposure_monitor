@@ -26,7 +26,7 @@ WEIGHT_TOLERANCE = Decimal("0.005")
 HORIZON_MONTHS = 12
 PENDING_SESSIONS, STALE_SESSIONS = 1, 3
 TERMINAL = ("confirmed", "effective_unverifiable")
-OUTCOMES = TERMINAL + ("pending_data", "stale")
+OUTCOMES = TERMINAL + ("pending_data", "stale", "evidence_withdrawn")
 KEY_RE = re.compile(r"([a-z_]{1,16}):([A-Z0-9_]{1,16}):([A-Za-z0-9_.\-/]{1,32})")
 MIN_TIME = datetime(2000, 1, 1, tzinfo=timezone.utc)
 MAX_TIME = datetime(2100, 1, 1, tzinfo=timezone.utc)
@@ -275,13 +275,14 @@ def holdings_of(conn, version) -> dict[str, Decimal]:
         exposure, _ = weights(r["kind"], _dec(r["weight"]), _dec(r["market_value"]), _dec(r["notional"]),
                               _dec(r["quantity"]), _dec(r["price"]), r["currency"], _dec(r["fx_rate"]),
                               _dec(version["fund_net_assets"]), version["currency"])
-        key = f"{r['ikind']}:{r['venue']}:{r['symbol']}" if r["ikind"] else f"unresolved:{r['component_key']}"
-        out[key] = exposure or Decimal(0)
+        key = f"{r['ikind']}:{r['venue']}:{r['symbol']}" if r["ikind"] else \
+            f"cash:{r['component_key']}" if r["kind"] == "cash" else f"unresolved:{r['component_key']}"
+        out[key] = out.get(key, Decimal(0)) + (exposure or Decimal(0))
     return out
 
 
 def match_version(changes: dict, version, held: dict[str, Decimal]) -> tuple[str, dict]:
-    full = version["source_kind"] in FULL_SOURCES
+    full = version["source_kind"] in FULL_SOURCES and not any(k.startswith("unresolved:") for k in held)
     matched, mismatched, unverified, unresolved = [], [], [], []
     for item in changes["additions"]:
         key = item.get("instrument")
@@ -339,6 +340,8 @@ def status_of(observations, now: datetime) -> str:
     latest = announcements[-1]
     linked = [o for o in rows if o["kind"] in OUTCOMES
               and json.loads(o["evidence"]).get("announcement_id") == latest["observation_id"]]
+    withdrawn = [i for i, o in enumerate(linked) if o["kind"] == "evidence_withdrawn"]
+    linked = linked[withdrawn[-1] + 1:] if withdrawn else linked
     terminal = [o for o in linked if o["kind"] in TERMINAL]
     if terminal:
         return terminal[-1]["kind"]
@@ -351,6 +354,23 @@ def _evaluate_event(conn, event, now: datetime) -> None:
     observations = conn.execute("""SELECT * FROM rebalance_observations WHERE event_id = ? AND recorded_at <= ?
                                    ORDER BY recorded_at, observation_id""", (event["event_id"], iso(now))).fetchall()
     current = status_of(observations, now)
+    if current == "confirmed":
+        confirmed = [o for o in observations if o["kind"] == "confirmed"][-1]
+        evidence = json.loads(confirmed["evidence"])
+        superseded = conn.execute("""SELECT 1 FROM etf_versions c JOIN etf_versions v
+                                     ON v.version_id = c.supersedes_version_id AND v.origin = c.origin
+                                     WHERE c.supersedes_version_id = ?
+                                     AND c.completeness != 'failed' AND c.recorded_at <= ?""",
+                                  (evidence.get("version_id"), iso(now))).fetchone()
+        if superseded is None:
+            return
+        with write_tx(conn):
+            _observe(conn, event["event_id"], "evidence_withdrawn", now, now,
+                     {"version_id": evidence.get("version_id"), "announcement_id": evidence.get("announcement_id")})
+        observations = conn.execute("""SELECT * FROM rebalance_observations WHERE event_id = ? AND recorded_at <= ?
+                                       ORDER BY recorded_at, observation_id""",
+                                    (event["event_id"], iso(now))).fetchall()
+        current = status_of(observations, now)
     if current in TERMINAL or current in ("scheduled_estimate", "observed_change", "unknown", "announced"):
         return
     ann = [o for o in observations if o["kind"] == "announced"][-1]
@@ -361,9 +381,13 @@ def _evaluate_event(conn, event, now: datetime) -> None:
         markets.add(fund["venue"])
         sessions = sessions_at(conn, VENUE_MARKET.get(fund["venue"]), now)
         for version in conn.execute(
-                """SELECT * FROM etf_versions WHERE etf_id = ? AND completeness != 'failed' AND as_of_date >= ?
-                     AND recorded_at <= ? ORDER BY as_of_date, recorded_at, version_id""",
-                (fund["instrument_id"], effective.date().isoformat(), iso(now))).fetchall():
+                """SELECT * FROM etf_versions v WHERE etf_id = ? AND completeness != 'failed' AND as_of_date >= ?
+                     AND recorded_at <= ? AND NOT EXISTS (SELECT 1 FROM etf_versions c
+                       WHERE c.supersedes_version_id = v.version_id AND c.origin = v.origin
+                         AND c.completeness != 'failed'
+                         AND c.recorded_at <= ?)
+                   ORDER BY as_of_date, recorded_at, version_id""",
+                (fund["instrument_id"], effective.date().isoformat(), iso(now), iso(now))).fetchall():
             close = _as_of_close(version, sessions)
             if close is None and not effective.date().isoformat() < version["as_of_date"] < now.date().isoformat() \
                     or close is not None and not effective <= close <= now:
@@ -430,13 +454,13 @@ def observe_changes(conn: sqlite3.Connection, now: datetime) -> None:
             seen.add(version["version_id"])
 
 
-def carried_forward(conn: sqlite3.Connection, etf_id: int, boundary: datetime, knowledge: datetime) -> bool:
-    row = conn.execute("""SELECT i.kind, i.venue, i.symbol, m.index_id FROM instruments i
-                          LEFT JOIN etf_metadata m USING (instrument_id) WHERE i.instrument_id = ?""",
-                       (etf_id,)).fetchone()
+def carried_forward(conn: sqlite3.Connection, version, boundary: datetime, knowledge: datetime) -> bool:
+    row = conn.execute("SELECT kind, venue, symbol FROM instruments WHERE instrument_id = ?",
+                       (version["etf_id"],)).fetchone()
     if row is None:
         return False
-    subjects = [f"{row['kind']}:{row['venue']}:{row['symbol']}"] + ([row["index_id"]] if row["index_id"] else [])
+    index_id = version["index_id"]
+    subjects = [f"{row['kind']}:{row['venue']}:{row['symbol']}"] + ([index_id] if index_id else [])
     for event in conn.execute(f"""SELECT event_id FROM rebalance_events
                                   WHERE subject_id IN ({','.join('?' * len(subjects))})""", subjects):
         observations = conn.execute("""SELECT * FROM rebalance_observations WHERE event_id = ? AND recorded_at <= ?

@@ -234,7 +234,8 @@ def test_rejected_filing_stays_failed(tmp_path):
 
 def test_effective_time_without_calendar_coverage():
     from portfolio_monitor.etf.sec import effective_for
-    assert effective_for(date(2026, 9, 30), []) == (datetime(2026, 10, 1, 4, 0, tzinfo=timezone.utc), "rule")
+    assert effective_for(date(2026, 9, 30), []) == (datetime(2026, 10, 1, 13, 30, tzinfo=timezone.utc), "rule")
+    assert effective_for(date(2026, 10, 2), []) == (datetime(2026, 10, 5, 13, 30, tzinfo=timezone.utc), "rule")
 
 
 def test_eur_future_without_notional_currency_is_unmapped_and_gaps_are_not_coverage():
@@ -247,7 +248,7 @@ def test_eur_future_without_notional_currency_is_unmapped_and_gaps_are_not_cover
     sep1 = datetime(2026, 9, 1, 13, 30, tzinfo=timezone.utc)
     oct20 = datetime(2026, 10, 20, 13, 30, tzinfo=timezone.utc)
     assert effective_for(date(2026, 9, 30), [[Session(sep1, sep1)], [Session(oct20, oct20)]]) == \
-        (datetime(2026, 10, 1, 4, 0, tzinfo=timezone.utc), "rule")
+        (datetime(2026, 10, 1, 13, 30, tzinfo=timezone.utc), "rule")
     oct1 = datetime(2026, 10, 1, 13, 30, tzinfo=timezone.utc)
     assert effective_for(date(2026, 9, 30), [[Session(sep1, sep1), Session(oct1, oct1)]]) == (oct1, "rule")
 
@@ -286,3 +287,31 @@ def test_ticker_map_without_valid_series_is_not_cached():
     with pytest.raises(SecError):
         asyncio.run(client.series_for("IVV"))
     assert asyncio.run(client.series_for("IVV")) == "S000004310"
+
+
+def test_unchanged_filing_keeps_unmapped_derivative_status(tmp_path):
+    conn = connect(tmp_path / "s.db")
+    migrate(conn)
+    swap = item("TOTAL RETURN SWAP", "DE", "0", "0", deriv="<derivativeInfo><swapDeriv derivCat=\"SWP\">"
+                "<notionalAmt>100</notionalAmt></swapDeriv></derivativeInfo>")
+    doc = DOC.replace(b"</invstOrSecs>", swap.encode() + b"</invstOrSecs>")
+    registry = {IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
+    client = SecClient(AGENT, transport=transport([], doc))
+    first = asyncio.run(collect(conn, client, registry, lambda: NOW))["stock:US:IVV"]
+    second = asyncio.run(collect(conn, client, registry, lambda: NOW))["stock:US:IVV"]
+    assert first == "new; 1 derivatives without mapped notional"
+    assert second == "unchanged; 1 derivatives without mapped notional"
+
+
+def test_manual_row_with_same_url_does_not_hide_sec_filing(tmp_path):
+    from portfolio_monitor.etf.sec import document_url, parse_filing_feed
+    from portfolio_monitor.etf.versions import Holding as H, Parsed as P, store_version
+    conn = connect(tmp_path / "s.db")
+    migrate(conn)
+    url = document_url(parse_filing_feed(FEED))
+    manual = P(date(2026, 9, 30), "issuer_full", [H("X", "security", None, weight=D(1))],
+               effective_at=datetime(2026, 10, 1, tzinfo=timezone.utc))
+    store_version(conn, IVV, manual, url, NOW, [], NOW)
+    registry = {IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
+    client = SecClient(AGENT, transport=transport([]))
+    assert asyncio.run(collect(conn, client, registry, lambda: NOW)) == {"stock:US:IVV": "new"}
