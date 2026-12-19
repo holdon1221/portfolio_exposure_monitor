@@ -263,8 +263,14 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                    "missing_accounts": json.loads(r["missing_accounts"]),
                    "stale_sources": json.loads(r["stale_sources"]),
                    **{f: r[f] for f in ("nav_krw", "usd_krw", "gross", "net", "long", "short")}} for r in rows]
+        enabled = conn.execute("SELECT COUNT(*) AS n FROM accounts WHERE enabled = 1").fetchone()["n"]
+        with_flows = conn.execute("""SELECT COUNT(DISTINCT account_id) AS n FROM cash_flows WHERE occurred_at >= ?
+                                     AND occurred_at < ?""", (iso(a), iso(b))).fetchone()["n"]
+        flows_complete = False
+        reason = ("cash-flow collection is not available for every account" if with_flows < enabled
+                  else "cash-flow completeness cannot be confirmed for this range")
         return {**envelope, "from": iso(a), "to": iso(b), "resolution": resolution, "revision_mode": revision,
-                "points": points, "gaps": gaps}
+                "points": points, "gaps": gaps, "cash_flows_complete": flows_complete, "metrics_reason": reason}
 
     @app.get("/v1/exposures", dependencies=[Depends(user)])
     def exposures(level: str = Query("sector", pattern=LEVEL), account: str = Query("*", pattern=ACCOUNT_KEY),
@@ -274,7 +280,8 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         payload = _payload(conn, row["snapshot_id"], account)
         buckets = payload.get("dimensions", {}).get(level, {})
         ordered = sorted(buckets.items(), key=lambda kv: abs(Decimal(str(kv[1][measure]))), reverse=True)
-        return jsonable({**_envelope(row), "account": account, "level": level, "measure": measure,
+        return jsonable({**_envelope(row), "usd_krw": row["usd_krw"], "account": account, "level": level,
+                         "measure": measure,
                          "status": payload.get("status"), "totals": payload.get("totals"),
                          "coverage": payload.get("coverage"), "ratios_defined": payload.get("ratios_defined"),
                          "buckets": [{"key": k, "value": v[measure], **v} for k, v in ordered]})
