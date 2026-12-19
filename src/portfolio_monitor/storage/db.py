@@ -24,6 +24,16 @@ def drop_foreign_sidecars(path: Path) -> None:
         os.unlink(file)
 
 
+def require_own_sidecars(path: Path) -> None:
+    for suffix in ("-shm", "-wal"):
+        try:
+            info = os.lstat(Path(f"{path}{suffix}"))
+        except FileNotFoundError:
+            continue
+        if info.st_uid != os.getuid() or not stat.S_ISREG(info.st_mode):
+            raise PermissionError(f"{path}{suffix} is not owned by the database writer")
+
+
 def share_with_group(path: Path) -> None:
     if not path.exists():
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
@@ -55,6 +65,11 @@ def connect(path: Path | str, readonly: bool = False) -> sqlite3.Connection:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+        try:
+            require_own_sidecars(Path(path))
+        except PermissionError:
+            conn.close()
+            raise
         share_with_group(Path(path))
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA recursive_triggers=ON")
