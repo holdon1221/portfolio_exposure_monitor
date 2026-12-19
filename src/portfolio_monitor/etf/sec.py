@@ -334,7 +334,7 @@ async def discover(client: SecClient, registry: dict, held) -> tuple[dict, str |
             series = await client.series_for(key.symbol)
         except (SecError, ProviderError, httpx.HTTPError, PermissionError) as exc:
             failure = f"failed: {getattr(exc, 'code', None) or type(exc).__name__}"
-            continue
+            break
         if series:
             found[key] = RegistryEntry(key, "SEC N-PORT", "sec_nport", key.symbol)
     return found, failure

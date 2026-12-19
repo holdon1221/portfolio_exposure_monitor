@@ -77,6 +77,7 @@ class Collector:
         self.rebalance_at: datetime | None = None
         self.sec_at: datetime | None = None
         self.sec: SecClient | None = None
+        self.sec_task: asyncio.Task | None = None
         self.registry = load_registry()
         self.taxonomy = load_taxonomy()
         self.rules = load_rules()
@@ -168,9 +169,10 @@ class Collector:
             except (sqlite3.Error, ValueError, KeyError, ArithmeticError) as exc:
                 log.warning("rebalance maintenance failed (%s)", type(exc).__name__)
                 repo.raise_alert(self.conn, "rebalance", "warning", "rebalance maintenance failed", now)
-        if self.sec_at is None or now - self.sec_at >= SEC_INTERVAL:
+        if (self.sec_at is None or now - self.sec_at >= SEC_INTERVAL) and \
+                (self.sec_task is None or self.sec_task.done()):
             self.sec_at = now
-            await self.refresh_sec(now)
+            self.sec_task = asyncio.create_task(self.refresh_sec(now))
 
     async def refresh_sec(self, now: datetime) -> None:
         try:
