@@ -202,7 +202,8 @@ async def toss_sectors(adapter: TossAdapter, markets=("KR", "US")) -> tuple[dict
         if not isinstance(row, dict):
             raise ParseError("sector_row")
         sid, name, parent = row.get("sectorId"), row.get("name"), row.get("parentSectorId")
-        if not isinstance(sid, str) or not sid.isdigit() or not isinstance(name, str) or not name \
+        if "parentSectorId" not in row or not isinstance(sid, str) or not sid.isdigit() or not isinstance(name, str) \
+                or not name.strip() \
                 or not (parent is None or isinstance(parent, str)):
             raise ParseError("sector_row")
         if sid in sectors:
@@ -217,6 +218,7 @@ async def toss_sectors(adapter: TossAdapter, markets=("KR", "US")) -> tuple[dict
             current = sectors[current][1]
     children = {parent for _, parent in sectors.values() if parent}
     members: dict[tuple[str, str], set[str]] = {}
+    seen_markets: set[str] = set()
     for sid in sorted(s for s in sectors if s not in children):
         for market in markets:
             result = (await adapter.get(f"{SECTORS}/{sid}/stocks", {"marketCountry": market}))["result"]
@@ -229,7 +231,8 @@ async def toss_sectors(adapter: TossAdapter, markets=("KR", "US")) -> tuple[dict
                 if not isinstance(symbol, str) or not pattern.fullmatch(symbol):
                     raise ParseError("sector_stock_row")
                 members.setdefault((market, symbol), set()).add(sid)
-    if not sectors or not members:
+                seen_markets.add(market)
+    if not sectors or not members or seen_markets != set(markets):
         raise ParseError("sectors_empty")
     return sectors, members
 

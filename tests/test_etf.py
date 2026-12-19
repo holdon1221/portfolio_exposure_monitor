@@ -461,3 +461,30 @@ def test_marker_is_per_row_for_exact_and_legacy_legs(conn):
     values = {leaf.path[-1]: leaf.exposure for leaf in out.leaves}
     assert values["stock:US:AAA"] == D(-5000) and "stock:US:BBB" not in values
     assert out.unvalued == ["stock:US:FUND/stock:US:BBB"]
+
+
+def test_unmapped_marker_changes_the_digest(conn):
+    plain = Parsed(DAY, "issuer_full", [_q(market_value=D(1000)), Holding("SW", "derivative", None, market_value=D(0),
+                                                                          raw_name="SWAP")],
+                   fund_net_assets=D(1000), currency="USD")
+    marked = Parsed(DAY, "issuer_full", [_q(market_value=D(1000)), Holding("SW", "derivative", None,
+                                                                           market_value=D(0),
+                                                                           raw_name="[notional not mapped] SWAP")],
+                    fund_net_assets=D(1000), currency="USD")
+    store(conn, plain, T0)
+    assert store(conn, marked, T0 + timedelta(hours=1))[1] == "correction"
+
+
+def test_unmarked_holdings_keep_their_previous_digest():
+    import hashlib
+
+    from portfolio_monitor.etf.versions import _digest, _key_text, _text
+    from portfolio_monitor.models import dumps
+    parsed = full()
+    rows = sorted(dumps([h.component_key, h.kind, _key_text(h.instrument), _text(h.quantity), _text(h.weight),
+                         _text(h.market_value), _text(h.notional), _text(h.price), h.currency, _text(h.fx_rate)])
+                  for h in parsed.holdings)
+    head = [parsed.as_of_date.isoformat(), parsed.source_kind, _text(parsed.fund_net_assets),
+            _text(parsed.shares_outstanding), _text(parsed.fund_close), parsed.currency, _text(parsed.multiple),
+            iso(parsed.effective_at) if parsed.effective_at else None]
+    assert _digest(parsed) == hashlib.sha256(dumps([head, rows]).encode()).hexdigest()
