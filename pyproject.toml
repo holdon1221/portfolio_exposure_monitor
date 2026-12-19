@@ -3,7 +3,12 @@ name = "portfolio-monitor"
 version = "0.1.0"
 description = "Read-only portfolio NAV and exposure monitor"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "httpx>=0.28",
+]
+
+[project.scripts]
+pem-probe = "portfolio_monitor.probe:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]
