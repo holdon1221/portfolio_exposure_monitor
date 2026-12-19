@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from mitmproxy import ctx, http
@@ -16,8 +16,7 @@ class PolicyError(ValueError):
     pass
 
 
-@dataclass(frozen=True)
-class Rule:
+class Rule(NamedTuple):
     host: str
     port: int
     methods: frozenset[str]

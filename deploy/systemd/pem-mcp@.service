@@ -1,0 +1,30 @@
+[Unit]
+Description=Oh-My-Stock-MCP bridge for %i
+After=pem-egress@%i.service
+Requires=pem-egress@%i.service
+
+[Service]
+User=pem-%i
+Group=pem-%i-sock
+RuntimeDirectory=pem-%i
+RuntimeDirectoryMode=0750
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/pem/ms-playwright
+ExecStartPre=+/bin/sh -c 'u=$$(id -u pem-%i) && nft list chain inet pem out | grep -Eq "skuid ([^ ]*pem-%i[^ ]*|$$u) drop"'
+ExecStart=/opt/pem/app/.venv/bin/pem-mcp-bridge --broker %i --socket /run/pem-%i/bridge.sock \
+  --config /etc/portfolio-monitor/bridge-%i.toml
+Restart=always
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+ReadWritePaths=/var/lib/pem-%i
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
