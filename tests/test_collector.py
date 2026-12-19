@@ -397,3 +397,34 @@ def test_knowledge_used_covers_classification_revocations(env):
     sync_overrides(conn, {}, revoked_at, tax.version)
     s = snap(conn, settings, M + timedelta(seconds=50), M + timedelta(minutes=2))
     assert s.knowledge_used == revoked_at
+
+
+def test_recovery_anchors_on_committed_minute_without_heartbeat(env):
+    conn, settings, _ = env
+    early = Clock(M + timedelta(seconds=10))
+    repo.record_fetch(conn, good(A1.id, 1000, early), M, 0, early())
+    c = Collector(settings, conn, {}, None, None, QuoteBook(), clock=Clock(M + timedelta(seconds=50)))
+    c.accounts = [A1]
+    c.snapshot(M, "timely", M + timedelta(seconds=50))
+    repo.record_fetch(conn, good(A1.id, 1500, Clock(M + timedelta(seconds=299)), source_at=M + timedelta(seconds=40)),
+                      M, 1, M + timedelta(seconds=299))
+    restarted = Collector(settings, conn, {}, None, None, QuoteBook(), clock=Clock(M + timedelta(minutes=9)))
+    restarted.accounts = [A1]
+
+    async def stop_after(delay):
+        restarted.stopping = True
+
+    restarted.sleep = stop_after
+    asyncio.run(restarted.run())
+    kinds = [r["kind"] for r in conn.execute("SELECT kind FROM portfolio_snapshots WHERE minute = ? ORDER BY revision",
+                                             ("2026-12-01T00:00:00.000000Z",))]
+    assert kinds == ["timely", "late"]
+
+
+def test_gap_range_does_not_collide_with_existing_gaps(env):
+    conn, settings, _ = env
+    repo.record_gap_range(conn, M, M + timedelta(minutes=2), "restart", M)
+    repo.record_gap_range(conn, M, M + timedelta(minutes=5), "skipped", M)
+    gaps = [(r["from_minute"], r["to_minute"]) for r in conn.execute("SELECT * FROM collection_gaps ORDER BY from_minute")]
+    assert gaps == [("2026-12-01T00:00:00.000000Z", "2026-12-01T00:02:00.000000Z"),
+                    ("2026-12-01T00:03:00.000000Z", "2026-12-01T00:05:00.000000Z")]
