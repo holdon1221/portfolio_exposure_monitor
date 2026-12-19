@@ -383,3 +383,23 @@ def test_okx_accounts_need_distinct_keys():
         check_distinct_credentials([a, same_label], {"m": {"api_key": "k1"}, "s1": {"api_key": "k1"}})
     disabled = AccountConfig(id=b.id, provider="okx", type="sub", label="Sub1", secret="s1", enabled=False)
     check_distinct_credentials([a, disabled], {"m": {"api_key": "k1"}})
+
+
+def test_valuation_components_must_be_present():
+    for details in ({}, {"funding": "1251", "earn": "300", "classic": "0"}):
+        bad = json.loads(json.dumps(FIXTURES["/api/v5/asset/asset-valuation"]))
+        bad["data"][0]["details"] = details
+        fetch = run(make(Recorder({"/api/v5/asset/asset-valuation": lambda r: httpx.Response(200, json=bad)})))
+        assert fetch.nav_quality is NavQuality.INDETERMINATE
+        assert fetch.detail["reconciliation"]["valuation_components_present"] is False
+
+
+def test_numeric_raw_fields_drop_identifier_shaped_strings():
+    bad = json.loads(json.dumps(FIXTURES["/api/v5/asset/balances"]))
+    bad["data"][0]["availBal"] = "123-45-678"
+    bad["data"][0]["frozenBal"] = "12.5"
+    fetch = run(make(Recorder({"/api/v5/asset/balances": lambda r: httpx.Response(200, json=bad)})))
+    raw = next(r for r in fetch.raw if r.endpoint == "/api/v5/asset/balances")
+    assert raw.payload["data"][0]["availBal"] == "[dropped]"
+    assert raw.payload["data"][0]["frozenBal"] == "12.5"
+    assert raw.payload["data"][0]["ccy"] == "USDC"

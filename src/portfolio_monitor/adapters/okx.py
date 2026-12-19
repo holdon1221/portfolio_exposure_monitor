@@ -59,6 +59,11 @@ RAW_KEEP = frozenset({
     "instId", "posId", "posSide", "pos", "posCcy", "liabCcy", "mgnMode", "markPx", "notionalUsd", "imr", "margin",
     "lever", "deltaBS", "deltaPA", "uTime",
 })
+RAW_NUMERIC = frozenset({
+    "eq", "eqUsd", "cashBal", "upl", "liab", "totalEq", "bal", "availBal", "frozenBal", "amt", "earnings",
+    "totalBal", "ts", "funding", "trading", "earn", "classic", "pos", "markPx", "notionalUsd", "imr", "margin",
+    "lever", "deltaBS", "deltaPA", "uTime",
+})
 FIAT = frozenset({
     "USD", "EUR", "GBP", "KRW", "JPY", "AUD", "BRL", "TRY", "AED", "HKD", "SGD", "CHF", "CAD", "PLN", "ZAR",
     "MXN", "ARS", "IDR", "VND", "PHP", "THB", "INR", "CZK", "RON", "HUF", "SEK", "NOK", "DKK", "NZD", "UAH",
@@ -169,7 +174,7 @@ class OkxAdapter:
         ):
             data, body = await self._get(path, params)
             results[name] = data
-            raws.append(RawResponse(path, prune(body, RAW_KEEP)))
+            raws.append(RawResponse(path, prune(body, RAW_KEEP, RAW_NUMERIC)))
         specs = {}
         for p in results["positions"]:
             inst_type = p["instType"]
@@ -232,8 +237,10 @@ class OkxAdapter:
             raise ParseError("unexpected_shape")
         parts = {k: opt_num(components.get(k), k) for k in ("trading", "funding", "earn", "classic")}
         total_eq = num(balance["totalEq"], "totalEq")
-        trading_val = parts["trading"] or Decimal(0)
+        present = all(parts[k] is not None for k in ("trading", "funding", "earn"))
+        trading_val = parts["trading"] if parts["trading"] is not None else Decimal(0)
         checks = {
+            "valuation_components_present": present,
             "valuation_components_sum": _close(sum(v for v in parts.values() if v is not None), total),
             "trading_eq_usd_sum": _close(eq_usd_sum, total_eq),
             "currency_rows_cash_upl_liab_eq": not row_mismatches,
