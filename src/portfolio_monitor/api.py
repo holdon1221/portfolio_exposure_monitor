@@ -118,6 +118,16 @@ def _payload(conn: sqlite3.Connection, snapshot_id: int, account: str, budget: l
     return unpack_limited(row["payload"], budget if budget is not None else [MAX_REQUEST_DECOMPRESSED])
 
 
+def _shares(payload: dict, buckets: dict) -> tuple[dict, dict]:
+    totals = payload.get("totals") or {}
+    total = Decimal(str(totals["gross"])) if totals.get("gross") is not None else None
+    grosses = {k: Decimal(str(v["gross"])) for k, v in buckets.items()}
+    shares = {k: g / total * 100 if total else None for k, g in grosses.items()}
+    return shares, {"nav": payload.get("nav"), "nav_ratios_defined": payload.get("ratios_defined"), "gross": total,
+                    "bucket_gross_sum": sum(grosses.values(), Decimal(0)),
+                    "share_sum_pct": sum(shares.values(), Decimal(0)) if total else None}
+
+
 def _common(conn: sqlite3.Connection) -> dict:
     return _envelope_or_empty(
         conn.execute("SELECT * FROM portfolio_snapshots ORDER BY minute DESC, revision DESC LIMIT 1").fetchone())
@@ -278,11 +288,13 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         payload = _payload(conn, row["snapshot_id"], account)
         buckets = payload.get("dimensions", {}).get(level, {})
         ordered = sorted(buckets.items(), key=lambda kv: abs(Decimal(str(kv[1][measure]))), reverse=True)
+        shares, denominators = _shares(payload, buckets)
         return jsonable({**_envelope(row), "usd_krw": row["usd_krw"], "account": account, "level": level,
-                         "measure": measure,
+                         "measure": measure, "denominators": denominators,
                          "status": payload.get("status"), "totals": payload.get("totals"),
                          "coverage": payload.get("coverage"), "ratios_defined": payload.get("ratios_defined"),
-                         "buckets": [{"key": k, "value": v[measure], **v} for k, v in ordered]})
+                         "buckets": [{"key": k, "value": v[measure], **v, "share_of_gross_pct": shares[k]}
+                                     for k, v in ordered]})
 
     @app.get("/v1/exposures/history", dependencies=[Depends(user)])
     def exposure_history(entity: str = Query(min_length=1, max_length=300), level: str = Query("sector", pattern=LEVEL),
