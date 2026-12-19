@@ -58,6 +58,7 @@ class Parsed:
     published_at: datetime | None = None
     effective_at: datetime | None = None
     effective_basis: str = "source"
+    origin: str = "manual"
 
 
 @dataclass(frozen=True)
@@ -164,6 +165,10 @@ def validate(parsed: Parsed, previous_count: int | None) -> tuple[str, Decimal |
     keys = [h.component_key for h in parsed.holdings]
     if not keys or len(keys) != len(set(keys)):
         problems.append("empty or duplicate components")
+    for name, value in (("fund net assets", parsed.fund_net_assets), ("shares outstanding", parsed.shares_outstanding),
+                        ("fund close", parsed.fund_close)):
+        if value is not None and value <= 0:
+            problems.append(f"{name} must be positive")
     pairs = [_holding_weights(parsed, h) for h in parsed.holdings]
     if any(exposure is None for exposure, _ in pairs):
         problems.append("component without weight, market value, quantity value or notional")
@@ -194,9 +199,9 @@ def store_version(conn: sqlite3.Connection, etf: InstrumentKey, parsed: Parsed, 
     with write_tx(conn):
         same_day = conn.execute("""SELECT version_id, sha256, effective_at, effective_basis, completeness
                                    FROM etf_versions
-                                   WHERE etf_id = ? AND source_kind = ? AND as_of_date = ?
+                                   WHERE etf_id = ? AND source_kind = ? AND origin = ? AND as_of_date = ?
                                    ORDER BY recorded_at DESC, version_id DESC LIMIT 1""",
-                                (etf_id, parsed.source_kind, parsed.as_of_date.isoformat())).fetchone()
+                                (etf_id, parsed.source_kind, parsed.origin, parsed.as_of_date.isoformat())).fetchone()
         if same_day is not None and same_day["sha256"] == digest:
             status = "failed: unchanged" if same_day["completeness"] == "failed" else "unchanged"
             _retrieval(conn, etf_id, retrieved_at, parsed, digest, same_day["version_id"], status)
@@ -213,22 +218,24 @@ def store_version(conn: sqlite3.Connection, etf: InstrumentKey, parsed: Parsed, 
             meta = conn.execute("SELECT leverage FROM etf_metadata WHERE instrument_id = ?", (etf_id,)).fetchone()
             multiple = _dec(meta["leverage"]) if meta else None
         last = conn.execute("""SELECT version_id FROM etf_versions WHERE etf_id = ? AND source_kind = ? AND
-                               completeness != 'failed' ORDER BY recorded_at DESC, version_id DESC LIMIT 1""",
-                            (etf_id, parsed.source_kind)).fetchone()
+                               origin = ? AND completeness != 'failed' AND as_of_date < ?
+                               ORDER BY as_of_date DESC, recorded_at DESC, version_id DESC LIMIT 1""",
+                            (etf_id, parsed.source_kind, parsed.origin, parsed.as_of_date.isoformat())).fetchone()
+        meta = conn.execute("SELECT index_id FROM etf_metadata WHERE instrument_id = ?", (etf_id,)).fetchone()
         previous = None if last is None else conn.execute(
             "SELECT COUNT(*) AS n FROM etf_holdings WHERE version_id = ?", (last["version_id"],)).fetchone()["n"]
         completeness, coverage, problems = validate(parsed, previous)
         cur = conn.execute(
             """INSERT INTO etf_versions (etf_id, as_of_date, effective_at, effective_basis, published_at, retrieved_at,
                  recorded_at, source_kind, source_url, sha256, completeness, coverage, fund_net_assets,
-                 shares_outstanding, supersedes_version_id, is_correction, fund_close, currency, multiple)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                 shares_outstanding, supersedes_version_id, is_correction, fund_close, currency, multiple, origin,
+                 index_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (etf_id, parsed.as_of_date.isoformat(), iso(timing[0]), timing[1],
              iso(parsed.published_at) if parsed.published_at else None, iso(retrieved_at), iso(now),
              parsed.source_kind, source_url, digest, completeness, _text(coverage),
              _text(parsed.fund_net_assets), _text(parsed.shares_outstanding),
              same_day["version_id"] if same_day else None, int(same_day is not None), _text(parsed.fund_close),
-             parsed.currency, _text(multiple)))
+             parsed.currency, _text(multiple), parsed.origin, meta["index_id"] if meta else None))
         version_id = cur.lastrowid
         if not problems:
             for h in parsed.holdings:
@@ -256,8 +263,10 @@ def version_at(conn: sqlite3.Connection, etf: InstrumentKey, boundary: datetime,
     rows = conn.execute(
         """SELECT v.* FROM etf_versions v JOIN instruments i ON i.instrument_id = v.etf_id
            WHERE i.kind = ? AND i.venue = ? AND i.symbol = ? AND v.completeness != 'failed'
-             AND v.effective_at <= ? AND v.recorded_at <= ?""",
-        (etf.kind, etf.venue, etf.symbol, iso(boundary), iso(knowledge))).fetchall()
+             AND v.effective_at <= ? AND v.recorded_at <= ? AND NOT EXISTS (
+               SELECT 1 FROM etf_versions c WHERE c.supersedes_version_id = v.version_id
+                 AND c.completeness != 'failed' AND c.recorded_at <= ?)""",
+        (etf.kind, etf.venue, etf.symbol, iso(boundary), iso(knowledge), iso(knowledge))).fetchall()
     if not rows:
         return None
     best_rank = min(SOURCE_RANK[r["source_kind"]] for r in rows)
@@ -271,7 +280,7 @@ class Composer:
     market: Market
     boundary: datetime
     knowledge: datetime
-    carried_forward: Callable[[int], bool] = lambda etf_id: False
+    carried_forward: Callable[[sqlite3.Row], bool] = lambda version: False
     used: set[str] = field(default_factory=set)
     flags: set[str] = field(default_factory=set)
     recorded: datetime | None = None
@@ -342,7 +351,7 @@ class Composer:
         full = version["source_kind"] in FULL_SOURCES
         coverage = ONE if full else _dec(version["coverage"]) or ZERO
         multiple = _dec(version["multiple"]) if version["source_kind"] == "index_proxy" else None
-        carried = self.carried_forward(version["etf_id"])
+        carried = self.carried_forward(version)
         if carried:
             self.flags.add(f"holdings_carried_forward:{_key_text(key)}")
         return Composition(version["source_kind"], tuple(components), coverage, fund_return, multiple,

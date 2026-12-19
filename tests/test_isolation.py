@@ -227,3 +227,12 @@ def test_slot_released_after_cancellation():
 def test_nftables_file_replaces_table_atomically():
     text = (Path(__file__).resolve().parents[1] / "deploy/nftables/pem.nft").read_text()
     assert text.startswith("table inet pem\ndelete table inet pem\ntable inet pem {")
+
+
+def test_bridge_rules_need_no_api_reply_rule():
+    from portfolio_monitor.adapters.egress_connect import firewall_ok
+    bridge_accept = _rule(_match("skuid", 997), _match("oif", "lo"), _match("dport", 8081), {"accept": None})
+    bridge_drop = _rule(_match("skuid", 997), {"drop": None})
+    items = [CHAIN, ACCEPT, API_REPLY, DROP, bridge_accept, bridge_drop]
+    assert firewall_ok({"nftables": items}, "pem-shinhansec", 997, 8081, replies_required=False)
+    assert not firewall_ok({"nftables": items}, "pem-shinhansec", 997, 9999, replies_required=False)

@@ -380,3 +380,41 @@ def test_observed_change_time_covers_backfilled_previous_version(conn):
     observe_changes(conn, datetime(2026, 12, 21, tzinfo=timezone.utc))
     assert conn.execute("SELECT observed_at FROM rebalance_observations WHERE kind = 'observed_change'"
                         ).fetchone()[0] == iso(late)
+
+
+def test_superseded_versions_are_not_evidence(conn):
+    record_announcement(conn, announcement(additions=[{"instrument": "stock:US:CCC"}]), NOW)
+    version(conn, date(2026, 12, 21), ["AAA", "CCC"], recorded=datetime(2026, 12, 21, 23, tzinfo=timezone.utc))
+    version(conn, date(2026, 12, 21), ["AAA", "DDD"], recorded=datetime(2026, 12, 21, 23, 30, tzinfo=timezone.utc))
+    evaluate(conn, datetime(2026, 12, 22, tzinfo=timezone.utc))
+    assert conn.execute("SELECT COUNT(*) FROM rebalance_observations WHERE kind = 'confirmed'").fetchone()[0] == 0
+
+
+def test_unresolved_rows_block_deletion_proof_and_duplicates_sum(conn):
+    from portfolio_monitor.etf.rebalance import match_version
+    full = {"version_id": 1, "source_kind": "issuer_full"}
+    changes = {"additions": [], "deletions": [{"instrument": "stock:US:BBB"}],
+               "weights": [{"instrument": "stock:US:AAA", "weight": "0.3"}]}
+    held = {"stock:US:AAA": D("0.3"), "unresolved:BBB CORP": D("0.1")}
+    assert match_version(changes, full, held)[0] == "incomplete"
+    rows = [Holding("A1", "security", K("stock", "US", "AAA"), weight=D("0.5")),
+            Holding("A2", "security", K("stock", "US", "AAA"), weight=D("0.5"))]
+    at = datetime(2026, 12, 21, 23, tzinfo=timezone.utc)
+    vid = store_version(conn, FUND, Parsed(date(2026, 12, 21), "issuer_full", rows, effective_at=at), None, at, [],
+                        at)[0]
+    from portfolio_monitor.etf.rebalance import holdings_of
+    row = conn.execute("SELECT * FROM etf_versions WHERE version_id = ?", (vid,)).fetchone()
+    assert holdings_of(conn, row) == {"stock:US:AAA": D(1)}
+
+
+def test_carried_forward_uses_index_snapshot_of_version(conn):
+    from portfolio_monitor.etf.rebalance import carried_forward
+    at = datetime(2026, 12, 17, 23, tzinfo=timezone.utc)
+    vid = version(conn, date(2026, 12, 17), ["AAA"], recorded=at)
+    record_announcement(conn, announcement(additions=[{"instrument": "stock:US:CCC"}]), NOW)
+    later = datetime(2026, 12, 23, 22, tzinfo=timezone.utc)
+    evaluate(conn, later)
+    row = conn.execute("SELECT * FROM etf_versions WHERE version_id = ?", (vid,)).fetchone()
+    assert row["index_id"] == "S&P 500" and carried_forward(conn, row, later, later)
+    conn.execute("UPDATE etf_metadata SET index_id = 'OTHER'")
+    assert carried_forward(conn, row, later, later)
