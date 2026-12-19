@@ -1,0 +1,288 @@
+import asyncio
+import json
+from datetime import date, datetime, timezone
+from decimal import Decimal as D
+
+import httpx
+import pytest
+
+from portfolio_monitor.etf.sec import ARCHIVE_RE, SecClient, SecError, collect, parse_filing_feed, parse_nport, \
+    user_agent
+from portfolio_monitor.etf.versions import RegistryEntry, validate
+from portfolio_monitor.models import InstrumentKey as K, iso
+from portfolio_monitor.storage import repo
+from portfolio_monitor.storage.db import connect, migrate
+
+AGENT = "Example Monitor ops@example.invalid"
+NOW = datetime(2026, 12, 19, tzinfo=timezone.utc)
+IVV = K("stock", "US", "IVV")
+
+
+def item(name, cat, val, pct, isin=None, ticker=None, balance=None, payoff="Long", country="US", deriv=""):
+    ids = "".join(f'<{k} value="{v}"/>' for k, v in (("isin", isin), ("ticker", ticker)) if v)
+    bal = f"<balance>{balance}</balance><units>NS</units>" if balance is not None else ""
+    return (f"<invstOrSec><name>{name}</name><identifiers>{ids}</identifiers>{bal}<curCd>USD</curCd>"
+            f"<valUSD>{val}</valUSD><pctVal>{pct}</pctVal><payoffProfile>{payoff}</payoffProfile>"
+            f"<assetCat>{cat}</assetCat><invCountry>{country}</invCountry>{deriv}</invstOrSec>")
+
+
+FUTURE = ("<derivativeInfo><futrDeriv derivCat=\"FUT\"><payOffProf>Short</payOffProf>"
+          "<notionalAmt>400</notionalAmt></futrDeriv></derivativeInfo>")
+DOC = ('<?xml version="1.0"?><edgarSubmission xmlns="http://www.sec.gov/edgar/nport"><formData>'
+       "<genInfo><seriesId>S000004310</seriesId><repPdDate>2026-09-30</repPdDate></genInfo>"
+       "<fundInfo><totAssets>1010</totAssets><netAssets>1000</netAssets></fundInfo><invstOrSecs>"
+       + item("APPLE INC", "EC", "600", "60", "US0378331005", "AAPL", 2)
+       + item("APPLE INC", "EC", "300", "30", "US0378331005", "AAPL", 1)
+       + item("MONEY FUND", "STIV", "50", "5", "US0000000001")
+       + item("S&amp;P FUTURE", "DE", "10", "1", None, None, None, "N/A", deriv=FUTURE)
+       + item("CORP BOND", "DBT", "40", "4", "XS0000000002", country="GB")
+       + "</invstOrSecs></formData></edgarSubmission>").encode()
+FEED = b"""<?xml version="1.0" encoding="ISO-8859-1"?><feed xmlns="http://www.w3.org/2005/Atom">
+<entry><content type="text/xml"><accession-number>0001752724-26-100001</accession-number>
+<filing-date>2026-11-25</filing-date><filing-type>NPORT-P</filing-type></content>
+<link href="https://www.sec.gov/Archives/edgar/data/1100663/000175272426100001/0001752724-26-100001-index.htm"/>
+</entry><entry><content type="text/xml"><accession-number>0001752724-26-050001</accession-number>
+<filing-date>2026-08-26</filing-date><filing-type>NPORT-P</filing-type></content>
+<link href="https://www.sec.gov/Archives/edgar/data/1100663/000175272426050001/0001752724-26-050001-index.htm"/>
+</entry></feed>"""
+TICKERS = json.dumps({"fields": ["cik", "seriesId", "classId", "symbol"],
+                      "data": [[1100663, "S000004310", "C000012036", "IVV"]]}).encode()
+
+
+def transport(seen, doc=DOC):
+    def handler(request):
+        seen.append((request.url.path, request.headers.get("user-agent")))
+        if request.url.path == "/files/company_tickers_mf.json":
+            return httpx.Response(200, content=TICKERS)
+        if request.url.path == "/cgi-bin/browse-edgar":
+            assert request.url.params["CIK"] == "S000004310" and request.url.params["type"] == "NPORT-P"
+            return httpx.Response(200, content=FEED)
+        if request.url.path == "/Archives/edgar/data/1100663/000175272426100001/primary_doc.xml":
+            return httpx.Response(200, content=doc)
+        return httpx.Response(404)
+    return httpx.MockTransport(handler)
+
+
+@pytest.mark.parametrize("value, ok", [("", None), ("Example Monitor ops@example.invalid", True),
+                                       ("no contact", False), ("bad\u00e9 x@example.invalid", False)])
+def test_user_agent_from_environment(value, ok):
+    if ok is None:
+        assert user_agent({"PEM_SEC_USER_AGENT": value}) is None
+    elif ok:
+        assert user_agent({"PEM_SEC_USER_AGENT": value}) == value
+    else:
+        with pytest.raises(SecError):
+            user_agent({"PEM_SEC_USER_AGENT": value})
+
+
+def test_parse_nport_maps_holdings():
+    series, parsed = parse_nport(DOC)
+    assert series == "S000004310" and parsed.as_of_date == date(2026, 9, 30) and parsed.fund_net_assets == D(1000)
+    rows = {h.component_key: h for h in parsed.holdings}
+    apple = rows["US0378331005"]
+    assert (apple.kind, apple.instrument, apple.quantity, apple.market_value, apple.price) == \
+        ("security", K("stock", "US", "AAPL"), D(3), D(900), D(300))
+    assert rows["US0000000001"].kind == "cash"
+    future = next(h for h in parsed.holdings if h.raw_name == "S&P FUTURE")
+    assert (future.kind, future.notional, future.market_value) == ("derivative", D(-400), D(10))
+    bond = rows["XS0000000002"]
+    assert (bond.kind, bond.instrument) == ("security", None)
+    assert validate(parsed, None)[:2] == ("complete", D(1))
+
+
+def test_short_positions_and_rejections():
+    short = DOC.replace(item("CORP BOND", "DBT", "40", "4", "XS0000000002", country="GB").encode(),
+                        item("SHORTED", "EC", "40", "4", "US0000000003", "SHRT", 5, "Short").encode())
+    rows = {h.component_key: h for h in parse_nport(short)[1].holdings}
+    assert (rows["US0000000003"].market_value, rows["US0000000003"].quantity) == (D(-40), D(-5))
+    with pytest.raises(SecError, match="document type"):
+        parse_nport(b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "b">]><x>&a;</x>')
+    with pytest.raises(SecError, match="not an N-PORT"):
+        parse_nport(b"<x/>")
+    with pytest.raises(SecError, match="number"):
+        parse_nport(DOC.replace(b"<valUSD>50</valUSD>", b"<valUSD>1e400</valUSD>"))
+    with pytest.raises(SecError, match="malformed"):
+        parse_nport(b"<x>")
+
+
+def test_filing_feed_picks_latest_nport():
+    filing = parse_filing_feed(FEED)
+    assert (filing.accession, filing.cik, filing.filed) == ("0001752724-26-100001", "1100663", date(2026, 11, 25))
+    assert parse_filing_feed(FEED.replace(b"NPORT-P", b"N-CSR")) is None
+
+
+def test_archive_paths_are_pattern_limited():
+    client = SecClient(AGENT, transport=transport([]))
+    client.http.check("GET", "/Archives/edgar/data/1100663/000175272426100001/primary_doc.xml")
+    for path in ("/Archives/edgar/data/1100663/000175272426100001/other.xml",
+                 "/Archives/edgar/data/x/1/primary_doc.xml", "/cgi-bin/browse-edgar/../x"):
+        with pytest.raises(PermissionError):
+            client.http.check("GET", path)
+    with pytest.raises(PermissionError):
+        client.http.check("POST", "/cgi-bin/browse-edgar")
+    assert ARCHIVE_RE.fullmatch("/Archives/edgar/data/1/000000000000000001/primary_doc.xml")
+
+
+def test_collect_stores_version_and_skips_known_filing(tmp_path):
+    conn = connect(tmp_path / "s.db")
+    migrate(conn)
+    session = [[iso(datetime(2026, 10, 1, 13, 30, tzinfo=timezone.utc)),
+                iso(datetime(2026, 10, 1, 20, tzinfo=timezone.utc))]]
+    repo.insert_calendar_version(conn, "US", [[iso(datetime(2026, 9, 30, 13, 30, tzinfo=timezone.utc)),
+                                               iso(datetime(2026, 9, 30, 20, tzinfo=timezone.utc))]] + session, NOW)
+    registry = {IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV", "S&P 500"),
+                K("stock", "US", "OTHER"): RegistryEntry(K("stock", "US", "OTHER"), "x", "manual", "x")}
+    seen = []
+    client = SecClient(AGENT, transport=transport(seen))
+    assert asyncio.run(collect(conn, client, registry, lambda: NOW)) == {"stock:US:IVV": "new"}
+    row = conn.execute("SELECT * FROM etf_versions").fetchone()
+    assert (row["as_of_date"], row["source_kind"], row["published_at"], row["effective_at"]) == \
+        ("2026-09-30", "issuer_full", None, "2026-10-01T13:30:00.000000Z")
+    assert all(agent == AGENT for _, agent in seen)
+    seen.clear()
+    assert asyncio.run(collect(conn, client, registry, lambda: NOW)) == {"stock:US:IVV": "unchanged"}
+    assert not any("primary_doc" in path for path, _ in seen)
+    assert conn.execute("SELECT COUNT(*) FROM etf_versions").fetchone()[0] == 1
+
+
+def test_collect_rejects_mismatched_series(tmp_path):
+    conn = connect(tmp_path / "s.db")
+    migrate(conn)
+    registry = {IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
+    client = SecClient(AGENT, transport=transport([], DOC.replace(b"S000004310", b"S000009999")))
+    assert asyncio.run(collect(conn, client, registry, lambda: NOW)) == {"stock:US:IVV": "failed: SecError"}
+
+
+def test_collector_alerts_until_user_agent_is_set(tmp_path, monkeypatch):
+    from portfolio_monitor.collector import Collector
+    from portfolio_monitor.config import Settings
+    from portfolio_monitor.market.book import QuoteBook
+
+    monkeypatch.delenv("PEM_SEC_USER_AGENT", raising=False)
+    conn = connect(tmp_path / "c.db")
+    migrate(conn)
+    c = Collector(Settings(data_dir=tmp_path, secrets_file=tmp_path / "s.toml", accounts=()), conn, {}, None, None,
+                  QuoteBook(), clock=lambda: NOW)
+    asyncio.run(c.refresh_sec(NOW))
+    alert = conn.execute("SELECT message, resolved_at FROM alerts WHERE alert_key = 'sec:user_agent'").fetchone()
+    assert "PEM_SEC_USER_AGENT" in alert["message"] and alert["resolved_at"] is None
+    assert c.sec is None
+
+
+def test_cash_placeholders_missing_values_and_forwards():
+    extra = (item("FUTURE A", "DE", "5", "0.5", None, None, None, "N/A", deriv=FUTURE).replace(
+                 "<identifiers>", "<cusip>000000000</cusip><identifiers>")
+             + item("BOND B", "DBT", "5", "0.5").replace("<identifiers>", "<cusip>000000000</cusip><identifiers>")
+             + item("EUR FORWARD", "DFE", "-3", "-0.3", deriv="<derivativeInfo><fwdDeriv derivCat=\"FWD\">"
+                    "<amtCurSold>100</amtCurSold><curSold>EUR</curSold></fwdDeriv></derivativeInfo>"))
+    doc = DOC.replace(b"</invstOrSecs>", extra.encode() + b"</invstOrSecs>").replace(
+        b"<netAssets>1000</netAssets>", b"<netAssets>1000</netAssets><cshNotRptdInCorD>7</cshNotRptdInCorD>")
+    rows = parse_nport(doc)[1].holdings
+    kinds = sorted((h.raw_name, h.kind, h.market_value, h.notional) for h in rows if h.raw_name in
+                   ("FUTURE A", "BOND B", "[notional not mapped] EUR FORWARD", "Cash not reported in parts C or D"))
+    assert kinds == [("BOND B", "security", D(5), None), ("Cash not reported in parts C or D", "cash", D(7), None),
+                     ("FUTURE A", "derivative", D(5), D(-400)),
+                     ("[notional not mapped] EUR FORWARD", "derivative", D(-3), D(0))]
+    assert len({h.component_key for h in rows}) == len(rows)
+    with pytest.raises(SecError, match="valUSD"):
+        parse_nport(DOC.replace(b"<valUSD>50</valUSD>", b""))
+
+
+def test_dtd_rejected_in_any_encoding():
+    body = '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE x [<!ENTITY a "b">]><x>&a;</x>'.encode("utf-16")
+    with pytest.raises(SecError, match="document type|malformed"):
+        parse_nport(body)
+
+
+def test_response_size_is_capped_while_streaming(monkeypatch):
+    import portfolio_monitor.etf.sec as sec
+    monkeypatch.setattr(sec, "MAX_DOCUMENT", 100)
+    client = SecClient(AGENT, transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b"x" * 1000)))
+    with pytest.raises(Exception, match="exceeds"):
+        asyncio.run(client.series_for("IVV"))
+
+
+def test_one_failing_fund_does_not_stop_others(tmp_path):
+    conn = connect(tmp_path / "s.db")
+    migrate(conn)
+    bad = K("stock", "US", "BAD")
+    registry = {bad: RegistryEntry(bad, "x", "sec_nport", "bad!"),
+                IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
+    tickers = json.dumps({"fields": ["cik", "seriesId", "classId", "symbol"],
+                          "data": [[1, "S000004310", "C1", "IVV"], "junk", [2, 3]]}).encode()
+
+    def handler(request):
+        if request.url.path == "/files/company_tickers_mf.json":
+            return httpx.Response(200, content=tickers)
+        return transport([]).handler(request)
+
+    client = SecClient(AGENT, transport=httpx.MockTransport(handler))
+    results = asyncio.run(collect(conn, client, registry, lambda: NOW))
+    assert results == {"stock:US:BAD": "not_found", "stock:US:IVV": "new"}
+
+
+def test_rejected_filing_stays_failed(tmp_path):
+    conn = connect(tmp_path / "s.db")
+    migrate(conn)
+    registry = {IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
+    broken = DOC.replace(b"<pctVal>60</pctVal>", b"<pctVal>60</pctVal>").replace(b"<netAssets>1000", b"<netAssets>5000")
+    client = SecClient(AGENT, transport=transport([], broken))
+    first = asyncio.run(collect(conn, client, registry, lambda: NOW))["stock:US:IVV"]
+    assert first.startswith("failed:")
+    assert asyncio.run(collect(conn, client, registry, lambda: NOW)) == {"stock:US:IVV": "failed: unchanged"}
+
+
+def test_effective_time_without_calendar_coverage():
+    from portfolio_monitor.etf.sec import effective_for
+    assert effective_for(date(2026, 9, 30), []) == (datetime(2026, 10, 1, 4, 0, tzinfo=timezone.utc), "rule")
+
+
+def test_eur_future_without_notional_currency_is_unmapped_and_gaps_are_not_coverage():
+    from portfolio_monitor.etf.sec import effective_for
+    from portfolio_monitor.market.feeds import Session
+    eur = item("EUR FUT", "DE", "2", "0.2", None, None, None, "N/A", deriv=FUTURE).replace(
+        "<curCd>USD</curCd>", "<curCd>EUR</curCd>")
+    rows = parse_nport(DOC.replace(b"</invstOrSecs>", eur.encode() + b"</invstOrSecs>"))[1].holdings
+    assert [h.notional for h in rows if h.raw_name.endswith("EUR FUT")] == [D(0)]
+    sep1 = datetime(2026, 9, 1, 13, 30, tzinfo=timezone.utc)
+    oct20 = datetime(2026, 10, 20, 13, 30, tzinfo=timezone.utc)
+    assert effective_for(date(2026, 9, 30), [[Session(sep1, sep1)], [Session(oct20, oct20)]]) == \
+        (datetime(2026, 10, 1, 4, 0, tzinfo=timezone.utc), "rule")
+    oct1 = datetime(2026, 10, 1, 13, 30, tzinfo=timezone.utc)
+    assert effective_for(date(2026, 9, 30), [[Session(sep1, sep1), Session(oct1, oct1)]]) == (oct1, "rule")
+
+
+def test_ticker_map_with_wrong_shape_is_not_cached():
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        body = {"fields": ["cik", "seriesId", "classId", "symbol"], "data": "junk"} if len(calls) == 1 else \
+            json.loads(TICKERS)
+        return httpx.Response(200, content=json.dumps(body).encode())
+
+    client = SecClient(AGENT, transport=httpx.MockTransport(handler))
+    with pytest.raises(SecError):
+        asyncio.run(client.series_for("IVV"))
+    assert asyncio.run(client.series_for("IVV")) == "S000004310"
+
+
+def test_compressed_bodies_are_rejected():
+    client = SecClient(AGENT, transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, content=b"x", headers={"Content-Encoding": "gzip"})))
+    with pytest.raises(Exception, match="compressed|encoding"):
+        asyncio.run(client.series_for("IVV"))
+
+
+def test_ticker_map_without_valid_series_is_not_cached():
+    bad = json.dumps({"fields": ["cik", "seriesId", "classId", "symbol"], "data": [[1, "X1", "C1", "IVV"]]}).encode()
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(200, content=bad if len(calls) == 1 else TICKERS)
+
+    client = SecClient(AGENT, transport=httpx.MockTransport(handler))
+    with pytest.raises(SecError):
+        asyncio.run(client.series_for("IVV"))
+    assert asyncio.run(client.series_for("IVV")) == "S000004310"

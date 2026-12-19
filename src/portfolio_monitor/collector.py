@@ -22,6 +22,7 @@ from portfolio_monitor.adapters.toss import TossAdapter
 from portfolio_monitor.classification.resolver import load_overrides, sync_overrides
 from portfolio_monitor.classification.taxonomy import load_taxonomy
 from portfolio_monitor.etf.rebalance import load_rules, maintain as maintain_rebalance
+from portfolio_monitor.etf.sec import USER_AGENT_ENV, SecClient, SecError, collect, user_agent
 from portfolio_monitor.etf.versions import component_keys, load_registry, sync_registry
 from portfolio_monitor.config import AccountConfig, ConfigError, Settings, load_secrets, load_settings
 from portfolio_monitor.market.book import QuoteBook, ReplayRequired
@@ -39,6 +40,7 @@ EPSILON = timedelta(microseconds=1)
 CALENDAR_INTERVAL = timedelta(hours=1)
 DISK_FREE_FRACTION = 0.05
 RESIDUAL_TOLERANCE = Decimal("0.01")
+SEC_INTERVAL = timedelta(hours=6)
 log = logging.getLogger("portfolio_monitor.collector")
 
 
@@ -73,6 +75,9 @@ class Collector:
         self.snapshotted: set[datetime] = set()
         self.calendars_at: datetime | None = None
         self.rebalance_at: datetime | None = None
+        self.sec_at: datetime | None = None
+        self.sec: SecClient | None = None
+        self.registry = load_registry()
         self.rules = load_rules()
         self.stopping = False
 
@@ -162,6 +167,39 @@ class Collector:
             except (sqlite3.Error, ValueError, KeyError, ArithmeticError) as exc:
                 log.warning("rebalance maintenance failed (%s)", type(exc).__name__)
                 repo.raise_alert(self.conn, "rebalance", "warning", "rebalance maintenance failed", now)
+        if self.sec_at is None or now - self.sec_at >= SEC_INTERVAL:
+            self.sec_at = now
+            await self.refresh_sec(now)
+
+    async def refresh_sec(self, now: datetime) -> None:
+        if not any(e.source == "sec_nport" for e in self.registry.values()):
+            return
+        try:
+            agent = user_agent()
+        except SecError as exc:
+            repo.raise_alert(self.conn, "sec:user_agent", "warning", str(exc), now)
+            return
+        if agent is None:
+            repo.raise_alert(self.conn, "sec:user_agent", "warning",
+                             f"automated ETF holdings are off until {USER_AGENT_ENV} is set", now)
+            return
+        repo.resolve_alert(self.conn, "sec:user_agent", now)
+        if self.sec is None:
+            self.sec = SecClient(agent)
+        try:
+            results = await collect(self.conn, self.sec, self.registry, self.clock)
+        except (SecError, ProviderError, httpx.HTTPError, PermissionError, sqlite3.Error, KeyError,
+                ValueError) as exc:
+            repo.raise_alert(self.conn, "sec:holdings", "warning",
+                             f"SEC holdings collection failed ({getattr(exc, 'code', type(exc).__name__)})", now)
+            return
+        bad = sorted(k for k, s in results.items() if s == "not_found" or s.startswith("failed")
+                     or "without mapped notional" in s)
+        if bad:
+            repo.raise_alert(self.conn, "sec:holdings", "warning",
+                             f"SEC holdings unavailable or rejected for {', '.join(bad)}", now)
+        else:
+            repo.resolve_alert(self.conn, "sec:holdings", now)
 
     def snapshot(self, minute: datetime, kind: str, knowledge: datetime) -> bool:
         s = self.settings.scheduler

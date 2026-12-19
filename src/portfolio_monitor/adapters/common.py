@@ -122,18 +122,46 @@ class ReadOnlyClient:
                                          follow_redirects=False)
 
     def check(self, method: str, path: str, api_id: str | None = None) -> None:
-        if (method.upper(), path, api_id) not in self.allow:
+        method = method.upper()
+        if (method, path, api_id) in self.allow:
+            return
+        if not any(isinstance(rule, re.Pattern) and m == method and a == api_id and rule.fullmatch(path)
+                   for m, rule, a in self.allow):
             raise PermissionError(f"request not in read-only allowlist: {method.upper()} {path} {api_id or ''}".strip())
 
-    async def request(self, method: str, path: str, *, params: dict | None = None, headers: dict | None = None,
-                      content: bytes | None = None, api_id: str | None = None,
-                      check_status: bool = True) -> httpx.Response:
+    def _build(self, method: str, path: str, params, headers, content, api_id) -> httpx.Request:
         self.check(method, path, api_id)
         if httpx.Headers(headers or {}).get("api-id") != api_id:
             raise PermissionError("api-id header does not match the allowlisted api_id")
         request = self._client.build_request(method.upper(), path, params=params, headers=headers, content=content)
         if f"{request.url.scheme}://{request.url.netloc.decode()}" != self.origin or request.url.path != path:
             raise PermissionError("request URL does not match the allowed origin and path")
+        return request
+
+    async def get_limited(self, path: str, max_bytes: int, *, params: dict | None = None,
+                          headers: dict | None = None) -> bytes:
+        headers = {**(headers or {}), "Accept-Encoding": "identity"}
+        response = await self._client.send(self._build("GET", path, params, headers, None, None), stream=True)
+        try:
+            if response.is_redirect:
+                raise ProviderError("redirect", f"unexpected redirect from {path}")
+            raise_for_status(response)
+            if response.headers.get("content-encoding", "identity").lower() != "identity":
+                raise ProviderError("encoding", f"{path} sent a compressed body")
+            chunks, size = [], 0
+            async for chunk in response.aiter_bytes():
+                size += len(chunk)
+                if size > max_bytes:
+                    raise ProviderError("too_large", f"{path} exceeds {max_bytes} bytes")
+                chunks.append(chunk)
+            return b"".join(chunks)
+        finally:
+            await response.aclose()
+
+    async def request(self, method: str, path: str, *, params: dict | None = None, headers: dict | None = None,
+                      content: bytes | None = None, api_id: str | None = None,
+                      check_status: bool = True) -> httpx.Response:
+        request = self._build(method, path, params, headers, content, api_id)
         response = await self._client.send(request)
         if response.is_redirect:
             raise ProviderError("redirect", f"unexpected redirect from {path}")

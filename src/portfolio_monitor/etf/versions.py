@@ -57,6 +57,7 @@ class Parsed:
     multiple: Decimal | None = None
     published_at: datetime | None = None
     effective_at: datetime | None = None
+    effective_basis: str = "source"
 
 
 @dataclass(frozen=True)
@@ -180,7 +181,7 @@ def validate(parsed: Parsed, previous_count: int | None) -> tuple[str, Decimal |
 
 def effective_time(parsed: Parsed, sessions: list[Session]) -> tuple[datetime, str] | None:
     if parsed.effective_at is not None:
-        return parsed.effective_at, "source"
+        return parsed.effective_at, parsed.effective_basis
     after = datetime.combine(parsed.as_of_date + timedelta(days=1), time(0), timezone.utc)
     starts = sorted(s.start for s in sessions if s.start >= after)
     return (starts[0], "rule") if starts else None
