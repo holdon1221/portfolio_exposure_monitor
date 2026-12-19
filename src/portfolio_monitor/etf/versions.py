@@ -122,7 +122,7 @@ def _digest(parsed: Parsed) -> str:
     rows = sorted(dumps([h.component_key, h.kind, _key_text(h.instrument), _text(h.quantity), _text(h.weight),
                          _text(h.market_value), _text(h.notional), _text(h.price), h.currency, _text(h.fx_rate)]
                         + (["unmapped"] if h.raw_name and h.raw_name.startswith(UNMAPPED) else [])
-                        + (["index_swap"] if h.raw_name and h.raw_name.startswith(INDEX_SWAP) else []))
+                        + ([h.raw_name.split(" | ")[0]] if h.raw_name and h.raw_name.startswith(INDEX_SWAP) else []))
                   for h in parsed.holdings)
     head = [parsed.as_of_date.isoformat(), parsed.source_kind, _text(parsed.fund_net_assets),
             _text(parsed.shares_outstanding), _text(parsed.fund_close), parsed.currency, _text(parsed.multiple),
@@ -344,15 +344,16 @@ class Composer:
         net_assets, currency = _dec(version["fund_net_assets"]), version["currency"]
         components = []
         for r in rows:
-            instrument = InstrumentKey(r["ikind"], r["venue"], r["symbol"]) if r["ikind"] else None
+            swap_ref = r["kind"] == "derivative" and (r["raw_name"] or "").startswith(INDEX_SWAP)
+            instrument = InstrumentKey(r["ikind"], r["venue"], r["symbol"]) if r["ikind"] and not swap_ref else None
+            if swap_ref:
+                instrument = InstrumentKey("index", "SWAP", r["raw_name"][len(INDEX_SWAP):].split(" | ")[0][:60])
             mapped = self._isins.get(r["component_key"]) if instrument is None and r["kind"] != "cash" else None
             if mapped is not None:
                 instrument = mapped[0]
                 self.isins_used.add(f"{r['component_key']}@{mapped[1]}")
                 recorded = parse_iso(mapped[1])
                 self.recorded = recorded if self.recorded is None else max(self.recorded, recorded)
-            if instrument is None and r["kind"] == "derivative" and (r["raw_name"] or "").startswith(INDEX_SWAP):
-                instrument = InstrumentKey("index", "SWAP", r["raw_name"][len(INDEX_SWAP):].split(" | ")[0][:60])
             instrument = instrument or InstrumentKey("unresolved", "ETF", r["component_key"])
             derivative = r["kind"] == "derivative"
             marker = derivative and (r["raw_name"] or "").startswith(UNMAPPED)

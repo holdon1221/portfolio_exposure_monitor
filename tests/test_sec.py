@@ -577,3 +577,19 @@ def test_known_version_lookup_breaks_timestamp_ties_by_id(tmp_path):
     registry = {IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
     assert asyncio.run(collect(conn, client, registry, lambda: NOW)) == {"stock:US:IVV": "unchanged"}
     assert not any("primary_doc" in path for path, _ in seen)
+
+
+def test_swap_rates_index_identity_and_merge_by_index():
+    for pay in ("   ", "NONE", "n/a", ""):
+        doc = DOC.replace(b"</invstOrSecs>", swap_item("N/A", pay).encode() + b"</invstOrSecs>")
+        swap = next(h for h in parse_nport(doc)[1].holdings if "TRS" in (h.raw_name or ""))
+        assert swap.notional is None, pay
+    a = swap_item().replace("<identifiers></identifiers>", '<identifiers><isin value="US00000000Q1"/></identifiers>')
+    b = a.replace("Synthetic Health Index", "Other Index").replace('floatingRtIndex="N/A"/><floatingPmntDesc curCd="USD" '
+                                                                    'fixedOrFloating="Floating" floatingRtIndex="FEDL01"',
+                                                                    'floatingRtIndex="FEDL01"/><floatingPmntDesc '
+                                                                    'curCd="USD" fixedOrFloating="Floating" '
+                                                                    'floatingRtIndex="N/A"')
+    rows = parse_nport(DOC.replace(b"</invstOrSecs>", (a + b).encode() + b"</invstOrSecs>"))[1].holdings
+    swaps = sorted((h.raw_name.split(" | ")[0], h.notional) for h in rows if h.component_key.startswith("US00000000Q1"))
+    assert swaps == [("[index swap] Other Index", D(-1600)), ("[index swap] Synthetic Health Index", D(1600))]

@@ -40,6 +40,7 @@ DERIVATIVE_CATEGORIES = ("DCO", "DCR", "DE", "DFE", "DIR", "DO")
 NEW_YORK = ZoneInfo("America/New_York")
 MAX_OTHER_ASSETS = Decimal("0.05")
 PARSER_REVISION = "nport-2"
+RATE_RE = re.compile(r"[A-Z][A-Z0-9_.\-]{1,19}")
 TOTALS_TOLERANCE = Decimal("0.02")
 
 
@@ -218,11 +219,13 @@ def _index_swap(item: ET.Element) -> tuple[Decimal | None, str | None]:
     amount, currency = _number(_text(swap, "notionalAmt")), _text(swap, "curCd")
     if not name or receive is None or pay is None or amount is None or amount <= 0 or currency != "USD":
         return None, None
-    legs = (receive, pay)
-    if any(leg.get("fixedOrFloating") != "Floating" or not leg.get("floatingRtIndex") for leg in legs):
+    if any(leg.get("fixedOrFloating") != "Floating" for leg in (receive, pay)):
         return None, None
-    receives_rate = receive.get("floatingRtIndex") != "N/A"
-    pays_rate = pay.get("floatingRtIndex") != "N/A"
+    rates = [leg.get("floatingRtIndex") or "" for leg in (receive, pay)]
+    valid = all(r == "N/A" or (RATE_RE.fullmatch(r) and r not in ("NONE", "NULL", "NA")) for r in rates)
+    if sorted(r == "N/A" for r in rates) != [False, True] or not valid:
+        return None, None
+    receives_rate, pays_rate = rates[0] != "N/A", rates[1] != "N/A"
     if pays_rate and not receives_rate:
         return amount, name
     if receives_rate and not pays_rate:
@@ -284,7 +287,7 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
                 "security" if instrument is not None or category in ("EC", "EP", "DBT", "ABS-O", "ABS-MBS") else "other"
         name = ((name_prefix if derivative and name_prefix else "")
                 + (_text(item, "name") or "unnamed"))[:200]
-        known = (notional is not None, name_prefix.startswith(INDEX_SWAP))
+        known = (notional is not None, name_prefix if name_prefix.startswith(INDEX_SWAP) else None)
         key = (identity, kind, instrument, known) if identity else (f"{name[:40]}#{index}", kind, instrument, known)
         shares = instrument is not None and _text(item, "units") == "NS"
         row = merged.setdefault(key, {"value": Decimal(0), "notional": None, "name": name,
@@ -300,7 +303,7 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
             row["quantity"] += -abs(balance) if short else balance
     cash = _number(_text(fund, "cshNotRptdInCorD"))
     if cash:
-        merged[("cash-not-reported", "cash", None, (False, False))] = {"value": cash, "notional": None, "quantity": None,
+        merged[("cash-not-reported", "cash", None, (False, None))] = {"value": cash, "notional": None, "quantity": None,
                                                          "name": "Cash not reported in parts C or D"}
     total_assets, total_liabilities = _number(_text(fund, "totAssets")), _number(_text(fund, "totLiabs"))
     if total_assets is not None and total_liabilities is not None:
@@ -314,7 +317,7 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
             for key, amount, name in (("other-assets", other_assets, "Receivables and other assets"),
                                       ("other-liabilities", -other_liabilities, "Payables and other liabilities")):
                 if amount:
-                    merged[(key, "cash", None, (False, False))] = {"value": amount, "notional": None, "quantity": None,
+                    merged[(key, "cash", None, (False, None))] = {"value": amount, "notional": None, "quantity": None,
                                                           "name": f"{name} not itemized (fund totals)"}
     holdings = []
     used: set[str] = set()
