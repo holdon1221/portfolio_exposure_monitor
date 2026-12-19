@@ -99,9 +99,9 @@ class LoginLimiter:
 
     def succeeded(self, client: str, ticket: object) -> None:
         with self._lock:
-            self._attempts.pop(client, None)
-            if ticket in self._global:
-                self._global.remove(ticket)
+            for q in (self._attempts.get(client, deque()), self._global):
+                if ticket in q:
+                    q.remove(ticket)
 
 
 def main(argv: list[str] | None = None) -> int:

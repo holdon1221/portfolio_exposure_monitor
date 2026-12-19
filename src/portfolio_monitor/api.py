@@ -189,7 +189,8 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
     def same_origin(request: Request) -> None:
         origin = request.headers.get("origin")
         site = request.headers.get("sec-fetch-site")
-        if (origin is not None and origin != f"{request.url.scheme}://{request.url.netloc}") or \
+        host = request.headers.get("host", "")
+        if (origin is not None and origin not in (f"https://{host}", f"http://{host}")) or \
                 (site is not None and site not in ("same-origin", "none")):
             raise HTTPException(403, "cross-origin request refused")
 
@@ -231,12 +232,15 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         gaps = [dict(r) for r in conn.execute(
             """SELECT from_minute, to_minute, reason FROM collection_gaps WHERE to_minute >= ? AND from_minute < ?
                ORDER BY from_minute LIMIT 1000""", (iso(a), iso(b)))]
+        envelope = _envelope(rows[-1]) if rows else {**_common(conn), "as_of": None, "retrieved_at": None,
+                                                       "revision": None, "revision_kind": None,
+                                                       "quality": "unavailable"}
         points = [{"as_of": r["minute"], "retrieved_at": r["computed_at"], "revision": r["revision"],
                    "revision_kind": r["kind"], "quality": r["nav_quality"], "completeness": r["completeness"],
                    "missing_accounts": json.loads(r["missing_accounts"]),
                    "stale_sources": json.loads(r["stale_sources"]),
                    **{f: r[f] for f in ("nav_krw", "gross", "net", "long", "short")}} for r in rows]
-        return {**_common(conn), "from": iso(a), "to": iso(b), "resolution": resolution, "revision": revision,
+        return {**envelope, "from": iso(a), "to": iso(b), "resolution": resolution, "revision_mode": revision,
                 "points": points, "gaps": gaps}
 
     @app.get("/v1/exposures", dependencies=[Depends(user)])
@@ -278,7 +282,8 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         except HTTPException:
             states = {}
         out = []
-        for acc in conn.execute("SELECT account_id, provider, account_type, label, ref_mask, enabled FROM accounts"):
+        for acc in conn.execute("""SELECT account_id, provider, account_type, label, ref_mask, enabled FROM accounts
+                                   ORDER BY label LIMIT 200"""):
             last = conn.execute("""SELECT status, error_code, requested_at FROM collection_runs WHERE account_id = ?
                                    ORDER BY requested_at DESC LIMIT 1""", (acc["account_id"],)).fetchone()
             ok = conn.execute("""SELECT observed_at FROM collection_runs WHERE account_id = ? AND status = 'ok'
@@ -348,7 +353,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         beat = conn.execute("SELECT at FROM heartbeats WHERE component = 'collector'").fetchone()
         last = conn.execute("SELECT MAX(minute) AS m FROM portfolio_snapshots").fetchone()["m"]
         streaks, successes = {}, {}
-        for acc in conn.execute("SELECT account_id FROM accounts WHERE enabled = 1"):
+        for acc in conn.execute("SELECT account_id FROM accounts WHERE enabled = 1 ORDER BY account_id LIMIT 200"):
             ok = conn.execute("""SELECT MAX(observed_at) AS t FROM collection_runs WHERE account_id = ?
                                  AND status = 'ok'""", (acc["account_id"],)).fetchone()
             successes[acc["account_id"]] = ok["t"]
@@ -363,14 +368,15 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
             """SELECT alert_key, severity, message, first_at, last_at, count FROM alerts WHERE resolved_at IS NULL
                ORDER BY last_at DESC LIMIT 200""")]
         disk = shutil.disk_usage(Path(db_path).parent)
-        backups = sorted(Path(db_path).parent.glob("backups/*.enc"))
+        backup_dir = Path(db_path).parent / "backups"
+        latest_backup = max((e.stat().st_mtime for e in os.scandir(backup_dir) if e.name.endswith(".enc")),
+                            default=None) if backup_dir.is_dir() else None
         return {**_common(conn), "now": iso(now), "last_success": successes,
                 "heartbeat_age_seconds": None if beat is None else
                 int((now - parse_iso(beat["at"])).total_seconds()),
                 "last_snapshot": last, "error_streaks": streaks, "open_alerts": alerts,
                 "db_bytes": os.path.getsize(db_path), "disk_free_bytes": disk.free,
-                "last_backup": iso(datetime.fromtimestamp(backups[-1].stat().st_mtime).astimezone())
-                if backups else None}
+                "last_backup": iso(datetime.fromtimestamp(latest_backup).astimezone()) if latest_backup else None}
 
     if static_dir is not None:
         app.mount("/", StaticFiles(directory=static_dir, html=True), name="web")
