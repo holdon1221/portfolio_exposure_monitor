@@ -35,7 +35,11 @@
         <button id="logout" type="button">로그아웃</button>
       </div>
     </header>
-    <section id="overview" class="view"></section>
+    <section id="overview" class="view">
+      <div id="overview-cards" class="cards"></div>
+      <p id="overview-meta" class="muted"></p>
+      <div id="nav-chart" class="chart"></div>
+    </section>
     <section id="exposure" class="view" hidden>
       <div class="filters">
         <select id="level">
@@ -50,11 +54,22 @@
         <select id="account"><option value="*">전체 계좌</option></select>
         <input id="at" type="datetime-local" aria-label="조회 시각">
       </div>
+      <p id="exposure-path" class="muted"></p>
       <div id="exposure-chart" class="chart"></div>
       <div id="exposure-table"></div>
+      <div id="exposure-period" hidden>
+        <h3 id="exposure-period-title"></h3>
+        <div id="exposure-period-chart" class="chart"></div>
+      </div>
     </section>
-    <section id="accounts" class="view" hidden></section>
-    <section id="etf" class="view" hidden></section>
+    <section id="accounts" class="view" hidden>
+      <div id="account-list"></div>
+      <div id="positions"></div>
+    </section>
+    <section id="etf" class="view" hidden>
+      <div id="etf-list"></div>
+      <div id="holdings"></div>
+    </section>
     <section id="history" class="view" hidden>
       <div class="filters">
         <select id="range">

@@ -27,4 +27,5 @@ th:first-child, td:first-child { text-align: left; }
 #login { max-width: 320px; margin: 20vh auto; display: flex; flex-direction: column; gap: 10px; padding: 16px; }
 .error { color: var(--bad); }
 .muted { color: var(--muted); font-size: 12px; }
-.row-button { cursor: pointer; }
+.link { background: none; border: none; color: var(--accent); padding: 0; font: inherit; cursor: pointer; text-align: left; }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); }

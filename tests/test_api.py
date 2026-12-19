@@ -293,3 +293,13 @@ def test_backup_scan_tolerates_vanishing_files(tmp_path, monkeypatch):
     monkeypatch.setattr(api.os, "scandir", Scan)
     assert api._latest_mtime(d) == (d / "b.enc").stat().st_mtime
     assert api._latest_mtime(tmp_path / "missing") is None
+
+
+def test_exposure_rate_and_flow_metric_eligibility(client):
+    login(client)
+    exp = client.get("/v1/exposures").json()
+    assert "usd_krw" in exp
+    hist = client.get("/v1/portfolio/history", params={"from": "2026-12-01T00:00:00Z",
+                                                        "to": "2026-12-01T00:03:00Z"}).json()
+    assert hist["cash_flows_complete"] is False and "cash-flow" in hist["metrics_reason"]
+    assert "usd_krw" in hist["points"][0]
