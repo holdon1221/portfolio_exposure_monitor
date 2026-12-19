@@ -192,3 +192,16 @@ def test_bridge_firewall_check_accepts_names_and_numeric_uids():
         assert re.search(pattern, listing)
     assert not re.search(pattern, "meta skuid 99 drop")
     assert subprocess.run(["sh", "-n", "-c", script]).returncode == 0
+
+
+def test_backup_dir_must_be_private_and_status_is_written(db, key, tmp_path):
+    from portfolio_monitor.storage.backup import write_status
+    shared = tmp_path / "shared"
+    shared.mkdir(mode=0o770)
+    os.chmod(shared, 0o770)
+    with pytest.raises(BackupError):
+        create_backup(db, shared, key, NOW)
+    write_status(tmp_path, "20261201T000000Z.enc", NOW)
+    status = tmp_path / "backup-status.json"
+    assert oct(status.stat().st_mode)[-3:] == "640"
+    assert '"at": "2026-12-01T00:00:00.000000Z"' in status.read_text()
