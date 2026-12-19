@@ -245,3 +245,50 @@ def recent_price_batches(conn: sqlite3.Connection, since: datetime) -> list[dict
     return [{"batch_id": r["batch_id"], "kind": r["kind"], "source": r["source"],
              "received_at": parse_iso(r["received_at"]), "recorded_at": parse_iso(r["recorded_at"]),
              "payload": unpack(r["payload"])} for r in rows]
+
+
+CLASSIFICATION_PRECEDENCE = {"override": 0, "sec": 1, "krx": 1, "issuer": 2}
+
+
+def insert_classification(conn: sqlite3.Connection, instrument: int, row: dict, now: datetime) -> int:
+    if row["source"] not in CLASSIFICATION_PRECEDENCE:
+        raise ValueError(f"unknown classification source {row['source']}")
+    with write_tx(conn):
+        cur = conn.execute(
+            """INSERT INTO classifications (instrument_id, taxonomy_version, asset_class, sector, industry_group,
+                 industry, sub_industry, themes, source, evidence, confidence, valid_from, recorded_at, entity, fund)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (instrument, row["taxonomy_version"], row["asset_class"], row.get("sector"), row.get("industry_group"),
+             row.get("industry"), row.get("sub_industry"), dumps(list(row.get("themes", ()))), row["source"],
+             dumps(row.get("evidence", {})), str(row["confidence"]), iso(row["valid_from"]), iso(now),
+             row.get("entity"), int(bool(row.get("fund")))),
+        )
+        conn.execute("DELETE FROM reclassification_queue WHERE instrument_id = ?", (instrument,))
+    return cur.lastrowid
+
+
+def classifications_at(conn: sqlite3.Connection, boundary: datetime, knowledge: datetime) -> dict[tuple, dict]:
+    rows = conn.execute(
+        """SELECT c.*, i.kind, i.venue, i.symbol FROM classifications c JOIN instruments i USING (instrument_id)
+           WHERE c.valid_from <= ? AND c.recorded_at <= ?""",
+        (iso(boundary), iso(knowledge)),
+    ).fetchall()
+    best: dict[tuple, tuple] = {}
+    for row in rows:
+        rank = (-CLASSIFICATION_PRECEDENCE[row["source"]], row["valid_from"], row["recorded_at"],
+                row["classification_id"])
+        key = (row["kind"], row["venue"], row["symbol"])
+        if key not in best or rank > best[key][0]:
+            best[key] = (rank, dict(row))
+    return {key: value[1] for key, value in best.items()}
+
+
+def enqueue_reclassification(conn: sqlite3.Connection, instrument: int, reason: str, now: datetime) -> None:
+    with write_tx(conn):
+        conn.execute(
+            """INSERT INTO reclassification_queue (instrument_id, reason, first_at, last_attempt_at, attempts)
+               VALUES (?, ?, ?, ?, 1)
+               ON CONFLICT (instrument_id) DO UPDATE SET reason = excluded.reason,
+                 last_attempt_at = excluded.last_attempt_at, attempts = reclassification_queue.attempts + 1""",
+            (instrument, reason, iso(now), iso(now)),
+        )
