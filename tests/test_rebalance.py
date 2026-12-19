@@ -85,13 +85,22 @@ def test_rules_expand_once(conn):
     (b"[]", "unexpected"),
     (json.dumps({"subject": "S&P 500", "announced_at": "2026-12-05", "effective_at": "x"}).encode(), "ISO"),
     (json.dumps({"subject": "S&P 500", "announced_at": "2026-12-05T00:00:00Z",
-                 "effective_at": "2026-12-21T14:30:00Z"}).encode(), "no changes"),
+                 "effective_at": "2026-12-21T14:30:00Z", "source_url": "https://x.invalid/a"}).encode(), "no changes"),
     (json.dumps({"subject": "S&P 500", "announced_at": "2026-12-05T00:00:00Z", "effective_at": "2026-12-21T14:30:00Z",
-                 "additions": [{"instrument": "AAPL"}]}).encode(), "kind:VENUE:SYMBOL"),
+                 "source_url": "https://x.invalid/a", "additions": [{"instrument": "AAPL"}]}).encode(),
+     "kind:VENUE:SYMBOL"),
     (json.dumps({"subject": "S&P 500", "announced_at": "2026-12-05T00:00:00Z", "effective_at": "2026-12-21T14:30:00Z",
-                 "weights": [{"instrument": "stock:US:A", "weight": 5}]}).encode(), "fraction"),
+                 "source_url": "https://x.invalid/a", "weights": [{"instrument": "stock:US:A", "weight": 5}]}).encode(),
+     "fraction"),
     (json.dumps({"subject": "S&P 500", "announced_at": "2026-12-05T00:00:00Z", "effective_at": "2026-12-21T14:30:00Z",
                  "source_url": "http://x", "additions": [{"name": "A"}]}).encode(), "https"),
+    (json.dumps({"subject": "S&P 500", "announced_at": "2026-12-05T00:00:00Z", "effective_at": "2026-12-21T14:30:00Z",
+                 "source_url": "https:///path", "additions": [{"name": "A"}]}).encode(), "host"),
+    (json.dumps({"subject": "S&P 500", "announced_at": "2026-12-05T00:00:00Z", "effective_at": "2026-12-21T14:30:00Z",
+                 "additions": [{"name": "A"}]}).encode(), "https"),
+    (json.dumps({"subject": "S&P 500", "announced_at": 5, "effective_at": "2026-12-21T14:30:00Z"}).encode(), "ISO"),
+    (json.dumps({"subject": "S&P 500", "announced_at": "0001-01-01T00:00:00+14:00",
+                 "effective_at": "2026-12-21T14:30:00Z"}).encode(), "announced_at"),
 ])
 def test_announcement_validation(body, message):
     with pytest.raises(AnnouncementError, match=message):
@@ -103,11 +112,12 @@ def test_announcement_links_to_nearby_scheduled_event(conn):
     record_announcement(conn, announcement(additions=[{"instrument": "stock:US:CCC"}]), NOW + timedelta(days=5))
     assert statuses(conn, NOW + timedelta(days=6))[("S&P 500", "scheduled", iso(ESTIMATE))] == "announced"
     assert statuses(conn, EFFECTIVE)[("S&P 500", "scheduled", iso(ESTIMATE))] == "effective_announced"
-    far = parse_announcement(json.dumps({"subject": "S&P 500", "announced_at": "2026-12-05T22:00:00Z",
-                                         "effective_at": "2027-01-29T14:30:00Z",
-                                         "additions": [{"name": "Someone"}]}).encode())
-    record_announcement(conn, far, NOW + timedelta(days=5))
-    assert ("S&P 500", "unscheduled", "2027-01-29T14:30:00.000000Z") in statuses(conn, NOW)
+    for effective in ("2027-01-29T14:30:00Z", "2027-02-01T14:30:00Z"):
+        far = announcement(effective_at=effective, additions=[{"name": "Someone"}])
+        assert record_announcement(conn, far, NOW + timedelta(days=5))[1]
+    st = statuses(conn, NOW + timedelta(days=6))
+    assert ("S&P 500", "unscheduled", "2027-01-29T14:30:00.000000Z") in st
+    assert ("S&P 500", "unscheduled", "2027-02-01T14:30:00.000000Z") in st
 
 
 def test_pending_stale_then_confirmed(conn):
@@ -144,7 +154,10 @@ def test_partial_source_cannot_prove_deletion(conn):
                                            deletions=[{"instrument": "stock:US:BBB"}]), NOW)
     version(conn, date(2026, 12, 21), ["CCC", "BBB"], kind="partial", weights={"CCC": D("0.1"), "BBB": D("0.1")})
     evaluate(conn, datetime(2026, 12, 22, tzinfo=timezone.utc))
-    row = conn.execute("SELECT kind, evidence FROM rebalance_observations WHERE kind = 'confirmed'").fetchone()
+    assert conn.execute("SELECT COUNT(*) FROM rebalance_observations WHERE kind = 'confirmed'").fetchone()[0] == 0
+    version(conn, date(2026, 12, 22), ["CCC"], kind="partial", weights={"CCC": D("0.1")})
+    evaluate(conn, datetime(2026, 12, 23, tzinfo=timezone.utc))
+    row = conn.execute("SELECT evidence FROM rebalance_observations WHERE kind = 'confirmed'").fetchone()
     assert json.loads(row["evidence"])["unverified"] == ["delete:stock:US:BBB"]
 
 
@@ -223,3 +236,91 @@ def test_api_reports_derived_status(conn, tmp_path):
     expected = "effective_announced" if datetime.now(timezone.utc) >= EFFECTIVE else "announced"
     assert event["status"] == expected and event["kind"] == "unscheduled"
     assert event["observations"][0]["announced_changes"]["additions"] == [{"name": "New Co"}]
+
+
+def test_holdings_before_effective_close_do_not_count(conn):
+    late = announcement(effective_at="2026-12-21T22:30:00Z", additions=[{"instrument": "stock:US:CCC"}])
+    record_announcement(conn, late, NOW)
+    version(conn, date(2026, 12, 21), ["AAA", "CCC"])
+    evaluate(conn, datetime(2026, 12, 22, 1, 0, tzinfo=timezone.utc))
+    assert conn.execute("SELECT COUNT(*) FROM rebalance_observations WHERE kind = 'confirmed'").fetchone()[0] == 0
+    version(conn, date(2026, 12, 22), ["AAA", "CCC"])
+    evaluate(conn, datetime(2026, 12, 23, 1, 0, tzinfo=timezone.utc))
+    assert conn.execute("SELECT COUNT(*) FROM rebalance_observations WHERE kind = 'confirmed'").fetchone()[0] == 1
+
+
+def test_unresolved_weights_block_confirmation(conn):
+    record_announcement(conn, announcement(additions=[{"instrument": "stock:US:CCC"}],
+                                           weights=[{"name": "New Co", "weight": "0.1"}]), NOW)
+    version(conn, date(2026, 12, 21), ["AAA", "CCC"])
+    at = datetime(2026, 12, 22, tzinfo=timezone.utc)
+    evaluate(conn, at)
+    assert list(statuses(conn, at).values()) == ["effective_unverifiable"]
+
+
+def test_knowledge_cutoff_and_reimport(conn):
+    ann = announcement(additions=[{"instrument": "stock:US:CCC"}])
+    record_announcement(conn, ann, datetime(2026, 12, 23, tzinfo=timezone.utc))
+    version(conn, date(2026, 12, 21), ["AAA", "CCC"])
+    evaluate(conn, datetime(2026, 12, 22, 12, tzinfo=timezone.utc))
+    assert conn.execute("SELECT COUNT(*) FROM rebalance_observations WHERE kind = 'confirmed'").fetchone()[0] == 0
+    evaluate(conn, datetime(2026, 12, 23, 1, tzinfo=timezone.utc))
+    assert record_announcement(conn, ann, datetime(2026, 12, 23, 2, tzinfo=timezone.utc))[1] is False
+    at = datetime(2026, 12, 23, 3, tzinfo=timezone.utc)
+    evaluate(conn, at)
+    assert list(statuses(conn, at).values()) == ["confirmed"]
+    assert conn.execute("SELECT COUNT(*) FROM rebalance_observations WHERE kind = 'confirmed'").fetchone()[0] == 1
+
+
+def test_session_revisions_count_once_and_early_close_estimate(conn):
+    record_announcement(conn, announcement(additions=[{"instrument": "stock:US:CCC"}]), NOW)
+    early = datetime(2026, 12, 22, 14, 30, tzinfo=timezone.utc)
+    repo.insert_calendar_version(conn, "US", [[iso(early), iso(early + timedelta(hours=3))],
+                                              session(23)], NOW + timedelta(days=1))
+    evaluate(conn, datetime(2026, 12, 23, 22, 0, tzinfo=timezone.utc))
+    assert list(statuses(conn, datetime(2026, 12, 23, 22, tzinfo=timezone.utc)).values()) == ["pending_data"]
+    repo.insert_calendar_version(conn, "US", [[iso(datetime(2027, 3, 19, 13, 30, tzinfo=timezone.utc)),
+                                               iso(datetime(2027, 3, 19, 17, 0, tzinfo=timezone.utc))]], NOW)
+    expand_rules(conn, [r for r in load_rules() if r.index_id == "S&P 500"], NOW + timedelta(days=2))
+    estimates = {r[0] for r in conn.execute("SELECT scheduled_at_estimate FROM rebalance_events WHERE kind = "
+                                            "'scheduled'")}
+    assert "2027-03-19T17:00:00.000000Z" in estimates
+
+
+def test_observed_change_with_unresolved_components(conn):
+    for day, name in ((17, "OLD"), (18, "NEW")):
+        rows = [Holding(name, "security", None, weight=D(1))]
+        at = datetime(2026, 12, day, 23, tzinfo=timezone.utc)
+        store_version(conn, FUND, Parsed(date(2026, 12, day), "issuer_full", rows, effective_at=at), None, at, [],
+                      at)
+    observe_changes(conn, datetime(2026, 12, 19, tzinfo=timezone.utc))
+    row = conn.execute("SELECT observed_at, evidence FROM rebalance_observations WHERE kind = 'observed_change'"
+                       ).fetchone()
+    assert json.loads(row["evidence"])["added"] == ["unresolved:NEW"]
+    assert row["observed_at"] == "2026-12-18T23:00:00.000000Z"
+
+
+def test_carried_forward_holdings_are_estimated(conn):
+    from portfolio_monitor.etf.rebalance import carried_forward
+    from portfolio_monitor.etf.versions import Composer
+    from portfolio_monitor.exposure.lookthrough import Classification, expand
+    from portfolio_monitor.exposure.valuation import Market, Quote
+
+    rows = [Holding("AAA", "security", K("stock", "US", "AAA"), quantity=D(100), weight=D(1), price=D(50),
+                    currency="USD")]
+    at = datetime(2026, 12, 17, 23, tzinfo=timezone.utc)
+    store_version(conn, FUND, Parsed(date(2026, 12, 17), "issuer_full", rows, shares_outstanding=D(1000),
+                                     effective_at=at), None, at, [], at)
+    record_announcement(conn, announcement(additions=[{"instrument": "stock:US:CCC"}]), NOW)
+    later = datetime(2026, 12, 23, 22, tzinfo=timezone.utc)
+    evaluate(conn, later)
+    market = Market({K("stock", "US", "AAA"): Quote(D(60), "USD", "fresh")}, {"KRW": D(1), "USD": D(1000)})
+
+    def run(knowledge):
+        comp = Composer(conn, market, knowledge, knowledge, lambda e: carried_forward(conn, e, knowledge, knowledge))
+        leaves = expand("a", FUND, D(60000), "exact", lambda k: Classification("Equity", entity="x"), comp,
+                        shares=D(10)).leaves
+        return [leaf.quality for leaf in leaves], comp.flags
+
+    assert run(datetime(2026, 12, 21, tzinfo=timezone.utc)) == (["exact"], set())
+    assert run(later) == (["estimated"], {"holdings_carried_forward:stock:US:FUND"})

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
@@ -269,6 +270,7 @@ class Composer:
     market: Market
     boundary: datetime
     knowledge: datetime
+    carried_forward: Callable[[int], bool] = lambda etf_id: False
     used: set[str] = field(default_factory=set)
     flags: set[str] = field(default_factory=set)
     recorded: datetime | None = None
@@ -339,8 +341,11 @@ class Composer:
         full = version["source_kind"] in FULL_SOURCES
         coverage = ONE if full else _dec(version["coverage"]) or ZERO
         multiple = _dec(version["multiple"]) if version["source_kind"] == "index_proxy" else None
-        return Composition(version["source_kind"], tuple(components), coverage, fund_return, multiple,
-                           _dec(version["shares_outstanding"]))
+        shares = _dec(version["shares_outstanding"])
+        if self.carried_forward(version["etf_id"]):
+            self.flags.add(f"holdings_carried_forward:{_key_text(key)}")
+            shares = None
+        return Composition(version["source_kind"], tuple(components), coverage, fund_return, multiple, shares)
 
 
 def _dec(value) -> Decimal | None:

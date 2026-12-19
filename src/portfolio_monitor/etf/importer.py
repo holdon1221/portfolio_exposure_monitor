@@ -188,12 +188,12 @@ def announce(config: Path, path: Path) -> int:
         settings = load_settings(config)
         conn = connect(settings.db_path)
         migrate(conn)
-        event_id = record_announcement(conn, parsed, datetime.now(timezone.utc))
+        event_id, created = record_announcement(conn, parsed, datetime.now(timezone.utc))
         conn.close()
     except (AnnouncementError, HoldingsFileError, ConfigError, OSError, sqlite3.Error) as exc:
         print(f"announce error: {exc}", file=sys.stderr)
         return 2
-    print(f"event {event_id}: announced")
+    print(f"event {event_id}: {'announced' if created else 'already recorded'}")
     return 0
 
 

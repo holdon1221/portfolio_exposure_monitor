@@ -383,7 +383,8 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                               (limit,)).fetchall()
         out = []
         for e in events:
-            obs = conn.execute("""SELECT observed_at, recorded_at, kind, announced_at, effective_at, source_url,
+            obs = conn.execute("""SELECT observation_id, observed_at, recorded_at, kind, announced_at, effective_at,
+                                    source_url,
                                     announced_changes, evidence FROM rebalance_observations WHERE event_id = ?
                                   ORDER BY recorded_at, observation_id""", (e["event_id"],)).fetchall()
             recent = [{**dict(o), "announced_changes": json.loads(o["announced_changes"] or "null"),
