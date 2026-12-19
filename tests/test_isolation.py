@@ -161,12 +161,16 @@ def _match(key, value):
 CHAIN = {"chain": {"family": "inet", "table": "pem", "name": "out", "type": "filter", "hook": "output", "prio": 0}}
 ACCEPT = _rule(_match("skuid", 998), _match("oif", "lo"), _match("dport", 3128), {"accept": None})
 DROP = _rule(_match("skuid", 998), {"drop": None})
+API_REPLY = _rule(_match("skuid", 998), _match("oif", "lo"),
+                  {"match": {"op": "==", "left": {"payload": {"protocol": "tcp", "field": "sport"}}, "right": 8787}},
+                  {"accept": None})
 BRIDGE = _rule(_match("skuid", 997), _match("oif", "lo"), _match("dport", 8080), {"accept": None})
 
 
 @pytest.mark.parametrize("items, ok", [
     ([CHAIN, ACCEPT, DROP], True),
     ([CHAIN, BRIDGE, ACCEPT, DROP], True),
+    ([CHAIN, ACCEPT, API_REPLY, DROP], True),
     ([CHAIN, DROP], False),
     ([CHAIN, _rule({"accept": None}), ACCEPT, DROP], False),
     ([CHAIN, _rule(_match("skuid", 998), {"accept": None}), DROP], False),
