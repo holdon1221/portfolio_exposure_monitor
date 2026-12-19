@@ -370,3 +370,15 @@ def test_spacing_rechecks_after_event_loop_stall():
 
     asyncio.run(scenario())
     assert stamps[1] - stamps[0] >= 0.049
+
+
+def test_probe_skips_disabled_accounts_unless_named():
+    from portfolio_monitor.probe import select_accounts
+
+    on = AccountConfig(id=ACC, provider="toss", type="brokerage", label="T1", secret="t1")
+    off = AccountConfig(id="66666666-6666-4666-8666-666666666666", provider="okx", type="sub", label="Off",
+                        secret="missing", enabled=False)
+    chosen = select_accounts([on, off], [])
+    assert chosen == [on]
+    check_distinct_credentials(chosen, {"t1": {"client_id": "c", "client_secret": "s"}})
+    assert select_accounts([on, off], [off.id]) == [off]
