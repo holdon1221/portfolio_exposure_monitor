@@ -494,13 +494,13 @@ def test_index_swap_notional_counts_as_unknown_exposure_named_by_index(conn):
     parsed = Parsed(DAY, "issuer_full", [Holding("AAA", "security", A, market_value=D(300)),
                                          Holding("USD", "cash", None, market_value=D(690)),
                                          Holding("TRS", "derivative", None, market_value=D(10), notional=D(1600),
-                                                 raw_name="[index swap] Synthetic Index | TRS")],
+                                                 raw_name="[index swap] 0123456789abcdef Synthetic Index | TRS")],
                     fund_net_assets=D(1000), currency="USD")
     store(conn, parsed, T0)
     out = expand("acct", FUND, D(1000), "exact", lambda k: EQ if k == A else None, composer(conn, {}, OPEN))
     got = {(leaf.path[-1], leaf.classification.asset_class): leaf.exposure for leaf in out.leaves}
     assert got[("stock:US:AAA", "Equity")] == D(300)
-    assert got[("index:SWAP:Synthetic Index", "Unknown data")] == D(1600)
+    assert got[("index:SWAP:Synthetic Index [0123456789abcdef]", "Unknown data")] == D(1600)
     assert out.unvalued == [] and out.residuals == []
 
 
@@ -510,7 +510,7 @@ def test_index_swap_marker_changes_digest(conn):
     plain = Parsed(DAY, "issuer_full", base + [Holding("SW", "derivative", None, market_value=D(0), notional=D(5),
                                                        raw_name="SWAP")], fund_net_assets=D(1000), currency="USD")
     marked = Parsed(DAY, "issuer_full", base + [Holding("SW", "derivative", None, market_value=D(0), notional=D(5),
-                                                        raw_name="[index swap] X | SWAP")],
+                                                        raw_name="[index swap] 0123456789abcdef X | SWAP")],
                     fund_net_assets=D(1000), currency="USD")
     store(conn, plain, T0)
     assert store(conn, marked, T0 + timedelta(hours=1))[1] == "correction"
@@ -520,14 +520,14 @@ def test_swap_marker_wins_over_isin_mapping_and_index_name_in_digest(conn):
     repo.save_isin_map(conn, {"US5951121038": ("US", "MU")}, T0)
     parsed = Parsed(DAY, "issuer_full", [_q(market_value=D(1000)),
                                          Holding("US5951121038", "derivative", None, market_value=D(0),
-                                                 notional=D(500), raw_name="[index swap] Index A | X")],
+                                                 notional=D(500), raw_name="[index swap] 0123456789abcdef Index A | X")],
                     fund_net_assets=D(1000), currency="USD")
     store(conn, parsed, T0)
     comp = composer(conn, {}, OPEN)(FUND)
-    assert [c.key for c in comp.components if c.kind == "derivative"] == [K("index", "SWAP", "Index A")]
+    assert [c.key for c in comp.components if c.kind == "derivative"] == [K("index", "SWAP", "Index A [0123456789abcdef]")]
     renamed = Parsed(DAY, "issuer_full", [_q(market_value=D(1000)),
                                           Holding("US5951121038", "derivative", None, market_value=D(0),
-                                                  notional=D(500), raw_name="[index swap] Index B | X")],
+                                                  notional=D(500), raw_name="[index swap] fedcba9876543210 Index B | X")],
                      fund_net_assets=D(1000), currency="USD")
     assert store(conn, renamed, T0 + timedelta(hours=1))[1] == "correction"
 
@@ -554,3 +554,15 @@ def test_manual_cash_with_balancing_key_stays_cash(conn):
     store(conn, manual, T0)
     cash = {c.key for c in composer(conn, {}, OPEN)(FUND).components if c.kind == "cash"}
     assert cash and all(k.kind != "unitemized" for k in cash)
+
+
+def test_three_times_fund_counts_physical_plus_swap_notional_once(conn):
+    parsed = Parsed(DAY, "issuer_full", [Holding("AAA", "security", A, market_value=D(500)),
+                                         Holding("USD", "cash", None, market_value=D(450)),
+                                         Holding("TRS", "derivative", None, market_value=D(50), notional=D(2500),
+                                                 raw_name="[index swap] 0123456789abcdef Synthetic Index | TRS")],
+                    fund_net_assets=D(1000), currency="USD", multiple=D(3))
+    store(conn, parsed, T0)
+    out = expand("acct", FUND, D(1000), "exact", lambda k: EQ if k == A else None, composer(conn, {}, OPEN))
+    risk = sum(leaf.exposure for leaf in out.leaves if leaf.classification.asset_class != "Cash (ETF-internal)")
+    assert risk == D(3000) and out.unvalued == [] and out.residuals == []
