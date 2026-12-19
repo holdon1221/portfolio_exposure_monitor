@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import hmac
 import logging
+import os
 import re
 import signal
 import sys
@@ -17,16 +20,18 @@ MAX_HEAD = 8192
 CONNECT_TIMEOUT = 10.0
 IDLE_TIMEOUT = 300.0
 MAX_CLIENTS = 64
-API_PORT = 8787
+TOKEN_ENV = "PEM_PROXY_TOKEN"
+MIN_TOKEN = 32
 
 
 class ConnectProxy:
-    def __init__(self, hosts, port: int = 443, connector=asyncio.open_connection):
+    def __init__(self, hosts, port: int = 443, connector=asyncio.open_connection, token: str | None = None):
         hosts = tuple(hosts)
         if not hosts or any(not HOST_RE.fullmatch(h) for h in hosts):
             raise ValueError("allowed hosts must be lowercase DNS names")
         self.allowed = frozenset((h, port) for h in hosts)
         self.connector = connector
+        self.token = token
         self.active = 0
 
     async def _reply(self, writer: asyncio.StreamWriter, status: str) -> None:
@@ -59,6 +64,9 @@ class ConnectProxy:
             if match is None:
                 await self._reply(writer, "405 Method Not Allowed")
                 return
+            if self.token is not None and not self._authorized(head):
+                await self._reply(writer, "407 Proxy Authentication Required\r\nProxy-Authenticate: Basic")
+                return
             target = (match.group(1).decode(), int(match.group(2)))
             if target not in self.allowed:
                 log.warning("egress denied: %s:%s", *target)
@@ -85,6 +93,22 @@ class ConnectProxy:
                     if getattr(w, "transport", None) is not None:
                         w.transport.abort()
 
+    def _authorized(self, head: bytes) -> bool:
+        for line in head.split(b"\r\n")[1:]:
+            name, _, value = line.partition(b":")
+            if name.strip().lower() != b"proxy-authorization":
+                continue
+            scheme, _, encoded = value.strip().partition(b" ")
+            if scheme.lower() != b"basic":
+                return False
+            try:
+                credential = base64.b64decode(encoded.strip(), validate=True)
+            except ValueError:
+                return False
+            supplied = credential.partition(b":")[2]
+            return hmac.compare_digest(supplied, self.token.encode())
+        return False
+
     async def _pipe(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
             while True:
@@ -103,13 +127,13 @@ class ConnectProxy:
                     pass
 
 
-def firewall_ok(ruleset: dict, user: str, uid: int, port: int, replies_required: bool = True) -> bool:
+def firewall_ok(ruleset: dict, user: str, uid: int, port: int) -> bool:
     items = ruleset.get("nftables", [])
     chain = next((i["chain"] for i in items if "chain" in i and i["chain"].get("table") == "pem"
                   and i["chain"].get("name") == "out"), None)
     if chain is None or chain.get("type") != "filter" or chain.get("hook") != "output":
         return False
-    allowed = replies = False
+    allowed = False
     for item in items:
         rule = item.get("rule")
         if not rule or rule.get("chain") != "out" or rule.get("table") != "pem":
@@ -136,12 +160,8 @@ def firewall_ok(ruleset: dict, user: str, uid: int, port: int, replies_required:
                 and verdicts == ["accept"] and not allowed:
             allowed = True
             continue
-        if replies_required and ours and matches == {"skuid": target, "oif": "lo", "tcp/sport": API_PORT,
-                                                     "ct/state": "established"} and verdicts == ["accept"]:
-            replies = True
-            continue
         if ours and matches == {"skuid": matches["skuid"]} and verdicts == ["drop"]:
-            return allowed and (replies or not replies_required)
+            return allowed
         if any(v in ("accept", "jump", "goto", "return") for v in verdicts) and not other:
             return False
     return False
@@ -155,7 +175,7 @@ def check_firewall(user: str, port: int) -> int:
         uid = pwd.getpwnam(user).pw_uid
         output = subprocess.run(["nft", "-j", "list", "chain", "inet", "pem", "out"], check=True,
                                 capture_output=True, timeout=10).stdout
-        ok = firewall_ok(json.loads(output), user, uid, port, replies_required=user == "pem")
+        ok = firewall_ok(json.loads(output), user, uid, port)
     except (KeyError, OSError, subprocess.SubprocessError, ValueError):
         ok = False
     if not ok:
@@ -163,8 +183,8 @@ def check_firewall(user: str, port: int) -> int:
     return 0 if ok else 1
 
 
-async def serve(host: str, port: int, hosts) -> None:
-    proxy = ConnectProxy(hosts)
+async def serve(host: str, port: int, hosts, token: str) -> None:
+    proxy = ConnectProxy(hosts, token=token)
     server = await asyncio.start_server(proxy.handle, host, port, limit=MAX_HEAD)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -188,13 +208,17 @@ def main(argv: list[str] | None = None) -> int:
         print("--listen must be a loopback address with a port", file=sys.stderr)
         return 2
     hosts = [h.strip() for h in args.allow.split(",") if h.strip()]
+    token = os.environ.get(TOKEN_ENV, "")
+    if len(token) < MIN_TOKEN or not token.isascii() or not token.isprintable() or ":" in token:
+        print(f"{TOKEN_ENV} must hold a printable ASCII token of at least {MIN_TOKEN} characters", file=sys.stderr)
+        return 2
     try:
-        ConnectProxy(hosts)
+        ConnectProxy(hosts, token=token)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    asyncio.run(serve(host, int(port), hosts))
+    asyncio.run(serve(host, int(port), hosts, token))
     return 0
 
 

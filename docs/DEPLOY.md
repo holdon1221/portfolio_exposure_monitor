@@ -7,6 +7,7 @@ Private, single-host deployment. Every step that touches credentials or real acc
 ```
 useradd --system --home /var/lib/portfolio-monitor --shell /usr/sbin/nologin pem
 useradd --system --no-create-home --shell /usr/sbin/nologin -U pem-egress
+useradd --system --no-create-home --shell /usr/sbin/nologin -U pem-api
 for b in shinhansec miraeasset; do
   groupadd --system pem-$b-sock
   useradd --system --home /var/lib/pem-$b --shell /usr/sbin/nologin -g pem-$b-sock pem-$b
@@ -17,10 +18,11 @@ for b in shinhansec miraeasset; do
 done
 install -d -o pem -g pem -m 0750 /var/lib/portfolio-monitor
 install -d -o pem -g pem -m 0700 /var/lib/portfolio-monitor/backups
+install -d -o pem -g pem-api -m 2750 /var/lib/pem-replica
 install -d -o root -g root -m 0711 /etc/portfolio-monitor /etc/portfolio-monitor/policy
 ```
 
-`pem` runs the collector, the API and backups; `pem-egress` runs the collector's CONNECT-only egress proxy. The API shares the `pem` user because SQLite's WAL mode needs the database writer and readers to share access. Its unit hides `secrets.toml`, the backup key, `collector.env`, the bridge credentials, the bridge sockets and the backups from the API's file system view, denies debugging, mount and privileged system calls, removes all capabilities, limits it to loopback and loads only its own `[app]` secrets file. This is hardening, not a security boundary: a process running as `pem` that gains code execution in the API can modify or delete the database, can use the loopback egress proxy to reach the allowed hosts, and can see the collector process; whether it can read the collector's memory depends on the host's ptrace policy (keep `kernel.yama.ptrace_scope` at 1 or higher). Moving the API to its own user or host with a read replica is the open option for full credential separation. The backup job writes `backup-status.json`, which the API reads for health. Both socket groups must exist even if a broker is not used, because the collector unit lists them. Each broker's bridge socket is reachable only by that bridge and the collector; each egress proxy runs under its own user and owns its own state.
+`pem` runs the collector and backups and is the only user that can read broker credentials or the live database. `pem-api` runs the web API: once a minute the collector publishes a consistent read-only copy of the database (`/var/lib/pem-replica/monitor.db`, mode 0640, replaced atomically) and the API reads only that copy, opened as an immutable snapshot, so it never shares the live WAL database and cannot modify it. The API's unit also hides the collector's data, credentials, bridge sockets and backups, and it cannot use the collector's egress proxy because the proxy requires a token that only the collector holds. `pem-egress` runs that proxy. Both socket groups must exist even if a broker is not used, because the collector unit lists them. Each broker's bridge socket is reachable only by that bridge and the collector; each egress proxy runs under its own user and owns its own state.
 
 ## 2. Application
 
@@ -62,9 +64,9 @@ Store an offline copy of `backup.key`; backups cannot be restored without it.
 The API gets its own configuration and a secrets file with only the `[app]` section (copy `hash_key`, `password_hash` and `session_key` from `secrets.toml`):
 
 ```
-install -o pem -g pem -m 0600 /dev/null /etc/portfolio-monitor/api-secrets.toml
+install -o pem-api -g pem-api -m 0600 /dev/null /etc/portfolio-monitor/api-secrets.toml
 sudoedit /etc/portfolio-monitor/api-secrets.toml      # [app] hash_key, password_hash, session_key only
-printf '[service]\ndata_dir = "/var/lib/portfolio-monitor"\nsecrets_file = "/etc/portfolio-monitor/api-secrets.toml"\n' \
+printf '[service]\ndata_dir = "/var/lib/pem-replica"\nsecrets_file = "/etc/portfolio-monitor/api-secrets.toml"\n' \
   > /etc/portfolio-monitor/api.toml && chmod 0644 /etc/portfolio-monitor/api.toml
 ```
 
@@ -78,14 +80,25 @@ systemctl enable --now nftables && nft -f /etc/nftables.d/pem.nft
 /opt/pem/app/.venv/bin/pem-egress-connect --check-firewall pem --listen 127.0.0.1:3128 && echo firewall ok
 ```
 
-The check (also run before every collector start) requires an output-hook filter chain in which the `pem` accept rule for loopback port 3128 precedes the `pem` drop rule, requiring besides it exactly one rule for the API's established-connection replies from loopback port 8787, with no broader accept, jump, goto or return ahead of them. The rules persist across reboots through `nftables.service`; the file deletes and recreates `table inet pem` atomically, so reloading it replaces the rules instead of appending to them.
+The check (also run before every collector start) requires an output-hook filter chain in which the `pem` accept rule for loopback port 3128 precedes the `pem` drop rule, with no broader accept, jump, goto or return ahead of them. The rules persist across reboots through `nftables.service`; the file deletes and recreates `table inet pem` atomically, so reloading it replaces the rules instead of appending to them.
 
 The proxy allows CONNECT to exact `host:443` pairs (OKX, Toss, Kiwoom, Upbit, SEC) and never decrypts traffic, so credentials never pass through it in clear text. Point the collector at it in `/etc/portfolio-monitor/collector.env` (create it with `install -o root -g pem -m 0640 /dev/null /etc/portfolio-monitor/collector.env`):
 
 ```
-HTTPS_PROXY=http://127.0.0.1:3128
 NO_PROXY=127.0.0.1,localhost
 ```
+
+Create the proxy token once; it is written straight into both files and never shown:
+
+```
+install -o root -g pem-egress -m 0640 /dev/null /etc/portfolio-monitor/egress-connect.env
+t=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+printf 'PEM_PROXY_TOKEN=%s\n' "$t" > /etc/portfolio-monitor/egress-connect.env
+printf 'HTTPS_PROXY=http://pem:%s@127.0.0.1:3128\n' "$t" >> /etc/portfolio-monitor/collector.env
+unset t
+```
+
+Also add `replica_dir = "/var/lib/pem-replica"` to the `[service]` section of `/etc/portfolio-monitor/config.toml`.
 
 Broker keys that cannot be limited to read-only (Toss, Kiwoom) are further protected by:
 
