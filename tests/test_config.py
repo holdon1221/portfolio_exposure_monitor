@@ -185,3 +185,27 @@ def test_import_env_handles_unicode_duplicates_types_and_links(tmp_path, capsys)
     err = capsys.readouterr().err
     assert "valid UTF-8" in err and "xff" not in err and "byte" not in err
     assert not [p for p in private.iterdir() if p.name.startswith(".")]
+
+
+def test_import_env_preserves_floats_and_rejects_hidden_controls(tmp_path, capsys):
+    import os
+
+    from portfolio_monitor.config import ConfigError, import_env, read_private_toml, secrets_main
+    private = tmp_path / "p"
+    private.mkdir(mode=0o700)
+    (private / "secrets.toml").write_text('[app]\nhash_key = "' + "h" * 40 + '"\nratio = 1.5\nlist = [1, 2]\n')
+    os.chmod(private / "secrets.toml", 0o600)
+    env = tmp_path / "e.env"
+    env.write_text("TOSS_CLIENT_ID=synthetic\n")
+    import_env(env, private / "secrets.toml")
+    data = read_private_toml(private / "secrets.toml")
+    assert data["app"]["ratio"] == 1.5 and data["app"]["list"] == [1, 2]
+    env.write_text("TOSS_CLIENT_ID=abc\x0b# hidden-v4l\n")
+    with pytest.raises(ConfigError, match="control characters"):
+        import_env(env, private / "secrets.toml")
+    (private / "secrets.toml").write_bytes(b'[app]\nhash_key = "\xff\xfe-v4l"\n')
+    os.chmod(private / "secrets.toml", 0o600)
+    env.write_text("TOSS_CLIENT_ID=synthetic\n")
+    assert secrets_main(["import-env", "--env", str(env), "--secrets", str(private / "secrets.toml")]) == 2
+    err = capsys.readouterr().err
+    assert "not valid UTF-8" in err and "v4l" not in err and "xff" not in err

@@ -158,8 +158,8 @@ def parse_env(path: Path) -> dict[str, str]:
         text = path.read_bytes().decode("utf-8")
     except UnicodeDecodeError:
         raise ConfigError(f"{path} is not valid UTF-8") from None
-    for number, raw in enumerate(text.splitlines(), 1):
-        line = raw.strip()
+    for number, raw in enumerate(text.split("\n"), 1):
+        line = raw.removesuffix("\r").strip(" \t")
         if not line or line.startswith("#"):
             continue
         name, sep, value = line.removeprefix("export ").partition("=")
@@ -193,8 +193,12 @@ def _toml_value(value) -> str:
         return "true" if value else "false"
     if isinstance(value, int):
         return str(value)
+    if isinstance(value, float):
+        return {"inf": "inf", "-inf": "-inf", "nan": "nan"}.get(repr(value), repr(value))
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(v) for v in value) + "]"
     if not isinstance(value, str):
-        raise ConfigError("secrets values must be strings, integers or booleans")
+        raise ConfigError("secrets values must be strings, numbers, booleans or arrays of them")
     out = []
     for ch in value:
         code = ord(ch)
@@ -225,10 +229,19 @@ def _toml_document(data: dict) -> str:
 
 
 def _private_dir(path: Path) -> int:
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if os.path.realpath(path) != os.path.abspath(path):
-        raise ConfigError(f"{path} must not contain symbolic links")
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in Path(os.path.abspath(path)).parts[1:]:
+            try:
+                nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            except FileNotFoundError:
+                os.mkdir(part, 0o700, dir_fd=fd)
+                nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+    except OSError:
+        os.close(fd)
+        raise ConfigError(f"{path} must be reachable without symbolic links") from None
     info = os.fstat(fd)
     if info.st_uid != os.getuid() or info.st_mode & 0o077:
         os.close(fd)
@@ -245,7 +258,10 @@ def _read_existing(dir_fd: int, name: str) -> dict:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
             raise ConfigError("existing secrets file must be a regular owner-only file")
-        return tomllib.load(fh)
+        try:
+            return tomllib.loads(fh.read().decode("utf-8"))
+        except UnicodeDecodeError:
+            raise ConfigError("existing secrets file is not valid UTF-8") from None
 
 
 def import_env(env_path: Path, secrets_path: Path) -> dict[str, list[str]]:
