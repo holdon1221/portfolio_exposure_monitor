@@ -155,8 +155,9 @@ def toss_rows(taxonomy: Taxonomy, sectors: dict, members: dict, mapping: dict, h
             problems[key] = "not_in_toss_sectors"
             continue
         unknown = [p for p in paths if p not in mapping]
-        targets = {mapping[p] for p in paths if p in mapping and mapping[p] is not None}
-        if unknown:
+        deepest = max(p.count("/") for p in paths)
+        targets = {mapping[p] for p in paths if p.count("/") == deepest and p in mapping and mapping[p] is not None}
+        if any(p.count("/") == deepest for p in unknown):
             problems[key] = "unmapped_toss_sector"
         elif len(targets) > 1:
             problems[key] = "conflicting_toss_sectors"

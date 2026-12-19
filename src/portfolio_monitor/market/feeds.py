@@ -10,7 +10,7 @@ from decimal import Decimal
 import httpx
 
 from portfolio_monitor.adapters.common import ParseError, ProviderError, ReadOnlyClient, Spacing, num, provider_code
-from portfolio_monitor.adapters.toss import CALENDARS, EXCHANGE_RATE, PRICES, SECTORS, TossAdapter
+from portfolio_monitor.adapters.toss import CALENDARS, EXCHANGE_RATE, PRICES, SECTORS, STOCKS_ALL, TossAdapter
 from portfolio_monitor.models import InstrumentKey, utc_now
 
 MAX_SYMBOLS = 200
@@ -235,6 +235,32 @@ async def toss_sectors(adapter: TossAdapter, markets=("KR", "US")) -> tuple[dict
     if not sectors or not members or seen_markets != set(markets):
         raise ParseError("sectors_empty")
     return sectors, members
+
+
+LISTING_MARKETS = {"NYSE": "US", "NASDAQ": "US", "AMEX": "US", "KOSPI": "XKRX", "KOSDAQ": "XKRX"}
+ISIN_RE = re.compile(r"[A-Z]{2}[A-Z0-9]{9}[0-9]")
+
+
+async def toss_listings(adapter: TossAdapter) -> dict[str, tuple[str, str] | None]:
+    found: dict[str, tuple[str, str]] = {}
+    for market, venue in LISTING_MARKETS.items():
+        result = (await adapter.get(STOCKS_ALL, {"market": market, "status": "ACTIVE"}))["result"]
+        rows = result if isinstance(result, list) else result.get("stocks") if isinstance(result, dict) else None
+        if not isinstance(rows, list) or not rows:
+            raise ParseError("listings_shape")
+        pattern = KR_SYMBOL_RE if venue == "XKRX" else US_SYMBOL_RE
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ParseError("listing_row")
+            symbol, isin = row.get("symbol"), row.get("isinCode")
+            if not isinstance(symbol, str) or not pattern.fullmatch(symbol):
+                raise ParseError("listing_symbol")
+            if isinstance(isin, str) and ISIN_RE.fullmatch(isin):
+                if isin in found and found[isin] != (venue, symbol):
+                    found[isin] = None
+                elif isin not in found:
+                    found[isin] = (venue, symbol)
+    return found
 
 
 def sector_path(sectors: dict, sid: str) -> str | None:
