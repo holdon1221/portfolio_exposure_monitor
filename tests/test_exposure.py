@@ -429,3 +429,10 @@ def test_option_coin_delta_used_when_usd_fx_missing():
     m = Market({BTC: Quote(D(100_000), "USDT", "live")}, {"USDT": D(1500)})
     result = value_account(fetch([opt]), m, classify, compose)
     assert [leaf.exposure for leaf in result.leaves] == [D(-600_000)]
+
+
+def test_index_return_fallback_uses_effective_returns():
+    comps = {A: Composition("index_proxy", (Component(X, "security", D("0.5"), D("1.2"), corporate_action=True),
+                                            Component(Y, "security", D("0.5"), ONE)), multiple=D(2))}
+    out = run_expand(comps)
+    assert sorted((leaf.entity, leaf.exposure) for leaf in out.leaves) == [("X Corp", D(1000)), ("Y Corp", D(1000))]

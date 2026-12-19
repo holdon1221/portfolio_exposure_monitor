@@ -93,6 +93,10 @@ def classified_leaf(account: str, key: InstrumentKey, cls: Classification | None
     return Leaf(account, entity, cls, value, quality, path)
 
 
+def _effective_return(component: Component) -> Decimal:
+    return ONE if component.corporate_action or component.price_return is None else component.price_return
+
+
 def _per_share(composition: Composition, component: Component, shares: Decimal | None) -> Decimal | None:
     if shares is None or not composition.shares_outstanding or component.quantity is None \
             or component.price_krw is None:
@@ -119,7 +123,7 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
     base_return = composition.fund_return
     if approximated and not base_return:
         weights = sum((c.weight for c in composition.components), ZERO)
-        base_return = sum((c.weight * (c.price_return or ONE) for c in composition.components), ZERO) / weights \
+        base_return = sum((c.weight * _effective_return(c) for c in composition.components), ZERO) / weights \
             if weights else None
     physical = ZERO
     for component in composition.components:
@@ -130,8 +134,7 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
         else:
             drift = ONE
             if base_return:
-                r_c = ONE if component.corporate_action or component.price_return is None else component.price_return
-                drift = r_c / base_return
+                drift = _effective_return(component) / base_return
             child = value * scale * component.weight * drift
             child_quality = worst(quality, "approximated" if approximated else "estimated")
             child_shares = None
