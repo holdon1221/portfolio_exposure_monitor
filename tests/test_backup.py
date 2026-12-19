@@ -160,7 +160,7 @@ def test_key_file_rules(tmp_path):
 def test_units_are_hardened(unit):
     text = (UNITS / unit).read_text()
     for directive in ("NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes",
-                      "CapabilityBoundingSet=", "UMask=0007" if unit == "pem-api.service" else "UMask=0077"):
+                      "CapabilityBoundingSet=", "UMask=0077"):
         assert directive in text, (unit, directive)
     assert "User=root" not in text
 

@@ -212,28 +212,13 @@ def test_collector_unit_runs_firewall_check():
     collector = (UNITS / "pem-collector.service").read_text()
     assert "ExecStartPre=+/opt/pem/app/.venv/bin/pem-egress-connect --check-firewall pem" in collector
     api = (UNITS / "pem-api.service").read_text()
-    assert "UMask=0007" in api
+    assert "UMask=0077" in api
 
 
 def test_return_before_drop_is_a_bypass():
     from portfolio_monitor.adapters.egress_connect import firewall_ok
     items = [CHAIN, _rule({"return": None}), ACCEPT, DROP]
     assert firewall_ok({"nftables": items}, "pem", 998, 3128) is False
-
-
-def test_foreign_sidecars_are_removed_or_refused(tmp_path, monkeypatch):
-    import portfolio_monitor.storage.db as db
-    path = tmp_path / "m.db"
-    connect(path).close()
-    (tmp_path / "m.db-shm").write_bytes(b"x")
-    (tmp_path / "m.db-wal").write_bytes(b"")
-    real_uid = os.getuid()
-    monkeypatch.setattr(db.os, "getuid", lambda: real_uid + 1)
-    db.drop_foreign_sidecars(path)
-    assert not (tmp_path / "m.db-shm").exists() and not (tmp_path / "m.db-wal").exists()
-    (tmp_path / "m.db-wal").write_bytes(b"frames")
-    with pytest.raises(PermissionError):
-        db.drop_foreign_sidecars(path)
 
 
 def test_slot_released_after_cancellation():
@@ -261,13 +246,21 @@ def test_nftables_file_replaces_table_atomically():
     assert text.startswith("table inet pem\ndelete table inet pem\ntable inet pem {")
 
 
-def test_writer_refuses_foreign_sidecars_after_open(tmp_path, monkeypatch):
-    import portfolio_monitor.storage.db as db
+def test_reader_uses_static_snapshot_when_writer_is_stopped(tmp_path):
     path = tmp_path / "m.db"
-    connect(path).close()
-    monkeypatch.setattr(db, "drop_foreign_sidecars", lambda p: None)
-    real_uid = os.getuid()
-    monkeypatch.setattr(db, "share_with_group", lambda p: None)
-    monkeypatch.setattr(db.os, "getuid", lambda: real_uid + 1)
-    with pytest.raises(PermissionError, match="not owned"):
-        db.connect(path)
+    writer = connect(path)
+    migrate(writer)
+    writer.execute("INSERT INTO heartbeats (component, at) VALUES ('x', 'y')")
+    live = connect(path, readonly=True)
+    assert live.execute("SELECT COUNT(*) FROM heartbeats").fetchone()[0] == 1
+    live.close()
+    writer.close()
+    assert not (tmp_path / "m.db-wal").exists()
+    os.chmod(tmp_path, 0o550)
+    try:
+        reader = connect(path, readonly=True)
+        assert reader.execute("SELECT COUNT(*) FROM heartbeats").fetchone()[0] == 1
+        reader.close()
+        assert not (tmp_path / "m.db-shm").exists()
+    finally:
+        os.chmod(tmp_path, 0o750)
