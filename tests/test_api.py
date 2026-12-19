@@ -231,3 +231,30 @@ def test_envelopes_measure_and_revision_kind(client):
     hist = client.get("/v1/portfolio/history", params={"from": "2026-12-01T00:00:00Z",
                                                         "to": "2026-12-01T00:03:00Z"}).json()
     assert hist["points"][0]["revision_kind"] == "timely" and hist["as_of"] is not None
+
+
+def test_proxied_same_origin_login_and_logout(client):
+    headers = {"origin": "https://monitor.example.ts.net", "host": "monitor.example.ts.net",
+               "sec-fetch-site": "same-origin"}
+    assert client.post("/v1/login", json={"password": PASSWORD}, headers=headers).status_code == 200
+    assert client.post("/v1/logout", headers=headers).status_code == 200
+
+
+def test_success_releases_only_its_reservation():
+    limiter = auth.LoginLimiter()
+    tickets = [limiter.reserve("c") for _ in range(auth.MAX_FAILURES)]
+    assert limiter.reserve("c") is None
+    limiter.succeeded("c", tickets[0])
+    assert limiter.reserve("c") is not None
+    assert limiter.reserve("c") is None
+
+
+def test_history_envelope_is_range_scoped(client):
+    login(client)
+    body = client.get("/v1/portfolio/history", params={"from": "2026-12-01T00:00:00Z",
+                                                        "to": "2026-12-01T00:02:00Z"}).json()
+    assert body["as_of"] == "2026-12-01T00:01:00.000000Z" and body["revision"] == 0
+    assert body["revision_mode"] == "latest" and body["completeness"] == "partial"
+    empty = client.get("/v1/portfolio/history", params={"from": "2026-11-01T00:00:00Z",
+                                                         "to": "2026-11-01T01:00:00Z"}).json()
+    assert empty["as_of"] is None and empty["points"] == [] and empty["quality"] == "unavailable"
