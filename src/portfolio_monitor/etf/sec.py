@@ -279,7 +279,9 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
         other_liabilities = total_liabilities - gross_liabilities
         if min(other_assets, other_liabilities) < -net_assets * TOTALS_TOLERANCE:
             raise SecError("fund totals are inconsistent with itemized holdings")
-        if Decimal(0) <= other_assets <= net_assets * MAX_OTHER_ASSETS and other_liabilities >= 0:
+        if other_assets > net_assets * MAX_OTHER_ASSETS:
+            raise SecError("fund totals show unitemized assets above the receivables limit")
+        if Decimal(0) <= other_assets and other_liabilities >= 0:
             for key, amount, name in (("other-assets", other_assets, "Receivables and other assets"),
                                       ("other-liabilities", -other_liabilities, "Payables and other liabilities")):
                 if amount:
