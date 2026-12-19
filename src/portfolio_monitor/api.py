@@ -22,7 +22,8 @@ from pydantic import BaseModel, Field
 
 from portfolio_monitor.auth import COOKIE_NAME, SESSION_SECONDS, LoginLimiter, Sessions, verify_password
 from portfolio_monitor.exposure.aggregate import DIMENSIONS
-from portfolio_monitor.models import iso, minute_floor, parse_iso, utc_now
+from portfolio_monitor.etf.versions import version_at
+from portfolio_monitor.models import InstrumentKey, iso, minute_floor, parse_iso, utc_now
 from portfolio_monitor.storage.db import connect
 
 RESOLUTIONS = {"1m": 1, "5m": 5, "15m": 15, "1h": 60, "1d": 1440}
@@ -117,7 +118,11 @@ def _payload(conn: sqlite3.Connection, snapshot_id: int, account: str, budget: l
 
 
 def _common(conn: sqlite3.Connection) -> dict:
-    row = conn.execute("SELECT * FROM portfolio_snapshots ORDER BY minute DESC, revision DESC LIMIT 1").fetchone()
+    return _envelope_or_empty(
+        conn.execute("SELECT * FROM portfolio_snapshots ORDER BY minute DESC, revision DESC LIMIT 1").fetchone())
+
+
+def _envelope_or_empty(row: sqlite3.Row | None) -> dict:
     if row is None:
         return {"as_of": None, "retrieved_at": None, "revision": None, "revision_kind": None,
                 "quality": "unavailable", "completeness": "partial", "missing_accounts": [], "stale_sources": []}
@@ -356,15 +361,20 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
     @app.get("/v1/etfs/{etf_id}/holdings", dependencies=[Depends(user)])
     def holdings(etf_id: int = PathParam(ge=1, le=2 ** 62), limit: int = Query(500, ge=1, le=5000),
                  offset: int = Query(0, ge=0, le=10 ** 6), conn=Depends(db)) -> dict:
-        version = conn.execute("""SELECT * FROM etf_versions WHERE etf_id = ? AND completeness != 'failed'
-                                  ORDER BY effective_at DESC, recorded_at DESC LIMIT 1""", (etf_id,)).fetchone()
+        etf = conn.execute("SELECT kind, venue, symbol FROM instruments WHERE instrument_id = ?", (etf_id,)).fetchone()
+        snap = conn.execute("SELECT * FROM portfolio_snapshots ORDER BY minute DESC, revision DESC LIMIT 1").fetchone()
+        boundary, knowledge = (parse_iso(snap["valuation_at"]), parse_iso(snap["knowledge_at"])) if snap \
+            else (utc_now(), utc_now())
+        key = InstrumentKey(etf["kind"], etf["venue"], etf["symbol"]) if etf else None
+        version = version_at(conn, key, boundary, knowledge) if key else None
         if version is None:
             raise HTTPException(404, "no holdings version for this ETF")
-        rows = conn.execute("""SELECT component_key, kind, quantity, weight, market_value, notional, raw_name
-                               FROM etf_holdings WHERE version_id = ? ORDER BY component_key LIMIT ? OFFSET ?""",
+        rows = conn.execute("""SELECT component_key, kind, quantity, weight, market_value, notional, raw_name, price,
+                                 currency, fx_rate FROM etf_holdings WHERE version_id = ?
+                               ORDER BY component_key LIMIT ? OFFSET ?""",
                             (version["version_id"], limit, offset)).fetchall()
-        return {**_common(conn), "version": dict(version), "holdings": [dict(r) for r in rows], "limit": limit,
-                "offset": offset}
+        return {**_envelope_or_empty(snap), "version": dict(version), "holdings": [dict(r) for r in rows],
+                "limit": limit, "offset": offset}
 
     @app.get("/v1/rebalance-events", dependencies=[Depends(user)])
     def rebalance_events(limit: int = Query(200, ge=1, le=2000), conn=Depends(db)) -> dict:
