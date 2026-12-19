@@ -16,7 +16,6 @@ from portfolio_monitor.models import InstrumentKey, utc_now
 MAX_SYMBOLS = 200
 KR_SYMBOL_RE = re.compile(r"[0-9A-Z]{6}")
 US_SYMBOL_RE = re.compile(r"[A-Z][A-Z0-9.\-]{0,11}")
-SECTOR_SYMBOL_RE = re.compile(r"[0-9A-Z]{6}|[A-Z][A-Z0-9.\-]{0,11}")
 OKX_ORIGINS = ("https://www.okx.com", "https://my.okx.com", "https://app.okx.com")
 OKX_TICKERS = "/api/v5/market/tickers"
 UPBIT_ORIGIN = "https://api.upbit.com"
@@ -226,9 +225,12 @@ async def toss_sectors(adapter: TossAdapter, markets=("KR", "US")) -> tuple[dict
                 raise ParseError("sector_stocks_shape")
             for stock in stocks:
                 symbol = stock.get("symbol") if isinstance(stock, dict) else None
-                if not isinstance(symbol, str) or not SECTOR_SYMBOL_RE.fullmatch(symbol):
+                pattern = KR_SYMBOL_RE if market == "KR" else US_SYMBOL_RE
+                if not isinstance(symbol, str) or not pattern.fullmatch(symbol):
                     raise ParseError("sector_stock_row")
                 members.setdefault((market, symbol), set()).add(sid)
+    if not sectors or not members:
+        raise ParseError("sectors_empty")
     return sectors, members
 
 
