@@ -1,48 +1,19 @@
 from __future__ import annotations
 
-import os
 import sqlite3
-import stat
 from contextlib import contextmanager
 from pathlib import Path
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
-DB_MODES = {"": 0o640, "-wal": 0o640, "-shm": 0o660}
-
-
-def share_with_group(path: Path) -> None:
-    if not path.exists():
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-        os.fchmod(fd, DB_MODES[""])
-        os.close(fd)
-    for suffix, mode in DB_MODES.items():
-        file = Path(f"{path}{suffix}")
-        try:
-            fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except FileNotFoundError:
-            continue
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise PermissionError(f"{file} is not a regular single-link file")
-            if info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) != mode:
-                os.fchmod(fd, mode)
-        finally:
-            os.close(fd)
 
 
 def connect(path: Path | str, readonly: bool = False) -> sqlite3.Connection:
     if readonly:
-        static = "" if Path(f"{path}-wal").exists() else "&immutable=1"
-        conn = sqlite3.connect(f"file:{path}?mode=ro{static}", uri=True, isolation_level=None,
-                               check_same_thread=False)
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, isolation_level=None, check_same_thread=False)
     else:
-        share_with_group(Path(path))
         conn = sqlite3.connect(path, isolation_level=None)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
-        share_with_group(Path(path))
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA recursive_triggers=ON")
     conn.execute("PRAGMA busy_timeout=5000")

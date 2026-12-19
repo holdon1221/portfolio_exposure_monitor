@@ -6,7 +6,6 @@ Private, single-host deployment. Every step that touches credentials or real acc
 
 ```
 useradd --system --home /var/lib/portfolio-monitor --shell /usr/sbin/nologin pem
-useradd --system --no-create-home --shell /usr/sbin/nologin -g pem pem-api
 useradd --system --no-create-home --shell /usr/sbin/nologin -U pem-egress
 for b in shinhansec miraeasset; do
   groupadd --system pem-$b-sock
@@ -21,7 +20,7 @@ install -d -o pem -g pem -m 0700 /var/lib/portfolio-monitor/backups
 install -d -o root -g root -m 0711 /etc/portfolio-monitor /etc/portfolio-monitor/policy
 ```
 
-`pem` runs the collector and backups and is the only user that can read broker credentials. `pem-api` serves the PWA: it shares the `pem` group so it can read the database (created with mode 0660), but has its own secrets file and cannot read `secrets.toml`, the backup key or backups. `pem-egress` runs the collector's CONNECT-only egress proxy. The database and its WAL are 0640 and only the shared-memory file is 0660, and the data directory is 0750, so the API can read but never create, replace or modify files there. While the collector runs, the API reads through the collector's WAL; when it is stopped and no WAL exists, the API opens the unchanged database as an immutable read-only snapshot. The backup job writes `backup-status.json`, which the API reads for health. Both socket groups must exist even if a broker is not used, because the collector unit lists them. Each broker's bridge socket is reachable only by that bridge and the collector; each egress proxy runs under its own user and owns its own state.
+`pem` runs the collector, the API and backups. The API shares the user (SQLite's WAL mode needs the database writer and readers to share access) but its unit hides `secrets.toml`, the backup key, `collector.env`, the bridge credentials, the bridge sockets and the backups with `InaccessiblePaths`, hides other processes (`ProtectProc=invisible`), denies debugging, mount and privileged system calls, has no capabilities and no network beyond loopback, and loads only its own `[app]` secrets file. `pem-egress` runs the collector's CONNECT-only egress proxy. The backup job writes `backup-status.json`, which the API reads for health. Both socket groups must exist even if a broker is not used, because the collector unit lists them. Each broker's bridge socket is reachable only by that bridge and the collector; each egress proxy runs under its own user and owns its own state.
 
 ## 2. Application
 
@@ -63,7 +62,7 @@ Store an offline copy of `backup.key`; backups cannot be restored without it.
 The API gets its own configuration and a secrets file with only the `[app]` section (copy `hash_key`, `password_hash` and `session_key` from `secrets.toml`):
 
 ```
-install -o pem-api -g pem -m 0600 /dev/null /etc/portfolio-monitor/api-secrets.toml
+install -o pem -g pem -m 0600 /dev/null /etc/portfolio-monitor/api-secrets.toml
 sudoedit /etc/portfolio-monitor/api-secrets.toml      # [app] hash_key, password_hash, session_key only
 printf '[service]\ndata_dir = "/var/lib/portfolio-monitor"\nsecrets_file = "/etc/portfolio-monitor/api-secrets.toml"\n' \
   > /etc/portfolio-monitor/api.toml && chmod 0644 /etc/portfolio-monitor/api.toml
