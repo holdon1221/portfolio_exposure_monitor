@@ -63,7 +63,6 @@ class Fake:
             return httpx.Response(401, json={"error": {"code": "token-revoked"}})
         if path == "/api/v1/accounts":
             return httpx.Response(200, json=ACCOUNTS)
-        assert request.headers["X-Tossinvest-Account"] == "7"
         if path == "/api/v1/holdings":
             return httpx.Response(200, json=HOLDINGS)
         if path == "/api/v1/buying-power":
@@ -102,6 +101,14 @@ def test_holdings_and_cash():
     assert by_key["US:AAPL"].quantity == Decimal("10.5")
     assert by_key["US:AAPL"].market_value == Decimal("1785")
     assert all(fetch.detail["reconciliation"].values())
+
+
+def test_account_header_uses_selected_seq():
+    fake = Fake()
+    run(make(fake))
+    scoped = [r for r in fake.requests if r.url.path in ("/api/v1/holdings", "/api/v1/buying-power")]
+    assert scoped and all(r.headers["X-Tossinvest-Account"] == "7" for r in scoped)
+    assert all("X-Tossinvest-Account" not in r.headers for r in fake.requests if r.url.path == "/api/v1/accounts")
 
 
 def test_nav_quality_is_never_exact():
@@ -238,10 +245,14 @@ def test_toss_duplicate_account_detection():
     a = AccountConfig(id=ACC, provider="toss", type="brokerage", label="T1", secret="t1")
     b = AccountConfig(id="66666666-6666-4666-8666-666666666666", provider="toss", type="brokerage", label="T2",
                       secret="t2")
-    check_distinct_credentials([a, b], {"t1": {"client_id": "c", "account_seq": 1},
-                                        "t2": {"client_id": "c", "account_seq": 2}})
+    check_distinct_credentials([a, b], {"t1": {"client_id": "c", "client_secret": "s", "account_seq": 1},
+                                        "t2": {"client_id": "c", "client_secret": "s", "account_seq": 2}})
     with pytest.raises(ConfigError):
-        check_distinct_credentials([a, b], {"t1": {"client_id": "c"}, "t2": {"client_id": "c"}})
+        check_distinct_credentials([a, b], {"t1": {"client_id": "c", "client_secret": "s"},
+                                            "t2": {"client_id": "c", "client_secret": "s"}})
+    with pytest.raises(ConfigError):
+        check_distinct_credentials([a, b], {"t1": {"client_id": "c", "client_secret": "s", "account_seq": 1},
+                                            "t2": {"client_id": "c", "client_secret": "x", "account_seq": 2}})
 
 
 def test_concurrent_adapters_share_one_token():
@@ -286,7 +297,6 @@ def test_provider_error_codes_are_sanitized():
 
 
 @pytest.mark.parametrize("rows,code", [
-    ([{"accountSeq": 7, "accountType": {"no": "99988877766"}}], "unexpected_account"),
     ([{"accountSeq": "7", "accountType": "BROKERAGE"}], "unexpected_account"),
     ([{"accountSeq": 7, "accountType": "BROKERAGE"}, {"accountSeq": 7, "accountType": "BROKERAGE"}],
      "duplicate_account"),
@@ -304,7 +314,59 @@ def test_toss_selectors_are_canonicalized():
     b = AccountConfig(id="66666666-6666-4666-8666-666666666666", provider="toss", type="brokerage", label="T2",
                       secret="t2")
     with pytest.raises(ConfigError):
-        check_distinct_credentials([a, b], {"t1": {"client_id": "c", "account_seq": "007"},
-                                            "t2": {"client_id": "c", "account_seq": 7}})
+        check_distinct_credentials([a, b], {"t1": {"client_id": "c", "client_secret": "s", "account_seq": "007"},
+                                            "t2": {"client_id": "c", "client_secret": "s", "account_seq": 7}})
     with pytest.raises(ConfigError):
-        check_distinct_credentials([a, b], {"t1": {"client_id": "c"}, "t2": {"client_id": "c", "account_seq": 7}})
+        check_distinct_credentials([a, b], {"t1": {"client_id": "c", "client_secret": "s"},
+                                            "t2": {"client_id": "c", "client_secret": "s", "account_seq": 7}})
+
+
+def test_unknown_account_types_are_tolerated_and_sanitized():
+    fake = Fake()
+    fake.overrides["/api/v1/accounts"] = lambda r: httpx.Response(200, json={"result": [
+        {"accountSeq": 7, "accountType": "BROKERAGE"},
+        {"accountSeq": 8, "accountType": "NEW_TYPE_2027"},
+        {"accountSeq": 9, "accountType": {"no": "99988877766"}}]})
+    fetch = run(make(fake))
+    assert fetch.status is FetchStatus.OK and fetch.detail["account_type"] == "BROKERAGE"
+    fetch = run(make(fake, creds=dict(CREDS, account_seq=9)))
+    assert fetch.detail["account_type"] == "OTHER"
+    assert fetch.nav_quality is NavQuality.INDETERMINATE
+    assert "99988877766" not in json.dumps(fetch.detail)
+
+
+def test_state_is_keyed_by_client_secret():
+    a = TossAdapter(ACC, CREDS)
+    b = TossAdapter(ACC, dict(CREDS, client_secret="wrong"))
+    assert a.state is not b.state
+
+
+def test_token_endpoint_rate_limit_code_kept():
+    fake = Fake()
+    fake.overrides["/oauth2/token"] = lambda r: httpx.Response(
+        429, json={"error": {"code": "edge-rate-limit-exceeded"}})
+    fetch = run(make(fake))
+    assert fetch.status is FetchStatus.RATE_LIMITED and fetch.error_code == "toss_edge-rate-limit-exceeded"
+
+
+def test_spacing_rechecks_after_event_loop_stall():
+    import time
+
+    from portfolio_monitor.adapters.common import Spacing
+
+    spacing = Spacing(0.05)
+    stamps = []
+
+    async def worker():
+        await spacing.wait()
+        stamps.append(time.monotonic())
+
+    async def scenario():
+        spacing._next = time.monotonic() + 0.01
+        tasks = [asyncio.create_task(worker()), asyncio.create_task(worker())]
+        await asyncio.sleep(0)
+        time.sleep(0.1)
+        await asyncio.gather(*tasks)
+
+    asyncio.run(scenario())
+    assert stamps[1] - stamps[0] >= 0.049

@@ -69,11 +69,12 @@ class Spacing:
         self._next = 0.0
 
     async def wait(self) -> None:
-        now = time.monotonic()
-        slot = max(now, self._next)
-        self._next = slot + self.min_interval
-        if slot > now:
-            await asyncio.sleep(slot - now)
+        while True:
+            now = time.monotonic()
+            if now >= self._next:
+                self._next = now + self.min_interval
+                return
+            await asyncio.sleep(self._next - now)
 
 
 def raise_for_status(response: httpx.Response) -> None:
