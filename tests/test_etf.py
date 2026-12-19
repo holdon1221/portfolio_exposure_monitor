@@ -427,3 +427,26 @@ def test_unknown_derivative_exposure_is_unvalued_not_zero(conn):
     market = Market({FUND: Quote(D(1000), "USD", "fresh")}, {"KRW": D(1), "USD": D(1)})
     result = value_account(fetch, market, lambda k: EQ, composer(conn, {}, OPEN))
     assert result.unvalued == ["p1:stock:US:FUND/unresolved:ETF:SWAP"]
+
+
+def test_unknown_derivative_paths_never_crash_or_count_zero(conn):
+    parsed = Parsed(DAY, "issuer_full", [Holding("AAA", "security", A, weight=D(1), price=D(10), currency="USD"),
+                                         Holding("FUT", "derivative", A, quantity=D(1), notional=D(-50),
+                                                 price=D(10), currency="USD")],
+                    shares_outstanding=D(100), currency="USD")
+    store(conn, parsed, T0)
+    exact = expand("acct", FUND, D(1000), "exact", lambda k: EQ, composer(conn, {A: 10}, OPEN), shares=D(10))
+    assert exact.unvalued == [] and D(-5000) in [leaf.exposure for leaf in exact.leaves]
+    jumped = expand("acct", FUND, D(1000), "exact", lambda k: EQ, composer(conn, {A: 30}, OPEN), shares=D(10))
+    assert jumped.unvalued == ["stock:US:FUND/stock:US:AAA"]
+
+
+def test_legacy_unmapped_marker_rows_are_unknown(conn):
+    legacy = Parsed(DAY, "issuer_full", [_q(market_value=D(1000)),
+                                         Holding("SW", "derivative", None, market_value=D(0), notional=D(0),
+                                                 raw_name="[notional not mapped] SWAP")],
+                    fund_net_assets=D(1000), currency="USD")
+    store(conn, legacy, T0)
+    out = expand("acct", FUND, D(1000), "exact", lambda k: EQ, composer(conn, {}, OPEN))
+    assert out.unvalued == ["stock:US:FUND/unresolved:ETF:SW"]
+    assert [leaf.path[-1] for leaf in out.leaves] == ["stock:US:AAA"]

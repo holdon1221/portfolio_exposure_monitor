@@ -315,3 +315,14 @@ def test_manual_row_with_same_url_does_not_hide_sec_filing(tmp_path):
     registry = {IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
     client = SecClient(AGENT, transport=transport([]))
     assert asyncio.run(collect(conn, client, registry, lambda: NOW)) == {"stock:US:IVV": "new"}
+
+
+def test_mapped_and_unmapped_legs_stay_separate():
+    unmapped = item("SPLIT FUT", "DE", "2", "0.2", "US00000000X1", None, None, "N/A",
+                    deriv="<derivativeInfo><swapDeriv derivCat=\"SWP\"><notionalAmt>9</notionalAmt></swapDeriv>"
+                          "</derivativeInfo>")
+    mapped = item("SPLIT FUT", "DE", "3", "0.3", "US00000000X1", None, None, "N/A", deriv=FUTURE)
+    doc = DOC.replace(b"</invstOrSecs>", (unmapped + mapped).encode() + b"</invstOrSecs>")
+    legs = sorted((h.notional is None, h.market_value) for h in parse_nport(doc)[1].holdings
+                  if "SPLIT FUT" in (h.raw_name or ""))
+    assert legs == [(False, D(3)), (True, D(2))]

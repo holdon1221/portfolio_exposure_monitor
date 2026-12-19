@@ -25,6 +25,7 @@ WEIGHT_TOLERANCE = Decimal("0.02")
 COUNT_DROP_LIMIT = Decimal("0.2")
 JUMP_LOW, JUMP_HIGH = Decimal("0.5"), Decimal(2)
 MAX_DEPTH = 5
+UNMAPPED = "[notional not mapped] "
 DEFAULT_REGISTRY = Path(__file__).with_name("registry.toml")
 ONE = Decimal(1)
 ZERO = Decimal(0)
@@ -342,11 +343,15 @@ class Composer:
             if jump:
                 self.flags.add(f"possible_corporate_action:{_key_text(key)}:{_key_text(instrument)}")
             if derivative:
-                quantity, price_krw = _dec(r["notional"]), self.market.to_krw(ONE, currency)
+                quantity = None if marker else _dec(r["notional"])
+                price_krw = self.market.to_krw(ONE, currency)
             else:
                 quote = self.market.prices.get(instrument)
                 quantity = _dec(r["quantity"])
                 price_krw = self.market.to_krw(quote.price, quote.currency) if quote is not None else None
+            marker = derivative and (r["raw_name"] or "").startswith(UNMAPPED)
+            if marker:
+                exposure = None
             weight = exposure if derivative else exposure or ZERO
             components.append(Component(instrument, r["kind"], weight, price_return, jump,
                                         physical if derivative else None, quantity, price_krw))
