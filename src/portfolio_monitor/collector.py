@@ -78,6 +78,7 @@ class Collector:
         self.calendars_at: datetime | None = None
         self.rebalance_at: datetime | None = None
         self.sectors_at: datetime | None = None
+        self.sectors_task: asyncio.Task | None = None
         self.taxonomy = load_taxonomy()
         self.toss_mapping = load_toss_mapping(self.taxonomy)
         self.sec_at: datetime | None = None
@@ -164,18 +165,10 @@ class Collector:
             except (ProviderError, httpx.HTTPError, ValueError, KeyError) as exc:
                 repo.raise_alert(self.conn, "market:calendar", "warning",
                                  f"market calendar failed ({getattr(exc, 'code', type(exc).__name__)})", now)
-        if self.toss_market is not None and (self.sectors_at is None or now - self.sectors_at >= SECTOR_INTERVAL):
+        if self.toss_market is not None and (self.sectors_at is None or now - self.sectors_at >= SECTOR_INTERVAL) \
+                and (self.sectors_task is None or self.sectors_task.done()):
             self.sectors_at = now
-            try:
-                sectors, members = await toss_sectors(self.toss_market)
-                held = sorted(repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now),
-                              key=lambda k: (k.kind, k.venue, k.symbol))
-                rows, problems = toss_rows(self.taxonomy, sectors, members, self.toss_mapping, held, now)
-                sync_toss(self.conn, rows, problems, now)
-                repo.resolve_alert(self.conn, "classification:toss", now)
-            except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError, sqlite3.Error) as exc:
-                repo.raise_alert(self.conn, "classification:toss", "warning",
-                                 f"Toss sector classification failed ({getattr(exc, 'code', type(exc).__name__)})", now)
+            self.sectors_task = asyncio.create_task(self.refresh_sectors())
         if self.rebalance_at is None or now - self.rebalance_at >= CALENDAR_INTERVAL:
             try:
                 maintain_rebalance(self.conn, self.rules, self.clock())
@@ -187,6 +180,20 @@ class Collector:
         if self.sec_at is None or now - self.sec_at >= SEC_INTERVAL:
             self.sec_at = now
             await self.refresh_sec(now)
+
+    async def refresh_sectors(self) -> None:
+        try:
+            sectors, members = await toss_sectors(self.toss_market)
+            now = self.clock()
+            held = sorted(repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now),
+                          key=lambda k: (k.kind, k.venue, k.symbol))
+            rows, problems = toss_rows(self.taxonomy, sectors, members, self.toss_mapping, held, now)
+            sync_toss(self.conn, rows, problems, now, self.taxonomy.version)
+            repo.resolve_alert(self.conn, "classification:toss", now)
+        except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError, sqlite3.Error) as exc:
+            repo.raise_alert(self.conn, "classification:toss", "warning",
+                             f"Toss sector classification failed ({getattr(exc, 'code', type(exc).__name__)})",
+                             self.clock())
 
     async def refresh_sec(self, now: datetime) -> None:
         if not any(e.source == "sec_nport" for e in self.registry.values()):

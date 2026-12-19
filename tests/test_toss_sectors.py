@@ -67,9 +67,58 @@ def test_mapping_conflicts_and_unknowns(tmp_path):
     assert problems3 == {K("stock", "XKRX", "005930"): "unmapped_toss_sector"}
     conn = connect(tmp_path / "t.db")
     migrate(conn)
-    assert sync_toss(conn, rows, problems, NOW) == 3
-    assert sync_toss(conn, rows, problems, NOW) == 0
+    assert sync_toss(conn, rows, problems, NOW, taxonomy.version) == 3
+    assert sync_toss(conn, rows, problems, NOW, taxonomy.version) == 0
     queued = {r[0] for r in conn.execute("SELECT reason FROM reclassification_queue")}
     assert queued == {"conflicting_toss_sectors", "not_in_toss_sectors"}
     current = repo.latest_by_source(conn, "toss")
     assert json.loads(current[("stock", "XKRX", "005930")]["evidence"]) == {"toss_sectors": ["Tech/Chips/Memory"]}
+
+
+def test_revocation_and_queue_reconciliation(tmp_path):
+    taxonomy = load_taxonomy()
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+    key = K("stock", "XKRX", "005930")
+    sectors = {s["sectorId"]: (s["name"], s["parentSectorId"]) for s in SECTORS}
+    members = {("KR", "005930"): {"3"}}
+    rows, problems = toss_rows(taxonomy, sectors, members, {"Tech/Chips/Memory": "Memory"}, [key], NOW)
+    sync_toss(conn, rows, problems, NOW, taxonomy.version)
+    rows, problems = toss_rows(taxonomy, sectors, members, {}, [key], NOW)
+    sync_toss(conn, rows, problems, NOW, taxonomy.version)
+    assert repo.latest_by_source(conn, "toss")[("stock", "XKRX", "005930")]["asset_class"] == repo.REVOKED
+    assert conn.execute("SELECT reason FROM reclassification_queue").fetchone()[0] == "unmapped_toss_sector"
+    rows, problems = toss_rows(taxonomy, sectors, members, {"Tech/Chips/Memory": None}, [key], NOW)
+    sync_toss(conn, rows, problems, NOW, taxonomy.version)
+    assert conn.execute("SELECT reason FROM reclassification_queue").fetchone()[0] == "toss_sector_outside_taxonomy"
+    rows, problems = toss_rows(taxonomy, sectors, members, {"Tech/Chips/Memory": "Memory"}, [key], NOW)
+    sync_toss(conn, rows, problems, NOW, taxonomy.version)
+    assert conn.execute("SELECT COUNT(*) FROM reclassification_queue").fetchone()[0] == 0
+    assert repo.latest_by_source(conn, "toss")[("stock", "XKRX", "005930")]["sub_industry"] == "Memory"
+
+
+def test_malformed_sector_data_is_rejected():
+    import pytest
+
+    from portfolio_monitor.adapters.common import ParseError
+    for bad in ([None], [{"sectorId": "1", "name": "A", "parentSectorId": "9"}],
+                [{"sectorId": "1", "name": "A", "parentSectorId": "2"},
+                 {"sectorId": "2", "name": "B", "parentSectorId": "1"}]):
+        def handler(request, bad=bad):
+            if request.url.path == "/oauth2/token":
+                return httpx.Response(200, json={"access_token": "t", "token_type": "Bearer", "expires_in": 86400})
+            return httpx.Response(200, json={"result": {"sectors": bad}})
+        a = TossAdapter("acct", {"client_id": "i", "client_secret": "s"}, transport=httpx.MockTransport(handler))
+        with pytest.raises(ParseError):
+            asyncio.run(toss_sectors(a))
+
+
+def test_mapping_file_rejects_duplicates(tmp_path):
+    import pytest
+
+    from portfolio_monitor.classification.resolver import load_toss_mapping
+    from portfolio_monitor.classification.taxonomy import TaxonomyError
+    f = tmp_path / "m.toml"
+    f.write_text('[[sector]]\npath = "A"\nsub_industry = "Memory"\n[[sector]]\npath = "A"\n')
+    with pytest.raises(TaxonomyError):
+        load_toss_mapping(load_taxonomy(), f)

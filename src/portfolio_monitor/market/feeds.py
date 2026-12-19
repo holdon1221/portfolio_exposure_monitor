@@ -200,11 +200,22 @@ async def toss_sectors(adapter: TossAdapter, markets=("KR", "US")) -> tuple[dict
         raise ParseError("sectors_shape")
     sectors = {}
     for row in rows:
+        if not isinstance(row, dict):
+            raise ParseError("sector_row")
         sid, name, parent = row.get("sectorId"), row.get("name"), row.get("parentSectorId")
         if not isinstance(sid, str) or not sid.isdigit() or not isinstance(name, str) or not name \
                 or not (parent is None or isinstance(parent, str)):
             raise ParseError("sector_row")
+        if sid in sectors:
+            raise ParseError("sector_duplicate")
         sectors[sid] = (name, parent)
+    for sid in sectors:
+        seen, current = set(), sid
+        while current is not None:
+            if current in seen or current not in sectors:
+                raise ParseError("sector_hierarchy")
+            seen.add(current)
+            current = sectors[current][1]
     children = {parent for _, parent in sectors.values() if parent}
     members: dict[tuple[str, str], set[str]] = {}
     for sid in sorted(s for s in sectors if s not in children):
@@ -215,14 +226,17 @@ async def toss_sectors(adapter: TossAdapter, markets=("KR", "US")) -> tuple[dict
                 raise ParseError("sector_stocks_shape")
             for stock in stocks:
                 symbol = stock.get("symbol") if isinstance(stock, dict) else None
-                if isinstance(symbol, str) and SECTOR_SYMBOL_RE.fullmatch(symbol):
-                    members.setdefault((market, symbol), set()).add(sid)
+                if not isinstance(symbol, str) or not SECTOR_SYMBOL_RE.fullmatch(symbol):
+                    raise ParseError("sector_stock_row")
+                members.setdefault((market, symbol), set()).add(sid)
     return sectors, members
 
 
-def sector_path(sectors: dict, sid: str) -> str:
+def sector_path(sectors: dict, sid: str) -> str | None:
     names, seen = [], set()
-    while sid and sid in sectors and sid not in seen:
+    while sid is not None:
+        if sid in seen or sid not in sectors:
+            return None
         seen.add(sid)
         names.append(sectors[sid][0])
         sid = sectors[sid][1]
