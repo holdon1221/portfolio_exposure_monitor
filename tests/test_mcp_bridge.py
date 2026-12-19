@@ -25,6 +25,7 @@ FAKE_SERVER = textwrap.dedent("""
     print("password=hunter2 secret", file=sys.stderr, flush=True)
     print("[request-policy] denied POST https://broker.example/acct/12345678/order.do fetch", file=sys.stderr,
           flush=True)
+    print("[request-policy] denied GET https://broker.example/x?acct=55556666 document", file=sys.stderr, flush=True)
     if mode == "child":
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         open(sys.argv[2], "w").write(str(child.pid))
@@ -44,14 +45,15 @@ FAKE_SERVER = textwrap.dedent("""
         elif mode == "auth":
             out = {"isError": True, "content": [{"type": "text", "text": "미래에셋증권 인증에 실패했습니다."}]}
         elif mode == "mfa":
-            out = {"isError": True, "content": [{"type": "text", "text": "MFA required"}]}
+            out = {"isError": True, "content": [{"type": "text", "text": "Multi-factor challenge required"}]}
         else:
             args = msg["params"]["arguments"]
             row = {"brokerId": args["brokerId"], "accountNumber": args.get("accountNumber", "1234567"),
                    "ownerName": "Hong", "raw": {"secret": "x"}, "totalAssetRaw": "1,000",
                    "accountType": {"nested": "secret"}}
             key = "accounts" if msg["params"]["name"] == "get_normalized_accounts" else "holdings"
-            out = {"content": [], "structuredContent": {"brokerId": args["brokerId"], key: [row],
+            broker = {"nested": 1} if mode == "nestedbroker" else args["brokerId"]
+            out = {"content": [], "structuredContent": {"brokerId": broker, key: [row],
                                                         "debugPaths": ["/tmp/x"]}}
         print(json.dumps({"jsonrpc": "2.0", "method": "notifications/message", "params": {}}), flush=True)
         print("not json", flush=True)
@@ -231,7 +233,7 @@ def test_stderr_is_filtered(tmp_path, caplog):
         asyncio.run(scenario())
     assert "hunter2" not in caplog.text
     assert "[request-policy] denied POST https://broker.example/acct/####/order.do fetch" in caplog.text
-    assert "12345678" not in caplog.text
+    assert "12345678" not in caplog.text and "55556666" not in caplog.text and "acct=" not in caplog.text
 
 
 def test_close_kills_process_group(tmp_path):
@@ -270,3 +272,13 @@ def test_group_killed_even_after_parent_exit(tmp_path, monkeypatch):
     mcp.proc = Proc()
     asyncio.run(mcp.close())
     assert calls == [(4242, signal.SIGKILL)]
+
+
+def test_non_string_broker_id_is_dropped(tmp_path):
+    async def scenario():
+        mcp = stdio(tmp_path, "nestedbroker")
+        out = await Bridge("miraeasset", mcp).respond(b'{"tool": "get_normalized_accounts", "args": {}}\n')
+        await mcp.close()
+        return out
+
+    assert asyncio.run(scenario())["result"]["brokerId"] is None
