@@ -78,3 +78,18 @@ def test_secrets_require_owner_only_permissions(tmp_path):
 def test_secrets_require_hash_key(tmp_path):
     with pytest.raises(ConfigError):
         load_secrets(write(tmp_path / "s.toml", '[app]\nhash_key = "short"\n'))
+
+
+def test_secrets_fifo_is_rejected_without_blocking(tmp_path):
+    fifo = tmp_path / "fifo.toml"
+    os.mkfifo(fifo, 0o600)
+    with pytest.raises(ConfigError, match="regular file"):
+        load_secrets(fifo)
+
+
+def test_secrets_symlink_is_rejected(tmp_path):
+    target = write(tmp_path / "real.toml", '[app]\nhash_key = "' + "x" * 40 + '"\n')
+    link = tmp_path / "link.toml"
+    link.symlink_to(target)
+    with pytest.raises(ConfigError):
+        load_secrets(link)
