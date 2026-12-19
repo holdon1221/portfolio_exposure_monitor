@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 import tomllib
-from collections.abc import Callable
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -11,6 +11,7 @@ from portfolio_monitor.classification.taxonomy import Taxonomy, TaxonomyError
 from portfolio_monitor.exposure.lookthrough import CASH, CRYPTO, EQUITY, OTHER, STABLECOINS, Classification
 from portfolio_monitor.models import InstrumentKey
 from portfolio_monitor.storage import repo
+from portfolio_monitor.storage.db import write_tx
 
 STABLECOIN_CODES = frozenset({"USDT", "USDC", "DAI", "FDUSD", "TUSD", "USDE", "PYUSD", "USDP", "USDD", "USD1",
                               "RLUSD"})
@@ -59,41 +60,60 @@ def load_overrides(taxonomy: Taxonomy, valid_from: datetime, path: Path = DEFAUL
     return out
 
 
-def sync_overrides(conn: sqlite3.Connection, overrides: dict, now: datetime) -> int:
-    current = repo.classifications_at(conn, now, now)
+def _same(existing: dict | None, row: dict) -> bool:
+    return existing is not None and existing["asset_class"] != repo.REVOKED and all(
+        existing[f] == row[f] for f in repo.CLASSIFICATION_FIELDS) and bool(existing["fund"]) == row["fund"] and \
+        json.loads(existing["themes"]) == list(row["themes"])
+
+
+def sync_overrides(conn: sqlite3.Connection, overrides: dict, now: datetime, taxonomy_version: str) -> int:
     written = 0
-    for key, row in overrides.items():
-        existing = current.get((key.kind, key.venue, key.symbol))
-        same = existing is not None and existing["source"] == "override" and all(
-            existing[f] == row[f] for f in ("asset_class", "sector", "industry_group", "industry", "sub_industry",
-                                             "entity")) and bool(existing["fund"]) == row["fund"]
-        if not same:
-            repo.insert_classification(conn, repo.instrument_id(conn, key, now), row, now)
-            written += 1
+    with write_tx(conn):
+        current = repo.latest_by_source(conn, "override")
+        for key, row in overrides.items():
+            if not _same(current.get((key.kind, key.venue, key.symbol)), row):
+                repo.insert_classification_row(conn, repo.instrument_id(conn, key, now), row, now)
+                written += 1
+        for (kind, venue, symbol), existing in current.items():
+            if InstrumentKey(kind, venue, symbol) not in overrides and existing["asset_class"] != repo.REVOKED:
+                revoke = {"taxonomy_version": taxonomy_version, "asset_class": repo.REVOKED, "source": "override",
+                          "evidence": {"removed_from": DEFAULT_OVERRIDES.name}, "confidence": Decimal(1),
+                          "valid_from": now, "fund": False}
+                repo.insert_classification_row(conn, existing["instrument_id"], revoke, now)
+                written += 1
     return written
 
 
-def classifier_at(conn: sqlite3.Connection, boundary: datetime,
-                  knowledge: datetime) -> tuple[Callable[[InstrumentKey], Classification | None], list[str]]:
-    rows = repo.classifications_at(conn, boundary, knowledge)
-    refs = [str(row["classification_id"]) for row in rows.values()]
+class Classifier:
+    def __init__(self, rows: dict[tuple, dict]):
+        self.rows = rows
+        self.used: set[str] = set()
 
-    def classify(key: InstrumentKey) -> Classification | None:
+    def __call__(self, key: InstrumentKey) -> Classification | None:
         ruled = rule_classification(key)
         if ruled is not None:
             return ruled
-        row = rows.get((key.kind, key.venue, key.symbol))
+        row = self.rows.get((key.kind, key.venue, key.symbol))
         if row is None:
             return None
+        self.used.add(str(row["classification_id"]))
         return Classification(row["asset_class"], row["sector"], row["industry_group"], row["industry"],
                               row["sub_industry"], row["entity"], bool(row["fund"]))
 
-    return classify, refs
+
+def classifier_at(conn: sqlite3.Connection, boundary: datetime, knowledge: datetime) -> Classifier:
+    return Classifier(repo.classifications_at(conn, boundary, knowledge))
 
 
-def queue_unclassified(conn: sqlite3.Connection, keys: list[InstrumentKey],
-                       classify: Callable[[InstrumentKey], Classification | None], now: datetime) -> list[InstrumentKey]:
-    missing = [k for k in keys if classify(k) is None]
-    for key in missing:
-        repo.enqueue_reclassification(conn, repo.instrument_id(conn, key, now), "unclassified", now)
+def refresh_queue(conn: sqlite3.Connection, keys: list[InstrumentKey], classify: Classifier,
+                  now: datetime) -> list[InstrumentKey]:
+    missing, resolved = [], []
+    for key in keys:
+        instrument = repo.instrument_id(conn, key, now)
+        if classify(key) is None:
+            repo.enqueue_unclassified(conn, instrument, "unclassified", now)
+            missing.append(key)
+        else:
+            resolved.append(instrument)
+    repo.dequeue_resolved(conn, resolved)
     return missing
