@@ -530,3 +530,27 @@ def test_swap_marker_wins_over_isin_mapping_and_index_name_in_digest(conn):
                                                   notional=D(500), raw_name="[index swap] Index B | X")],
                      fund_net_assets=D(1000), currency="USD")
     assert store(conn, renamed, T0 + timedelta(hours=1))[1] == "correction"
+
+
+def test_balancing_rows_resolve_to_unitemized_keys(conn):
+    def holdings():
+        return [_q(market_value=D(1100)),
+                Holding("other-liabilities", "cash", None, market_value=D(-100),
+                        raw_name="Payables and other liabilities not itemized (fund totals)"),
+                Holding("other-assets", "cash", None, market_value=D(0), raw_name="Manual cash")]
+    sec = Parsed(DAY, "issuer_full", holdings(), fund_net_assets=D(1000), currency="USD")
+    sec.origin = "sec"
+    store(conn, sec, T0)
+    cash = {c.key for c in composer(conn, {}, OPEN)(FUND).components if c.kind == "cash"}
+    assert K("unitemized", "ETF", "other-liabilities") in cash
+    assert K("unitemized", "ETF", "other-assets") not in cash
+
+
+def test_manual_cash_with_balancing_key_stays_cash(conn):
+    manual = Parsed(DAY, "issuer_full", [_q(market_value=D(1100)),
+                                         Holding("other-liabilities", "cash", None, market_value=D(-100),
+                                                 raw_name="Payables and other liabilities not itemized (fund totals)")],
+                    fund_net_assets=D(1000), currency="USD")
+    store(conn, manual, T0)
+    cash = {c.key for c in composer(conn, {}, OPEN)(FUND).components if c.kind == "cash"}
+    assert cash and all(k.kind != "unitemized" for k in cash)
