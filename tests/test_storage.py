@@ -1,0 +1,215 @@
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+
+import pytest
+
+from portfolio_monitor.config import AccountConfig
+from portfolio_monitor.models import (
+    AccountFetch,
+    CashQuality,
+    FetchStatus,
+    InstrumentKey,
+    NavQuality,
+    Position,
+    RawResponse,
+)
+from portfolio_monitor.storage import repo
+from portfolio_monitor.storage.db import connect, migrate
+
+T0 = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
+ACC = "11111111-1111-4111-8111-111111111111"
+ACC2 = "22222222-2222-4222-8222-222222222222"
+HASH_KEY = "k" * 40
+
+
+@pytest.fixture
+def conn(tmp_path):
+    c = connect(tmp_path / "t.db")
+    migrate(c)
+    repo.register_account(c, AccountConfig(id=ACC, provider="okx", type="main", label="Main", secret="okx_main"), T0)
+    repo.register_account(c, AccountConfig(id=ACC2, provider="toss", type="brokerage", label="T", secret="toss"), T0)
+    yield c
+    c.close()
+
+
+def ok_fetch(positions=None, account=ACC, received=T0 + timedelta(seconds=3)):
+    return AccountFetch(
+        account_id=account,
+        status=FetchStatus.OK,
+        requested_at=T0,
+        received_at=received,
+        cash={"USDT": Decimal("100.5")},
+        cash_quality=CashQuality.EXACT,
+        nav_quality=NavQuality.EXACT,
+        positions=positions if positions is not None else [
+            Position("pos-1", InstrumentKey("swap", "OKX", "BTC-USDT-SWAP"), Decimal("-3"), "USDT", Decimal("100000")),
+        ],
+        raw=[RawResponse("/api/v5/account/balance", {"data": [{"totalEq": "1"}]})],
+    )
+
+
+def totals(**over):
+    base = {"nav_krw": Decimal("1000"), "nav_quality": "exact", "completeness": "complete"}
+    base.update(over)
+    return base
+
+
+def test_migration_is_idempotent(tmp_path):
+    c = connect(tmp_path / "m.db")
+    assert migrate(c) == 1
+    assert migrate(c) == 1
+    assert c.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    assert c.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+
+
+def test_readonly_connection_rejects_writes(tmp_path, conn):
+    ro = connect(tmp_path / "t.db", readonly=True)
+    with pytest.raises(sqlite3.OperationalError):
+        ro.execute("INSERT INTO heartbeats (component, at) VALUES ('x', 'y')")
+
+
+APPEND_ONLY = [
+    "collection_runs", "account_snapshots", "position_snapshots", "price_batches", "etf_versions", "etf_holdings",
+    "etf_retrievals", "rebalance_observations", "classifications", "portfolio_snapshots", "snapshot_inputs",
+    "exposure_snapshots", "cash_flows", "transfer_legs", "collection_gaps",
+]
+
+
+def test_every_append_only_table_has_both_triggers(conn):
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
+    for table in APPEND_ONLY:
+        assert f"no_update_{table}" in names
+        assert f"no_delete_{table}" in names
+
+
+def test_snapshot_rows_cannot_be_updated_or_deleted(conn):
+    repo.record_fetch(conn, ok_fetch(), T0, 0, T0 + timedelta(seconds=4))
+    repo.write_portfolio_revision(conn, T0, "timely", T0, T0, T0, totals(), [("run", "a")], {"*": {}}, "v1")
+    for sql in [
+        "UPDATE collection_runs SET status = 'failed'",
+        "DELETE FROM collection_runs",
+        "UPDATE account_snapshots SET cash = '{}'",
+        "DELETE FROM position_snapshots",
+        "UPDATE portfolio_snapshots SET nav_krw = '0'",
+        "DELETE FROM portfolio_snapshots",
+        "UPDATE exposure_snapshots SET account_key = 'x'",
+        "DELETE FROM snapshot_inputs",
+    ]:
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute(sql)
+
+
+def test_failed_fetch_records_status_only(conn):
+    failed = AccountFetch(account_id=ACC, status=FetchStatus.TIMEOUT, requested_at=T0, error_code="timeout")
+    run_id = repo.record_fetch(conn, failed, T0, 0, T0 + timedelta(seconds=41))
+    run = conn.execute("SELECT * FROM collection_runs WHERE run_id = ?", (run_id,)).fetchone()
+    assert run["status"] == "timeout" and run["observed_at"] is None
+    assert conn.execute("SELECT COUNT(*) FROM account_snapshots").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM position_snapshots").fetchone()[0] == 0
+
+
+def test_failed_fetch_with_balances_is_rejected(conn):
+    bad = AccountFetch(account_id=ACC, status=FetchStatus.FAILED, requested_at=T0, cash={"KRW": Decimal("0")})
+    with pytest.raises(ValueError):
+        repo.record_fetch(conn, bad, T0, 0, T0)
+    assert conn.execute("SELECT COUNT(*) FROM collection_runs").fetchone()[0] == 0
+
+
+def test_observed_at_never_uses_request_start(conn):
+    run_id = repo.record_fetch(conn, ok_fetch(received=T0 + timedelta(seconds=55)), T0, 0, T0 + timedelta(seconds=56))
+    row = conn.execute("SELECT requested_at, observed_at FROM collection_runs WHERE run_id = ?", (run_id,)).fetchone()
+    assert row["observed_at"] == "2026-12-01T00:00:55.000000Z"
+    assert row["requested_at"] == "2026-12-01T00:00:00.000000Z"
+
+
+def test_fetch_write_is_atomic(conn):
+    dup = [
+        Position("same", InstrumentKey("spot", "OKX", "BTC"), Decimal("1")),
+        Position("same", InstrumentKey("spot", "OKX", "ETH"), Decimal("2")),
+    ]
+    with pytest.raises(sqlite3.IntegrityError):
+        repo.record_fetch(conn, ok_fetch(dup), T0, 0, T0)
+    for table in ("collection_runs", "account_snapshots", "position_snapshots", "raw_responses"):
+        assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+
+
+def test_successful_fetch_round_trip(conn):
+    run_id = repo.record_fetch(conn, ok_fetch(), T0, 0, T0 + timedelta(seconds=4))
+    snap = conn.execute("SELECT * FROM account_snapshots WHERE run_id = ?", (run_id,)).fetchone()
+    assert repo.unpack(conn.execute("SELECT redacted_payload FROM raw_responses").fetchone()[0]) == {
+        "data": [{"totalEq": "1"}]
+    }
+    assert snap["cash"] == '{"USDT":"100.5"}'
+    pos = conn.execute("SELECT quantity, price FROM position_snapshots WHERE run_id = ?", (run_id,)).fetchone()
+    assert (pos["quantity"], pos["price"]) == ("-3", "100000")
+
+
+def test_duplicate_attempt_is_rejected(conn):
+    repo.record_fetch(conn, ok_fetch(), T0, 0, T0)
+    with pytest.raises(sqlite3.IntegrityError):
+        repo.record_fetch(conn, ok_fetch(), T0 + timedelta(seconds=20), 0, T0)
+    repo.record_fetch(conn, ok_fetch(), T0, 1, T0)
+
+
+def test_revisions_are_idempotent_and_never_overwrite(conn):
+    first = repo.write_portfolio_revision(conn, T0, "timely", T0, T0, T0, totals(), [("run", "a")], {"*": {}}, "v1")
+    assert first[1] == 0
+    assert repo.write_portfolio_revision(conn, T0, "late", T0, T0, T0, totals(), [("run", "a")], {"*": {}}, "v1") is None
+    second = repo.write_portfolio_revision(
+        conn, T0, "late", T0, T0, T0, totals(nav_krw=Decimal("1200")), [("run", "a"), ("run", "b")], {"*": {}}, "v1"
+    )
+    assert second[1] == 1
+    rows = conn.execute("SELECT revision, nav_krw FROM portfolio_snapshots ORDER BY revision").fetchall()
+    assert [(r["revision"], r["nav_krw"]) for r in rows] == [(0, "1000"), (1, "1200")]
+
+
+def test_timely_only_as_first_revision(conn):
+    repo.write_portfolio_revision(conn, T0, "timely", T0, T0, T0, totals(), [("run", "a")], {"*": {}}, "v1")
+    with pytest.raises(ValueError):
+        repo.write_portfolio_revision(conn, T0, "timely", T0, T0, T0, totals(), [("run", "b")], {"*": {}}, "v1")
+
+
+def test_portfolio_exposure_row_is_unique(conn):
+    sid, _ = repo.write_portfolio_revision(
+        conn, T0, "timely", T0, T0, T0, totals(), [("run", "a")], {"*": {"sector": {}}, ACC: {}}, "v1"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("INSERT INTO exposure_snapshots (snapshot_id, account_key, payload) VALUES (?, '*', x'00')", (sid,))
+
+
+def test_exposures_require_portfolio_row_and_valid_keys(conn):
+    with pytest.raises(ValueError):
+        repo.write_portfolio_revision(conn, T0, "timely", T0, T0, T0, totals(), [], {ACC: {}}, "v1")
+    with pytest.raises(ValueError):
+        repo.write_portfolio_revision(conn, T0, "timely", T0, T0, T0, totals(), [], {"*": {}, "acct": {}}, "v1")
+
+
+def test_gap_is_derived_from_committed_minutes(conn):
+    assert repo.record_gap(conn, T0, "restart", T0) is None
+    repo.write_portfolio_revision(conn, T0, "timely", T0, T0, T0, totals(), [("run", "a")], {"*": {}}, "v1")
+    conn.execute("INSERT INTO heartbeats (component, at) VALUES ('collector', '2026-12-01T00:09:00.000000Z')")
+    gap = repo.record_gap(conn, T0 + timedelta(minutes=10, seconds=5), "restart", T0 + timedelta(minutes=10))
+    assert gap == ("2026-12-01T00:01:00.000000Z", "2026-12-01T00:09:00.000000Z")
+    assert repo.record_gap(conn, T0 + timedelta(minutes=1), "restart", T0) is None
+    again = repo.record_gap(conn, T0 + timedelta(minutes=12), "restart", T0 + timedelta(minutes=12))
+    assert again == ("2026-12-01T00:01:00.000000Z", "2026-12-01T00:11:00.000000Z")
+    assert conn.execute("SELECT COUNT(*) FROM collection_gaps").fetchone()[0] == 2
+
+
+def test_account_reference_is_masked_and_hashed(conn):
+    acct = AccountConfig(id=ACC, provider="okx", type="main", label="Main", secret="okx_main")
+    repo.register_account(conn, acct, T0, ref="1234567890", hash_key=HASH_KEY)
+    row = conn.execute("SELECT ref_mask, ref_hash FROM accounts WHERE account_id = ?", (ACC,)).fetchone()
+    assert row["ref_mask"] == "******7890"
+    assert "1234567890" not in row["ref_hash"] and len(row["ref_hash"]) == 64
+
+
+def test_account_provider_cannot_change(conn):
+    with pytest.raises(ValueError):
+        repo.register_account(conn, AccountConfig(id=ACC, provider="toss", type="x", label="x", secret="s"), T0)
+
+
+def test_instrument_ids_are_stable(conn):
+    key = InstrumentKey("stock", "XKRX", "005930")
+    assert repo.instrument_id(conn, key, T0) == repo.instrument_id(conn, key, T0)

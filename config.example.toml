@@ -1,0 +1,18 @@
+[service]
+data_dir = "/var/lib/portfolio-monitor"
+secrets_file = "/etc/portfolio-monitor/secrets.toml"
+base_currency = "KRW"
+
+[scheduler]
+cutoff_seconds = 50
+fetch_timeout_seconds = 40
+stale_after_seconds = 180
+drop_after_seconds = 86400
+late_window_seconds = 300
+
+[[accounts]]
+id = "00000000-0000-4000-8000-000000000001"
+provider = "okx"
+type = "main"
+label = "OKX Main"
+secret = "okx_main"
