@@ -36,7 +36,7 @@ class Classification:
 class Component:
     key: InstrumentKey
     kind: str
-    weight: Decimal
+    weight: Decimal | None
     price_return: Decimal | None = None
     corporate_action: bool = False
     mtm_weight: Decimal | None = None
@@ -70,6 +70,7 @@ class Leaf:
 class Expansion:
     leaves: list[Leaf] = field(default_factory=list)
     residuals: list[tuple[tuple[str, ...], Decimal]] = field(default_factory=list)
+    unvalued: list[str] = field(default_factory=list)
 
 
 def worst(a: str, b: str) -> str:
@@ -131,7 +132,11 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
     physical = ZERO
     for component in composition.components:
         exact_value = None if approximated else _per_share(composition, component, shares)
-        if exact_value is not None and not component.corporate_action:
+        use_exact = exact_value is not None and not component.corporate_action
+        unknown = not use_exact and component.weight is None
+        if unknown:
+            out.unvalued.append("/".join(here + (symbol(component.key),)))
+        elif use_exact:
             child, child_quality = exact_value, worst(quality, composition.quality or quality)
             child_shares = None if component.kind == "derivative" else \
                 shares * component.quantity / composition.shares_outstanding
@@ -142,7 +147,9 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
             child = value * scale * component.weight * drift
             child_quality = worst(quality, "approximated" if approximated else "estimated")
             child_shares = None
-        if component.kind == "cash":
+        if unknown:
+            pass
+        elif component.kind == "cash":
             entity = f"cash:{component.key.symbol}"
             out.leaves.append(Leaf(account, entity, Classification(ETF_CASH, entity=entity), child, child_quality,
                                    here + (entity,)))
