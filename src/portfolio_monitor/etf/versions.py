@@ -180,8 +180,9 @@ def validate(parsed: Parsed, previous_count: int | None) -> tuple[str, Decimal |
     if parsed.source_kind in FULL_SOURCES:
         if coverage is None or abs(coverage - ONE) > WEIGHT_TOLERANCE:
             problems.append(f"physical weights {coverage} do not sum to 100%")
-        if previous_count and len(keys) < previous_count * (ONE - COUNT_DROP_LIMIT):
-            problems.append(f"component count fell from {previous_count} to {len(keys)}")
+        count = sum(1 for h in parsed.holdings if h.kind != "cash")
+        if previous_count and count < previous_count * (ONE - COUNT_DROP_LIMIT):
+            problems.append(f"component count fell from {previous_count} to {count}")
     status = "failed" if problems else ("complete" if parsed.source_kind in FULL_SOURCES else "partial")
     return status, coverage, problems
 
@@ -230,7 +231,8 @@ def store_version(conn: sqlite3.Connection, etf: InstrumentKey, parsed: Parsed, 
                             (etf_id, parsed.source_kind, parsed.origin, parsed.as_of_date.isoformat())).fetchone()
         meta = conn.execute("SELECT index_id FROM etf_metadata WHERE instrument_id = ?", (etf_id,)).fetchone()
         previous = None if last is None else conn.execute(
-            "SELECT COUNT(*) AS n FROM etf_holdings WHERE version_id = ?", (last["version_id"],)).fetchone()["n"]
+            "SELECT COUNT(*) AS n FROM etf_holdings WHERE version_id = ? AND kind != 'cash'",
+            (last["version_id"],)).fetchone()["n"]
         completeness, coverage, problems = validate(parsed, previous)
         cur = conn.execute(
             """INSERT INTO etf_versions (etf_id, as_of_date, effective_at, effective_basis, published_at, retrieved_at,

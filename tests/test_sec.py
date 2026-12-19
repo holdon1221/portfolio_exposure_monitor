@@ -486,7 +486,8 @@ def test_balancing_rejects_impossible_or_unexplained_residuals():
     omitted = DOC.replace(item("APPLE INC", "EC", "300", "30", "US0378331005", "AAPL", 1).encode(), b"").replace(
         b"<totAssets>1010</totAssets><netAssets>1000</netAssets>",
         b"<totAssets>1000</totAssets><totLiabs>0</totLiabs><netAssets>1000</netAssets>")
-    assert validate(parse_nport(omitted)[1], None)[0] == "failed"
+    with pytest.raises(SecError, match="receivables limit"):
+        parse_nport(omitted)
     over = DOC.replace(b"<totAssets>1010</totAssets><netAssets>1000</netAssets>",
                        b"<totAssets>900</totAssets><totLiabs>0</totLiabs><netAssets>1000</netAssets>")
     with pytest.raises(SecError, match="inconsistent"):
@@ -504,3 +505,15 @@ def test_previously_rejected_filing_is_reparsed(tmp_path):
                         b"<totAssets>1150</totAssets><totLiabs>150</totLiabs><netAssets>1000</netAssets>")
     again = asyncio.run(collect(conn, SecClient(AGENT, transport=transport([], fixed)), registry, lambda: NOW))
     assert again["stock:US:IVV"] in ("new", "correction")
+
+
+def test_offsetting_unexplained_totals_reject_and_cash_rows_do_not_count():
+    offset = DOC.replace(b"<totAssets>1010</totAssets><netAssets>1000</netAssets>",
+                         b"<totAssets>1300</totAssets><totLiabs>300</totLiabs><netAssets>1000</netAssets>")
+    with pytest.raises(SecError, match="receivables limit"):
+        parse_nport(offset)
+    small = DOC.replace(b"<totAssets>1010</totAssets><netAssets>1000</netAssets>",
+                        b"<totAssets>1020</totAssets><totLiabs>20</totLiabs><netAssets>1000</netAssets>")
+    parsed = parse_nport(small)[1]
+    non_cash = sum(1 for h in parsed.holdings if h.kind != "cash")
+    assert validate(parsed, non_cash)[0] == "complete"
