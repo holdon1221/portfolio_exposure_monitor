@@ -299,6 +299,7 @@ async def collect_one(conn: sqlite3.Connection, client: SecClient, key: Instrume
     known = conn.execute("""SELECT v.completeness FROM etf_versions v
                             JOIN instruments i ON i.instrument_id = v.etf_id
                             WHERE i.kind = ? AND i.venue = ? AND i.symbol = ? AND v.source_url = ?
+                              AND v.origin = 'sec'
                             ORDER BY v.recorded_at DESC LIMIT 1""", (key.kind, key.venue, key.symbol, url)).fetchone()
     if known is not None:
         status = "failed: unchanged" if known["completeness"] == "failed" else "unchanged"

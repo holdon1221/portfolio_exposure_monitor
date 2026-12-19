@@ -206,8 +206,13 @@ def store_version(conn: sqlite3.Connection, etf: InstrumentKey, parsed: Parsed, 
             status = "failed: unchanged" if same_day["completeness"] == "failed" else "unchanged"
             _retrieval(conn, etf_id, retrieved_at, parsed, digest, same_day["version_id"], status)
             return same_day["version_id"], status
-        if same_day is not None and parsed.effective_at is None:
-            timing = parse_iso(same_day["effective_at"]), same_day["effective_basis"]
+        prior = conn.execute("""SELECT version_id, effective_at, effective_basis FROM etf_versions
+                                WHERE etf_id = ? AND source_kind = ? AND origin = ? AND as_of_date = ?
+                                  AND completeness != 'failed'
+                                ORDER BY recorded_at DESC, version_id DESC LIMIT 1""",
+                             (etf_id, parsed.source_kind, parsed.origin, parsed.as_of_date.isoformat())).fetchone()
+        if prior is not None and parsed.effective_at is None:
+            timing = parse_iso(prior["effective_at"]), prior["effective_basis"]
         else:
             timing = effective_time(parsed, sessions)
         if timing is None:
@@ -234,7 +239,7 @@ def store_version(conn: sqlite3.Connection, etf: InstrumentKey, parsed: Parsed, 
              iso(parsed.published_at) if parsed.published_at else None, iso(retrieved_at), iso(now),
              parsed.source_kind, source_url, digest, completeness, _text(coverage),
              _text(parsed.fund_net_assets), _text(parsed.shares_outstanding),
-             same_day["version_id"] if same_day else None, int(same_day is not None), _text(parsed.fund_close),
+             prior["version_id"] if prior else None, int(prior is not None), _text(parsed.fund_close),
              parsed.currency, _text(multiple), parsed.origin, meta["index_id"] if meta else None))
         version_id = cur.lastrowid
         if not problems:
@@ -247,7 +252,7 @@ def store_version(conn: sqlite3.Connection, etf: InstrumentKey, parsed: Parsed, 
                     (version_id, h.component_key, component, h.kind, _text(h.quantity), _text(h.weight),
                      _text(h.market_value), _text(h.notional), h.raw_name, _text(h.price), h.currency,
                      _text(h.fx_rate)))
-        status = "failed: " + "; ".join(problems) if problems else ("correction" if same_day else "new")
+        status = "failed: " + "; ".join(problems) if problems else ("correction" if prior else "new")
         _retrieval(conn, etf_id, retrieved_at, parsed, digest, version_id, status[:200])
     return version_id, status
 

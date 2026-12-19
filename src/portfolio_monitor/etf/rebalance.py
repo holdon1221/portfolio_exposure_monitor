@@ -26,7 +26,7 @@ WEIGHT_TOLERANCE = Decimal("0.005")
 HORIZON_MONTHS = 12
 PENDING_SESSIONS, STALE_SESSIONS = 1, 3
 TERMINAL = ("confirmed", "effective_unverifiable")
-OUTCOMES = TERMINAL + ("pending_data", "stale")
+OUTCOMES = TERMINAL + ("pending_data", "stale", "evidence_withdrawn")
 KEY_RE = re.compile(r"([a-z_]{1,16}):([A-Z0-9_]{1,16}):([A-Za-z0-9_.\-/]{1,32})")
 MIN_TIME = datetime(2000, 1, 1, tzinfo=timezone.utc)
 MAX_TIME = datetime(2100, 1, 1, tzinfo=timezone.utc)
@@ -275,7 +275,8 @@ def holdings_of(conn, version) -> dict[str, Decimal]:
         exposure, _ = weights(r["kind"], _dec(r["weight"]), _dec(r["market_value"]), _dec(r["notional"]),
                               _dec(r["quantity"]), _dec(r["price"]), r["currency"], _dec(r["fx_rate"]),
                               _dec(version["fund_net_assets"]), version["currency"])
-        key = f"{r['ikind']}:{r['venue']}:{r['symbol']}" if r["ikind"] else f"unresolved:{r['component_key']}"
+        key = f"{r['ikind']}:{r['venue']}:{r['symbol']}" if r["ikind"] else \
+            f"cash:{r['component_key']}" if r["kind"] == "cash" else f"unresolved:{r['component_key']}"
         out[key] = out.get(key, Decimal(0)) + (exposure or Decimal(0))
     return out
 
@@ -339,6 +340,8 @@ def status_of(observations, now: datetime) -> str:
     latest = announcements[-1]
     linked = [o for o in rows if o["kind"] in OUTCOMES
               and json.loads(o["evidence"]).get("announcement_id") == latest["observation_id"]]
+    withdrawn = [i for i, o in enumerate(linked) if o["kind"] == "evidence_withdrawn"]
+    linked = linked[withdrawn[-1] + 1:] if withdrawn else linked
     terminal = [o for o in linked if o["kind"] in TERMINAL]
     if terminal:
         return terminal[-1]["kind"]
@@ -351,6 +354,21 @@ def _evaluate_event(conn, event, now: datetime) -> None:
     observations = conn.execute("""SELECT * FROM rebalance_observations WHERE event_id = ? AND recorded_at <= ?
                                    ORDER BY recorded_at, observation_id""", (event["event_id"], iso(now))).fetchall()
     current = status_of(observations, now)
+    if current == "confirmed":
+        confirmed = [o for o in observations if o["kind"] == "confirmed"][-1]
+        evidence = json.loads(confirmed["evidence"])
+        superseded = conn.execute("""SELECT 1 FROM etf_versions WHERE supersedes_version_id = ?
+                                     AND completeness != 'failed' AND recorded_at <= ?""",
+                                  (evidence.get("version_id"), iso(now))).fetchone()
+        if superseded is None:
+            return
+        with write_tx(conn):
+            _observe(conn, event["event_id"], "evidence_withdrawn", now, now,
+                     {"version_id": evidence.get("version_id"), "announcement_id": evidence.get("announcement_id")})
+        observations = conn.execute("""SELECT * FROM rebalance_observations WHERE event_id = ? AND recorded_at <= ?
+                                       ORDER BY recorded_at, observation_id""",
+                                    (event["event_id"], iso(now))).fetchall()
+        current = status_of(observations, now)
     if current in TERMINAL or current in ("scheduled_estimate", "observed_change", "unknown", "announced"):
         return
     ann = [o for o in observations if o["kind"] == "announced"][-1]
