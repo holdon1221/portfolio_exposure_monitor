@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from portfolio_monitor.adapters.common import ProviderError, ReadOnlyClient, Spacing
-from portfolio_monitor.etf.versions import Holding, Parsed, store_version
+from portfolio_monitor.etf.versions import Holding, Parsed, RegistryEntry, store_version
 from portfolio_monitor.market.feeds import Session
 from portfolio_monitor.models import InstrumentKey, iso, parse_iso
 
@@ -319,6 +319,20 @@ async def collect_one(conn: sqlite3.Connection, client: SecClient, key: Instrume
     status = store_version(conn, key, parsed, url, now, [], now)[1]
     unmapped = sum(1 for h in parsed.holdings if h.raw_name and h.raw_name.startswith(UNMAPPED))
     return f"{status}; {unmapped} derivatives without mapped notional" if unmapped else status
+
+
+async def discover(client: SecClient, registry: dict, held) -> dict:
+    found = {}
+    for key in held:
+        if key in registry or key.kind != "stock" or key.venue != "US" or not TICKER_RE.fullmatch(key.symbol):
+            continue
+        try:
+            series = await client.series_for(key.symbol)
+        except (SecError, ProviderError, httpx.HTTPError, PermissionError):
+            continue
+        if series:
+            found[key] = RegistryEntry(key, "SEC N-PORT", "sec_nport", key.symbol)
+    return found
 
 
 async def collect(conn: sqlite3.Connection, client: SecClient, registry: dict,
