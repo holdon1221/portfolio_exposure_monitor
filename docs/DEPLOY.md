@@ -24,10 +24,10 @@ Both socket groups must exist even if a broker is not used, because the collecto
 
 ```
 git clone https://github.com/holdon1221/portfolio_exposure_monitor /opt/pem/app
-cd /opt/pem/app && uv sync --locked --no-dev --group scrape
+UV_PYTHON_INSTALL_DIR=/opt/pem/python uv sync --project /opt/pem/app --locked --no-dev --group scrape
 ```
 
-The `scrape` group installs mitmproxy for the egress proxy. Copy `config.example.toml` to `/etc/portfolio-monitor/config.toml` (owner root, mode 0644; it holds no secrets) and list every account with a new UUID. Keep `nav_confirmed = false` until Gate 0 confirms each provider's NAV rule.
+The `scrape` group installs mitmproxy for the egress proxy. `UV_PYTHON_INSTALL_DIR` keeps the interpreter outside `/root`, which the units hide with `ProtectHome=yes`. Copy `config.example.toml` to `/etc/portfolio-monitor/config.toml` (owner root, mode 0644; it holds no secrets) and list every account with a new UUID. Keep `nav_confirmed = false` until Gate 0 confirms each provider's NAV rule.
 
 ## 3. Secrets and backup key
 
@@ -36,7 +36,8 @@ Create the files as root, then hand them to the service user:
 ```
 install -o pem -g pem -m 0600 /dev/null /etc/portfolio-monitor/secrets.toml
 sudo -u pem /opt/pem/app/.venv/bin/pem-passwd          # prints password_hash and session_key
-cd /etc/portfolio-monitor && /opt/pem/app/.venv/bin/pem-backup keygen --key backup.key && chown pem:pem backup.key
+/opt/pem/app/.venv/bin/pem-backup keygen --key /etc/portfolio-monitor/backup.key
+chown pem:pem /etc/portfolio-monitor/backup.key
 ```
 
 `secrets.toml` content (edit with `sudoedit`, keep owner `pem` and mode `0600`):
@@ -60,19 +61,19 @@ Store an offline copy of `backup.key`; backups cannot be restored without it. Th
 
 Shinhan and Mirae stay disabled until the user records that automated access is permitted. Then, per broker `b` in `shinhansec`, `miraeasset`:
 
-1. Build the pinned upstream once: `deploy/oh-my-stock-mcp/build.sh /opt/pem/oh-my-stock-mcp`; install Chromium: `PLAYWRIGHT_BROWSERS_PATH=/opt/pem/ms-playwright npx --prefix /opt/pem/oh-my-stock-mcp playwright install --with-deps chromium`.
-2. `install -m 0644 deploy/oh-my-stock-mcp/policy/$b.json /etc/portfolio-monitor/policy/`.
+1. Build the pinned upstream once: `/opt/pem/app/deploy/oh-my-stock-mcp/build.sh /opt/pem/oh-my-stock-mcp`; install Chromium: `PLAYWRIGHT_BROWSERS_PATH=/opt/pem/ms-playwright npx --prefix /opt/pem/oh-my-stock-mcp playwright install --with-deps chromium`.
+2. `install -m 0644 /opt/pem/app/deploy/oh-my-stock-mcp/policy/$b.json /etc/portfolio-monitor/policy/`.
 3. `install -o pem-egress-$b -m 0600 /dev/null /etc/portfolio-monitor/egress-$b.env` with `PROXY_PORT=<free port>`.
 4. `install -o pem-$b -m 0600 /dev/null /etc/portfolio-monitor/bridge-$b.toml` with `[bridge]` (`mcp_dir = "/opt/pem/oh-my-stock-mcp"`, `data_dir = "/var/lib/pem-$b"`, `policy = "/etc/portfolio-monitor/policy/$b.json"`, `proxy = "http://127.0.0.1:<port>"`, `proxy_ca = "/var/lib/pem-egress-$b/mitmproxy/mitmproxy-ca-cert.pem"`) and `[credentials]` (`user_id`, `password`, optional `account_password`).
 5. In `secrets.toml`, each scraped account gets `socket = "/run/pem-$b/bridge.sock"` and its `account_number`.
-6. Restrict the bridge to its own proxy port (systemd address filters cannot select ports):
+6. Restrict the bridge to its own proxy port, default-deny for everything else including UDP (systemd address filters cannot select ports):
    ```
    nft add table inet pem
    nft add chain inet pem out '{ type filter hook output priority 0; }'
-   nft add rule inet pem out meta skuid pem-$b oif lo tcp dport != <port> drop
-   nft add rule inet pem out meta skuid pem-$b oif != lo drop
+   nft add rule inet pem out meta skuid pem-$b oif lo tcp dport <port> accept
+   nft add rule inet pem out meta skuid pem-$b drop
    ```
-   Persist the rules with the distribution's nftables service.
+   Persist the rules with the distribution's nftables service. `pem-mcp@$b` refuses to start when the drop rule for its user is not loaded.
 7. Install the units (section 5), then start `pem-egress@$b` first: it creates its CA under `/var/lib/pem-egress-$b/mitmproxy`. Make the public certificate readable: `chmod 0755 /var/lib/pem-egress-$b/mitmproxy && chmod 0644 /var/lib/pem-egress-$b/mitmproxy/mitmproxy-ca-cert.pem` (the private key stays owner-only). Then start `pem-mcp@$b`.
 8. Denied requests are logged as digit-masked path-only lines; review them before extending the policy file.
 
@@ -88,16 +89,16 @@ Enable `pem-egress@<b>` and `pem-mcp@<b>` only for brokers set up in section 4.
 
 ## 6. Private access with Tailscale
 
-On the server: `tailscale up --advertise-tags=tag:pem-host`, then `tailscale serve --bg --https=443 http://127.0.0.1:8787`. Do not enable Funnel.
-
-In the admin console, tag the user's phone and computer as `tag:pem-client`, and replace the default allow-all rule so that no other rule grants access to the host:
+First, in the admin console, save a tailnet policy that defines both tags and replaces the default allow-all rule so that no other rule grants access to the host:
 
 ```
 {"tagOwners": {"tag:pem-host": ["autogroup:admin"], "tag:pem-client": ["autogroup:admin"]},
  "acls": [{"action": "accept", "src": ["tag:pem-client"], "dst": ["tag:pem-host:443"]}]}
 ```
 
-Check with `tailscale status` from another tailnet device that the host is unreachable. Open the tailnet URL on the phone and use "Add to Home Screen".
+Then, on the server: `tailscale up --advertise-tags=tag:pem-host` and `tailscale serve --bg --https=443 http://127.0.0.1:8787`. Do not enable Funnel. Tag the user's phone and computer as `tag:pem-client` in the admin console.
+
+Verify the restriction: from a tailnet device without `tag:pem-client`, `curl -m 5 https://<host>.<tailnet>.ts.net/` must time out or be refused, while the same command from a tagged device returns the page. Then open the URL on the phone and use "Add to Home Screen".
 
 ## 7. Gate 0
 
