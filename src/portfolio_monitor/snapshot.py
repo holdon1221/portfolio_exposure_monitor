@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from portfolio_monitor.classification.resolver import classifier_at
 from portfolio_monitor.config import AccountConfig
+from portfolio_monitor.etf.versions import Composer, component_keys, latest_version_recorded
 from portfolio_monitor.exposure.aggregate import aggregate
 from portfolio_monitor.exposure.valuation import AccountValuation, value_account
 from portfolio_monitor.market.book import QuoteBook
@@ -57,8 +58,15 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
         fetches[account.id] = repo.load_fetch(conn, run["run_id"])
         inputs.append(("run", run["run_id"]))
         recorded.append(parse_iso(run["recorded_at"]))
-    market, refs, stale_quotes, quotes_recorded = book.market(_price_keys(fetches.values()), boundary, knowledge)
+    keys = _price_keys(fetches.values())
+    if compose is None:
+        extra = component_keys(conn, set(keys), boundary, knowledge)
+        keys = sorted(set(keys) | extra, key=lambda k: (k.kind, k.venue, k.symbol))
+    market, refs, stale_quotes, quotes_recorded = book.market(keys, boundary, knowledge)
     inputs.extend(refs)
+    if compose is None:
+        compose = Composer(conn, market, boundary, knowledge)
+        recorded.append(latest_version_recorded(conn, knowledge))
     if quotes_recorded is not None:
         recorded.append(quotes_recorded)
     classify = classifier_at(conn, boundary, knowledge)
@@ -73,6 +81,7 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
         state["flags"] = valuation.flags
         state["residual_krw"] = sum((r for _, r in valuation.residuals), Decimal(0))
     inputs.extend(("classification", ref) for ref in sorted(classify.used))
+    inputs.extend(("etf_version", ref) for ref in sorted(getattr(compose, "used", ()), key=int))
     recorded.append(repo.latest_classification_recorded(conn, knowledge))
     missing = sorted(a for a, s in states.items() if s["status"] == "missing")
     indeterminate = sorted(a for a, s in states.items() if s.get("nav_quality") == "indeterminate")
