@@ -122,7 +122,11 @@ class ReadOnlyClient:
                                          follow_redirects=False)
 
     def check(self, method: str, path: str, api_id: str | None = None) -> None:
-        if (method.upper(), path, api_id) not in self.allow:
+        method = method.upper()
+        if (method, path, api_id) in self.allow:
+            return
+        if not any(isinstance(rule, re.Pattern) and m == method and a == api_id and rule.fullmatch(path)
+                   for m, rule, a in self.allow):
             raise PermissionError(f"request not in read-only allowlist: {method.upper()} {path} {api_id or ''}".strip())
 
     async def request(self, method: str, path: str, *, params: dict | None = None, headers: dict | None = None,

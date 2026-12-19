@@ -7,6 +7,7 @@ Wants=network-online.target
 User=pem
 Group=pem
 SupplementaryGroups=pem-shinhansec-sock pem-miraeasset-sock
+EnvironmentFile=-/etc/portfolio-monitor/collector.env
 ExecStart=/opt/pem/app/.venv/bin/pem-collector --config /etc/portfolio-monitor/config.toml
 Restart=always
 RestartSec=5

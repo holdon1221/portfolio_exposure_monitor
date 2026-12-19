@@ -115,9 +115,22 @@ sudo -u pem /opt/pem/app/.venv/bin/pem-backup restore --config /etc/portfolio-mo
 
 The restore never overwrites an existing file, authenticates every chunk, and checks integrity and schema version. Delete the test copy afterwards.
 
-## 9. ETF holdings import
+## 9. Automated ETF holdings (SEC EDGAR)
 
-Until automated issuer sources are approved, holdings enter through a normalized UTF-8 CSV with exactly this header:
+Registry entries with `source = "sec_nport"` (see `src/portfolio_monitor/etf/registry.toml`) are collected every six hours from the fund's latest public N-PORT filing on SEC EDGAR, whose fair-access policy allows automated clients that identify themselves and stay under 10 requests per second (the collector sends at most 4). SEC asks for a contact in the User-Agent, so collection stays off, with a warning alert, until you set it:
+
+```
+install -o root -g pem -m 0640 /dev/null /etc/portfolio-monitor/collector.env
+echo 'PEM_SEC_USER_AGENT=YourName your-email@example.com' > /etc/portfolio-monitor/collector.env
+sudo -u pem env $(cat /etc/portfolio-monitor/collector.env) /opt/pem/app/.venv/bin/pem-etf sec-check --ticker IVV
+systemctl restart pem-collector
+```
+
+`sec-check` prints the series, filing, holdings count and validation result without touching the database. N-PORT holdings lag the reporting date (monthly or quarterly, published weeks later); they are stored as of their reporting date and drifted with prices like any other version. Issuer websites are not used: BlackRock's and Invesco's terms prohibit automated access, and KRX's terms forbid automated collection from its data portal.
+
+## 10. ETF holdings import (fallback)
+
+For funds without an automated source, holdings enter through a normalized UTF-8 CSV with exactly this header:
 
 ```
 component_key,kind,instrument,quantity,weight,market_value,notional,price,currency,fx_rate,name
