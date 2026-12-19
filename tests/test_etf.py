@@ -505,3 +505,14 @@ def test_index_swap_spreads_over_physical_basket_without_double_leverage(conn):
         totals[k] = totals.get(k, D(0)) + v
     assert totals["stock:US:AAA"] == D(1500) and totals["stock:US:BBB"] == D(500)
     assert "unresolved:ETF:TRS" not in values and out.unvalued == [] and out.residuals == []
+
+
+def test_index_swap_marker_changes_digest(conn):
+    base = [_q(market_value=D(1000))]
+    plain = Parsed(DAY, "issuer_full", base + [Holding("SW", "derivative", None, market_value=D(0), notional=D(5),
+                                                       raw_name="SWAP")], fund_net_assets=D(1000), currency="USD")
+    marked = Parsed(DAY, "issuer_full", base + [Holding("SW", "derivative", None, market_value=D(0), notional=D(5),
+                                                        raw_name="[index swap] X | SWAP")],
+                    fund_net_assets=D(1000), currency="USD")
+    store(conn, plain, T0)
+    assert store(conn, marked, T0 + timedelta(hours=1))[1] == "correction"

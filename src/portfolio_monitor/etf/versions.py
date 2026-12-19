@@ -61,6 +61,7 @@ class Parsed:
     effective_at: datetime | None = None
     effective_basis: str = "source"
     origin: str = "manual"
+    parser_revision: str | None = None
 
 
 @dataclass(frozen=True)
@@ -120,11 +121,13 @@ def _key_text(key: InstrumentKey | None) -> str | None:
 def _digest(parsed: Parsed) -> str:
     rows = sorted(dumps([h.component_key, h.kind, _key_text(h.instrument), _text(h.quantity), _text(h.weight),
                          _text(h.market_value), _text(h.notional), _text(h.price), h.currency, _text(h.fx_rate)]
-                        + (["unmapped"] if h.raw_name and h.raw_name.startswith(UNMAPPED) else []))
+                        + (["unmapped"] if h.raw_name and h.raw_name.startswith(UNMAPPED) else [])
+                        + (["index_swap"] if h.raw_name and h.raw_name.startswith(INDEX_SWAP) else []))
                   for h in parsed.holdings)
     head = [parsed.as_of_date.isoformat(), parsed.source_kind, _text(parsed.fund_net_assets),
             _text(parsed.shares_outstanding), _text(parsed.fund_close), parsed.currency, _text(parsed.multiple),
-            iso(parsed.effective_at) if parsed.effective_at else None]
+            iso(parsed.effective_at) if parsed.effective_at else None] + \
+        ([parsed.parser_revision] if parsed.parser_revision else [])
     return hashlib.sha256(dumps([head, rows]).encode()).hexdigest()
 
 
@@ -239,13 +242,14 @@ def store_version(conn: sqlite3.Connection, etf: InstrumentKey, parsed: Parsed, 
             """INSERT INTO etf_versions (etf_id, as_of_date, effective_at, effective_basis, published_at, retrieved_at,
                  recorded_at, source_kind, source_url, sha256, completeness, coverage, fund_net_assets,
                  shares_outstanding, supersedes_version_id, is_correction, fund_close, currency, multiple, origin,
-                 index_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                 index_id, parser_revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (etf_id, parsed.as_of_date.isoformat(), iso(timing[0]), timing[1],
              iso(parsed.published_at) if parsed.published_at else None, iso(retrieved_at), iso(now),
              parsed.source_kind, source_url, digest, completeness, _text(coverage),
              _text(parsed.fund_net_assets), _text(parsed.shares_outstanding),
              prior["version_id"] if prior else None, int(prior is not None), _text(parsed.fund_close),
-             parsed.currency, _text(multiple), parsed.origin, meta["index_id"] if meta else None))
+             parsed.currency, _text(multiple), parsed.origin, meta["index_id"] if meta else None,
+             parsed.parser_revision))
         version_id = cur.lastrowid
         if not problems:
             for h in parsed.holdings:

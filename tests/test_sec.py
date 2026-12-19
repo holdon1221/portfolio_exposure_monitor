@@ -494,7 +494,7 @@ def test_balancing_rejects_impossible_or_unexplained_residuals():
         parse_nport(over)
 
 
-def test_previously_rejected_filing_is_reparsed(tmp_path):
+def test_previously_rejected_filing_is_reparsed(tmp_path, monkeypatch):
     conn = connect(tmp_path / "s.db")
     migrate(conn)
     registry = {IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
@@ -503,6 +503,10 @@ def test_previously_rejected_filing_is_reparsed(tmp_path):
     assert first["stock:US:IVV"].startswith("failed:")
     fixed = bad.replace(b"<totAssets>1010</totAssets><netAssets>1000</netAssets>",
                         b"<totAssets>1150</totAssets><totLiabs>150</totLiabs><netAssets>1000</netAssets>")
+    same = asyncio.run(collect(conn, SecClient(AGENT, transport=transport([], fixed)), registry, lambda: NOW))
+    assert same["stock:US:IVV"] == "failed: unchanged"
+    import portfolio_monitor.etf.sec as sec
+    monkeypatch.setattr(sec, "PARSER_REVISION", "nport-next")
     again = asyncio.run(collect(conn, SecClient(AGENT, transport=transport([], fixed)), registry, lambda: NOW))
     assert again["stock:US:IVV"] in ("new", "correction")
 
@@ -539,3 +543,17 @@ def test_index_total_return_swaps_are_parsed_with_direction():
         doc = DOC.replace(b"</invstOrSecs>", bad.encode() + b"</invstOrSecs>")
         swap = next(h for h in parse_nport(doc)[1].holdings if "TRS" in (h.raw_name or ""))
         assert swap.notional is None and swap.raw_name.startswith("[notional not mapped] ")
+
+
+def test_swap_legs_must_match_the_supported_shape_and_stay_separate():
+    fixed_leg = swap_item().replace('fixedOrFloating="Floating" floatingRtIndex="N/A"', 'fixedOrFloating="Fixed"')
+    doc = DOC.replace(b"</invstOrSecs>", fixed_leg.encode() + b"</invstOrSecs>")
+    swap = next(h for h in parse_nport(doc)[1].holdings if "TRS" in (h.raw_name or ""))
+    assert swap.notional is None
+    shared = swap_item().replace("<identifiers></identifiers>", '<identifiers><isin value="US00000000Z9"/></identifiers>')
+    future = item("FUT", "DE", "1", "0.1", "US00000000Z9", None, None, "N/A", deriv=FUTURE)
+    for order in ((shared, future), (future, shared)):
+        rows = parse_nport(DOC.replace(b"</invstOrSecs>", "".join(order).encode() + b"</invstOrSecs>"))[1].holdings
+        legs = sorted(((h.raw_name or "").startswith("[index swap] "), h.notional) for h in rows
+                      if h.component_key.startswith("US00000000Z9"))
+        assert legs == [(False, D(-400)), (True, D(1600))]
