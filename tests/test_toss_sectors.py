@@ -145,7 +145,13 @@ def test_market_symbols_empty_catalog_and_mapping_shape(tmp_path):
     for symbol in ("ABC", "ABCDEF"):
         with pytest.raises(ParseError):
             run(one, {"KR": [{"symbol": symbol}]})
-    assert run(one, {"KR": [{"symbol": "0101N0"}]})[1] == {("KR", "0101N0"): {"1"}}
+    assert run(one, {"KR": [{"symbol": "0101N0"}], "US": [{"symbol": "MU"}]})[1] == {("KR", "0101N0"): {"1"},
+                                                                                ("US", "MU"): {"1"}}
+    with pytest.raises(ParseError):
+        run(one, {"KR": [{"symbol": "005930"}]})
+    for bad in ([{"sectorId": "1", "name": "A"}], [{"sectorId": "1", "name": "  ", "parentSectorId": None}]):
+        with pytest.raises(ParseError):
+            run(bad, {"KR": [{"symbol": "005930"}], "US": [{"symbol": "MU"}]})
     with pytest.raises(ParseError):
         run([], {})
     with pytest.raises(ParseError):

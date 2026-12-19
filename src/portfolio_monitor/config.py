@@ -115,8 +115,10 @@ def load_settings(path: Path) -> Settings:
     if "data_dir" not in service or "secrets_file" not in service:
         raise ConfigError("service.data_dir and service.secrets_file are required")
     replica = service.get("replica_dir")
-    live = {os.path.realpath(service["data_dir"]), os.path.realpath(Path(service["data_dir"]) / "monitor.db")}
-    if replica and {os.path.realpath(replica), os.path.realpath(Path(replica) / "monitor.db")} & live:
+    live_db = os.path.realpath(Path(service["data_dir"]) / "monitor.db")
+    live = {os.path.realpath(service["data_dir"]), live_db}
+    if replica and ({os.path.realpath(replica), os.path.realpath(Path(replica) / "monitor.db")} & live
+                    or os.path.dirname(live_db) == os.path.realpath(replica)):
         raise ConfigError("service.replica_dir must not alias service.data_dir or its database")
     return Settings(
         data_dir=Path(service["data_dir"]),
@@ -169,7 +171,7 @@ def parse_env(path: Path) -> dict[str, str]:
         if not line or line.startswith("#"):
             continue
         name, sep, value = line.removeprefix("export ").partition("=")
-        name, value = name.strip(), value.strip()
+        name, value = name.strip(" \t"), value.strip(" \t")
         if not sep or not ENV_NAME_RE.fullmatch(name):
             raise ConfigError(f"{path}:{number}: expected NAME=value")
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
@@ -217,6 +219,16 @@ def _toml_value(value) -> str:
     return '"' + "".join(out) + '"'
 
 
+def _comparable(value):
+    if isinstance(value, dict):
+        return {k: _comparable(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_comparable(v) for v in value]
+    if isinstance(value, float) and value != value:
+        return ("nan",)
+    return value
+
+
 def _toml_document(data: dict) -> str:
     lines = []
     for section in sorted(data):
@@ -229,7 +241,7 @@ def _toml_document(data: dict) -> str:
             lines.append(f"{key} = {_toml_value(data[section][key])}")
         lines.append("")
     text = "\n".join(lines)
-    if tomllib.loads(text) != data:
+    if _comparable(tomllib.loads(text)) != _comparable(data):
         raise ConfigError("generated secrets document does not round-trip")
     return text
 
@@ -237,7 +249,10 @@ def _toml_document(data: dict) -> str:
 def _private_dir(path: Path) -> int:
     fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
     try:
-        for part in Path(os.path.abspath(path)).parts[1:]:
+        parts = Path(path).absolute().parts[1:]
+        if any(part in (".", "..") for part in parts):
+            raise OSError("relative path components")
+        for part in parts:
             try:
                 nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             except FileNotFoundError:

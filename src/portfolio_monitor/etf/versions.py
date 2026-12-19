@@ -118,7 +118,8 @@ def _key_text(key: InstrumentKey | None) -> str | None:
 
 def _digest(parsed: Parsed) -> str:
     rows = sorted(dumps([h.component_key, h.kind, _key_text(h.instrument), _text(h.quantity), _text(h.weight),
-                         _text(h.market_value), _text(h.notional), _text(h.price), h.currency, _text(h.fx_rate)])
+                         _text(h.market_value), _text(h.notional), _text(h.price), h.currency, _text(h.fx_rate)]
+                        + (["unmapped"] if h.raw_name and h.raw_name.startswith(UNMAPPED) else []))
                   for h in parsed.holdings)
     head = [parsed.as_of_date.isoformat(), parsed.source_kind, _text(parsed.fund_net_assets),
             _text(parsed.shares_outstanding), _text(parsed.fund_close), parsed.currency, _text(parsed.multiple),
