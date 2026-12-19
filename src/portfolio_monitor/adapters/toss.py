@@ -35,7 +35,11 @@ TOKEN = "/oauth2/token"
 ACCOUNTS = "/api/v1/accounts"
 HOLDINGS = "/api/v1/holdings"
 BUYING_POWER = "/api/v1/buying-power"
-ALLOW = {("POST", TOKEN, None), ("GET", ACCOUNTS, None), ("GET", HOLDINGS, None), ("GET", BUYING_POWER, None)}
+PRICES = "/api/v1/prices"
+EXCHANGE_RATE = "/api/v1/exchange-rate"
+CALENDARS = {"KR": "/api/v1/market-calendar/KR", "US": "/api/v1/market-calendar/US"}
+ALLOW = {("POST", TOKEN, None)} | {("GET", p, None) for p in (ACCOUNTS, HOLDINGS, BUYING_POWER, PRICES, EXCHANGE_RATE,
+                                                              *CALENDARS.values())}
 TOKEN_MARGIN = timedelta(seconds=60)
 OAUTH_ERRORS = {"invalid_request", "invalid_client", "invalid_grant", "unauthorized_client",
                 "unsupported_grant_type", "access_denied"}
@@ -43,8 +47,10 @@ SYMBOL_RE = re.compile(r"[A-Za-z0-9.\-]{1,20}")
 ERROR_CODE_RE = re.compile(r"[a-z][a-z-]{0,39}")
 ACCOUNT_TYPES = {"BROKERAGE", "OVERSEAS_DERIVATIVES", "PENSION_SAVINGS", "RESHORING_INVESTMENT"}
 TOKEN_RETRY_CODES = {"expired-token", "token-revoked", "invalid-token"}
-GROUP_INTERVALS = {"AUTH": 0.25, "ACCOUNT": 1.1, "ASSET": 0.25, "ORDER_INFO": 0.4}
-PATH_GROUP = {TOKEN: "AUTH", ACCOUNTS: "ACCOUNT", HOLDINGS: "ASSET", BUYING_POWER: "ORDER_INFO"}
+GROUP_INTERVALS = {"AUTH": 0.25, "ACCOUNT": 1.1, "ASSET": 0.25, "ORDER_INFO": 0.4, "MARKET_DATA": 0.08,
+                   "MARKET_INFO": 0.4}
+PATH_GROUP = {TOKEN: "AUTH", ACCOUNTS: "ACCOUNT", HOLDINGS: "ASSET", BUYING_POWER: "ORDER_INFO", PRICES: "MARKET_DATA",
+              EXCHANGE_RATE: "MARKET_INFO", **{p: "MARKET_INFO" for p in CALENDARS.values()}}
 VENUES = {("KR", "KRW"): "XKRX", ("US", "USD"): "US"}
 TOLERANCE = Decimal("0.01")
 RAW_KEEP = frozenset({
@@ -127,7 +133,7 @@ class TossAdapter:
                 return state.token
             return await self._issue_token()
 
-    async def _get(self, path: str, params: dict | None = None, account_seq: int | None = None):
+    async def get(self, path: str, params: dict | None = None, account_seq: int | None = None):
         for attempt in (0, 1):
             token = await self._bearer()
             headers = {"Authorization": f"Bearer {token}"}
@@ -172,11 +178,11 @@ class TossAdapter:
         return brokerage[0], "BROKERAGE"
 
     async def fetch(self, requested_at: datetime) -> AccountFetch:
-        accounts = await self._get(ACCOUNTS)
+        accounts = await self.get(ACCOUNTS)
         seq, account_type = self._select(accounts["result"])
-        holdings = await self._get(HOLDINGS, account_seq=seq)
-        bp_krw = await self._get(BUYING_POWER, {"currency": "KRW"}, account_seq=seq)
-        bp_usd = await self._get(BUYING_POWER, {"currency": "USD"}, account_seq=seq)
+        holdings = await self.get(HOLDINGS, account_seq=seq)
+        bp_krw = await self.get(BUYING_POWER, {"currency": "KRW"}, account_seq=seq)
+        bp_usd = await self.get(BUYING_POWER, {"currency": "USD"}, account_seq=seq)
         received_at = self.clock()
         raws = [RawResponse(path, prune(body, RAW_KEEP, RAW_NUMERIC)) for path, body in (
             (ACCOUNTS, accounts), (HOLDINGS, holdings), (BUYING_POWER, bp_krw), (BUYING_POWER, bp_usd))]
