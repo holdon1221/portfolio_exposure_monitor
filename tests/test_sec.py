@@ -467,3 +467,53 @@ def test_malformed_ticker_map_also_backs_off(monkeypatch):
         with pytest.raises(SecError):
             asyncio.run(client.series_for("IVV"))
     assert len(calls) == 1
+
+
+def test_fund_level_assets_and_liabilities_balance_holdings():
+    levered = DOC.replace(b"<totAssets>1010</totAssets><netAssets>1000</netAssets>",
+                          b"<totAssets>1150</totAssets><totLiabs>150</totLiabs><netAssets>1000</netAssets>")
+    levered = levered.replace(b"<valUSD>600</valUSD>", b"<valUSD>725</valUSD>")
+    series, parsed = parse_nport(levered)
+    rows = {h.component_key: h for h in parsed.holdings}
+    assert rows["other-liabilities"].kind == "cash" and rows["other-liabilities"].market_value == D(-150)
+    assert rows["other-assets"].market_value == D(1150) - D(725 + 300 + 50 + 10 + 40)
+    assert validate(parsed, None)[:2] == ("complete", D(1))
+    unbalanced = DOC.replace(b"<valUSD>600</valUSD>", b"<valUSD>725</valUSD>")
+    assert validate(parse_nport(unbalanced)[1], None)[0] == "failed"
+
+
+def test_balancing_rejects_impossible_or_unexplained_residuals():
+    omitted = DOC.replace(item("APPLE INC", "EC", "300", "30", "US0378331005", "AAPL", 1).encode(), b"").replace(
+        b"<totAssets>1010</totAssets><netAssets>1000</netAssets>",
+        b"<totAssets>1000</totAssets><totLiabs>0</totLiabs><netAssets>1000</netAssets>")
+    with pytest.raises(SecError, match="receivables limit"):
+        parse_nport(omitted)
+    over = DOC.replace(b"<totAssets>1010</totAssets><netAssets>1000</netAssets>",
+                       b"<totAssets>900</totAssets><totLiabs>0</totLiabs><netAssets>1000</netAssets>")
+    with pytest.raises(SecError, match="inconsistent"):
+        parse_nport(over)
+
+
+def test_previously_rejected_filing_is_reparsed(tmp_path):
+    conn = connect(tmp_path / "s.db")
+    migrate(conn)
+    registry = {IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
+    bad = DOC.replace(b"<valUSD>600</valUSD>", b"<valUSD>725</valUSD>")
+    first = asyncio.run(collect(conn, SecClient(AGENT, transport=transport([], bad)), registry, lambda: NOW))
+    assert first["stock:US:IVV"].startswith("failed:")
+    fixed = bad.replace(b"<totAssets>1010</totAssets><netAssets>1000</netAssets>",
+                        b"<totAssets>1150</totAssets><totLiabs>150</totLiabs><netAssets>1000</netAssets>")
+    again = asyncio.run(collect(conn, SecClient(AGENT, transport=transport([], fixed)), registry, lambda: NOW))
+    assert again["stock:US:IVV"] in ("new", "correction")
+
+
+def test_offsetting_unexplained_totals_reject_and_cash_rows_do_not_count():
+    offset = DOC.replace(b"<totAssets>1010</totAssets><netAssets>1000</netAssets>",
+                         b"<totAssets>1300</totAssets><totLiabs>300</totLiabs><netAssets>1000</netAssets>")
+    with pytest.raises(SecError, match="receivables limit"):
+        parse_nport(offset)
+    small = DOC.replace(b"<totAssets>1010</totAssets><netAssets>1000</netAssets>",
+                        b"<totAssets>1020</totAssets><totLiabs>20</totLiabs><netAssets>1000</netAssets>")
+    parsed = parse_nport(small)[1]
+    non_cash = sum(1 for h in parsed.holdings if h.kind != "cash")
+    assert validate(parsed, non_cash)[0] == "complete"
