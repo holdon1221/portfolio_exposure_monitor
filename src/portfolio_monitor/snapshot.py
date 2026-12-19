@@ -72,9 +72,8 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
         state["unvalued"] = valuation.unvalued
         state["flags"] = valuation.flags
         state["residual_krw"] = sum((r for _, r in valuation.residuals), Decimal(0))
-    for ref in sorted(classify.used):
-        inputs.append(("classification", ref))
-        recorded.append(repo.recorded_at(conn, "classifications", "classification_id", ref))
+    inputs.extend(("classification", ref) for ref in sorted(classify.used))
+    recorded.append(repo.latest_classification_recorded(conn, knowledge))
     missing = sorted(a for a, s in states.items() if s["status"] == "missing")
     indeterminate = sorted(a for a, s in states.items() if s.get("nav_quality") == "indeterminate")
     ratios_defined = not missing and not indeterminate
@@ -93,6 +92,8 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
     portfolio = aggregate(leaves, nav, ratios_defined, unvalued)
     portfolio["accounts"] = states
     portfolio["unvalued"] = unvalued
+    portfolio["nav_complete"] = complete
+    portfolio["ratios_defined"] = ratios_defined
     exposures = {"*": portfolio}
     for account_id, state in states.items():
         if account_id not in valuations:

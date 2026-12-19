@@ -442,9 +442,18 @@ def committed_minutes(conn: sqlite3.Connection, since: datetime) -> list[datetim
         "SELECT DISTINCT minute FROM portfolio_snapshots WHERE minute >= ? ORDER BY minute", (iso(since),))]
 
 
-def recorded_at(conn: sqlite3.Connection, table: str, key_column: str, key: str) -> datetime | None:
-    if (table, key_column) not in {("collection_runs", "run_id"), ("price_batches", "batch_id"),
-                                   ("classifications", "classification_id"), ("calendar_versions", "version_id")}:
-        raise ValueError("unsupported input table")
-    row = conn.execute(f"SELECT recorded_at FROM {table} WHERE {key_column} = ?", (key,)).fetchone()
-    return None if row is None else parse_iso(row["recorded_at"])
+def record_gap_range(conn: sqlite3.Connection, start: datetime, end: datetime, reason: str, now: datetime) -> None:
+    if minute_floor(start) > minute_floor(end):
+        return
+    with write_tx(conn):
+        conn.execute(
+            """INSERT INTO collection_gaps (from_minute, to_minute, reason, recorded_at) VALUES (?, ?, ?, ?)
+               ON CONFLICT (from_minute) DO NOTHING""",
+            (iso(minute_floor(start)), iso(minute_floor(end)), reason, iso(now)),
+        )
+
+
+def latest_classification_recorded(conn: sqlite3.Connection, knowledge: datetime) -> datetime | None:
+    row = conn.execute("SELECT MAX(recorded_at) AS r FROM classifications WHERE recorded_at <= ?",
+                       (iso(knowledge),)).fetchone()
+    return parse_iso(row["r"]) if row["r"] else None

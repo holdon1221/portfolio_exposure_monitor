@@ -314,3 +314,86 @@ def test_snapshot_log_has_no_amounts(env, caplog):
     with caplog.at_level(logging.INFO):
         c.snapshot(M, "timely", M + timedelta(seconds=50))
     assert "123456789" not in caplog.text and "snapshot timely" in caplog.text
+
+
+def test_window_end_is_exclusive(env):
+    conn, settings, _ = env
+    early = Clock(M + timedelta(seconds=10))
+    repo.record_fetch(conn, good(A1.id, 1000, early), M, 0, early())
+    clock = Clock(M + timedelta(seconds=50))
+    c = Collector(settings, conn, {}, None, None, QuoteBook(), clock=clock)
+    c.accounts = [A1]
+    c.snapshot(M, "timely", M + timedelta(seconds=50))
+    c.snapshotted.add(M)
+    at_end = good(A1.id, 2000, Clock(M + timedelta(minutes=5)), source_at=M + timedelta(seconds=40))
+    repo.record_fetch(conn, at_end, M, 1, M + timedelta(minutes=5))
+    clock.now = M + timedelta(seconds=305)
+    asyncio.run(c.tick({"started": M + timedelta(minutes=5)}))
+    assert conn.execute("SELECT COUNT(*) FROM portfolio_snapshots WHERE minute = ?",
+                        ("2026-12-01T00:00:00.000000Z",)).fetchone()[0] == 1
+
+
+def test_restart_rehydrates_minutes_from_last_heartbeat(env):
+    conn, settings, _ = env
+    early = Clock(M + timedelta(seconds=10))
+    repo.record_fetch(conn, good(A1.id, 1000, early), M, 0, early())
+    c = Collector(settings, conn, {}, None, None, QuoteBook(), clock=Clock(M + timedelta(seconds=50)))
+    c.accounts = [A1]
+    c.snapshot(M, "timely", M + timedelta(seconds=50))
+    repo.heartbeat(conn, "collector", M + timedelta(seconds=60))
+    repo.record_fetch(conn, good(A1.id, 1500, Clock(M + timedelta(seconds=299)), source_at=M + timedelta(seconds=40)),
+                      M, 1, M + timedelta(seconds=299))
+    clock = Clock(M + timedelta(minutes=6, seconds=1))
+    restarted = Collector(settings, conn, {}, None, None, QuoteBook(), clock=clock)
+    restarted.accounts = [A1]
+
+    async def one_cycle():
+        restarted.stopping = False
+
+        async def stop_after(delay):
+            restarted.stopping = True
+
+        restarted.sleep = stop_after
+        await restarted.run()
+
+    asyncio.run(one_cycle())
+    kinds = [r["kind"] for r in conn.execute("SELECT kind FROM portfolio_snapshots WHERE minute = ? ORDER BY revision",
+                                             ("2026-12-01T00:00:00.000000Z",))]
+    assert kinds == ["timely", "late"]
+
+
+def test_gap_recorded_before_first_commit(env):
+    conn, settings, _ = env
+    clock = Clock(M + timedelta(minutes=3, seconds=55))
+    c = Collector(settings, conn, {}, None, None, QuoteBook(), clock=clock)
+    c.accounts = [A1]
+    asyncio.run(c.tick({"started": M + timedelta(minutes=3), "first": M}))
+    gaps = [(r["from_minute"], r["to_minute"]) for r in conn.execute("SELECT * FROM collection_gaps")]
+    assert gaps == [("2026-12-01T00:00:00.000000Z", "2026-12-01T00:02:00.000000Z")]
+
+
+def test_warm_keeps_older_eligible_quotes(env):
+    conn, settings, _ = env
+    from portfolio_monitor.market.feeds import Batch, Entry
+    from portfolio_monitor.models import InstrumentKey
+    book = QuoteBook()
+    old = M - timedelta(days=2)
+    book.record(conn, Batch("price", "okx", old, {"asset:CRYPTO:BTC": Entry(D(1), "USDT", old)}), old)
+    fresh = QuoteBook()
+    fresh.warm(conn, M - timedelta(days=8))
+    fresh.trim(M - timedelta(minutes=15))
+    btc = InstrumentKey("asset", "CRYPTO", "BTC")
+    assert fresh.market([btc], M, M)[0].prices[btc].price == D(1)
+
+
+def test_knowledge_used_covers_classification_revocations(env):
+    conn, settings, clock = env
+    from portfolio_monitor.classification.resolver import load_overrides, sync_overrides
+    from portfolio_monitor.classification.taxonomy import load_taxonomy
+    tax = load_taxonomy()
+    sync_overrides(conn, load_overrides(tax, M - timedelta(days=1)), M - timedelta(days=1), tax.version)
+    repo.record_fetch(conn, good(A1.id, 1000, clock), M, 0, clock())
+    revoked_at = M + timedelta(seconds=58)
+    sync_overrides(conn, {}, revoked_at, tax.version)
+    s = snap(conn, settings, M + timedelta(seconds=50), M + timedelta(minutes=2))
+    assert s.knowledge_used == revoked_at
