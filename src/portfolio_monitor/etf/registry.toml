@@ -1,0 +1,17 @@
+[[etf]]
+kind = "stock"
+venue = "US"
+symbol = "SPY"
+issuer = "State Street"
+source = "ssga"
+source_ref = "spy"
+index_id = "S&P 500"
+
+[[etf]]
+kind = "stock"
+venue = "US"
+symbol = "IVV"
+issuer = "BlackRock"
+source = "ishares"
+source_ref = "239726/ishares-core-sp-500-etf"
+index_id = "S&P 500"

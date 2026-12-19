@@ -436,3 +436,22 @@ def test_gap_range_before_a_later_disjoint_gap(env):
     repo.record_gap_range(conn, M, M + timedelta(minutes=4), "skipped", M)
     gaps = [(r["from_minute"], r["to_minute"]) for r in conn.execute("SELECT * FROM collection_gaps ORDER BY from_minute")]
     assert gaps[0] == ("2026-12-01T00:00:00.000000Z", "2026-12-01T00:04:00.000000Z")
+
+
+def test_residual_alert_raised_and_resolved(env, monkeypatch):
+    import portfolio_monitor.collector as collector_module
+    from portfolio_monitor.snapshot import Snapshot
+
+    conn, settings, clock = env
+    state = {"status": "fresh", "nav_krw": D(1000), "nav_quality": "exact",
+             "residuals": [{"path": "stock:US:FUND", "krw": D(-11)}]}
+    snap_obj = Snapshot(M, {"missing_accounts": []}, {}, [], {A1.id: state}, M)
+    monkeypatch.setattr(collector_module, "compute_snapshot", lambda *a: snap_obj)
+    monkeypatch.setattr(collector_module, "write_snapshot", lambda *a: None)
+    c = Collector(settings, conn, {}, None, None, QuoteBook(), clock=clock)
+    assert c.snapshot(M, "timely", M + timedelta(seconds=50))
+    query = "SELECT resolved_at FROM alerts WHERE alert_key = ?"
+    assert conn.execute(query, (f"residual:{A1.id}",)).fetchone()[0] is None
+    state["residuals"] = [{"path": "stock:US:FUND", "krw": D(10)}]
+    c.snapshot(M, "timely", M + timedelta(seconds=50))
+    assert conn.execute(query, (f"residual:{A1.id}",)).fetchone()[0] is not None
