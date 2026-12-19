@@ -72,15 +72,22 @@ printf '[service]\ndata_dir = "/var/lib/pem-replica"\nsecrets_file = "/etc/portf
 
 The collector reaches the internet only through `pem-egress-connect`. Two layers enforce it: systemd limits the collector unit to loopback, and nftables limits the `pem` user to the proxy port (the collector refuses to start without that rule; Unix sockets to the bridges are unaffected):
 
+This adds one table, `inet pem`, whose rules only match packets from the `pem` (and `pem-<broker>`) users; it does not touch other tables or services. Do not edit `/etc/nftables.conf` and do not enable or restart `nftables.service` on a host that runs other services: on many distributions that file starts with `flush ruleset` and would remove the firewall rules of everything else (for example an existing automated trading system). First look at what is there, read-only:
+
 ```
-install -d -m 0755 /etc/nftables.d
-install -m 0644 /opt/pem/app/deploy/nftables/pem.nft /etc/nftables.d/pem.nft
-grep -q 'nftables.d/pem.nft' /etc/nftables.conf || echo 'include "/etc/nftables.d/pem.nft"' >> /etc/nftables.conf
-systemctl enable --now nftables && nft -f /etc/nftables.d/pem.nft
+nft list tables; ufw status 2>/dev/null; firewall-cmd --state 2>/dev/null; iptables -S 2>/dev/null | head -20
+```
+
+If another tool already owns a table called `inet pem`, stop and rename ours. Then load only our table through its own unit:
+
+```
+install -m 0644 /opt/pem/app/deploy/nftables/pem.nft /etc/portfolio-monitor/pem.nft
+cp /opt/pem/app/deploy/systemd/pem-nftables.service /etc/systemd/system/ && systemctl daemon-reload
+systemctl enable --now pem-nftables
 /opt/pem/app/.venv/bin/pem-egress-connect --check-firewall pem --listen 127.0.0.1:3128 && echo firewall ok
 ```
 
-The check (also run before every collector start) requires an output-hook filter chain in which the `pem` accept rule for loopback port 3128 precedes the `pem` drop rule, with no broader accept, jump, goto or return ahead of them. The rules persist across reboots through `nftables.service`; the file deletes and recreates `table inet pem` atomically, so reloading it replaces the rules instead of appending to them.
+The check (also run before every collector start) requires an output-hook filter chain in which the `pem` accept rule for loopback port 3128 precedes the `pem` drop rule, with no broader accept, jump, goto or return ahead of them. `pem-nftables.service` reloads the file at boot; the file deletes and recreates only `table inet pem` atomically, so reloading it (`systemctl reload pem-nftables`, never `restart`, which removes the table first) replaces our rules in one transaction without affecting any other table. `systemctl stop pem-nftables` removes our table again.
 
 The proxy allows CONNECT to exact `host:443` pairs (OKX, Toss, Kiwoom, Upbit, SEC) and never decrypts traffic, so credentials never pass through it in clear text. Point the collector at it in `/etc/portfolio-monitor/collector.env` (create it with `install -o root -g pem -m 0640 /dev/null /etc/portfolio-monitor/collector.env`):
 
@@ -120,8 +127,8 @@ Shinhan and Mirae stay disabled until the user records that automated access is 
    meta skuid "pem-$b" oif "lo" tcp dport <port> accept
    meta skuid "pem-$b" drop
    ```
-   Add these two lines inside `chain out` of `/etc/nftables.d/pem.nft` (with `$b` and `<port>` filled in), then run `nft -f /etc/nftables.d/pem.nft`. The bridge refuses to start unless these rules restrict `pem-$b` to its proxy port, checked the same way as the collector's rules.
-   Persist the rules with the distribution's nftables service. `pem-mcp@$b` refuses to start when the drop rule for its user is not loaded.
+   Add these two lines inside `chain out` of `/etc/portfolio-monitor/pem.nft` (with `$b` and `<port>` filled in), then run `systemctl reload pem-nftables`. The bridge refuses to start unless these rules restrict `pem-$b` to its proxy port, checked the same way as the collector's rules.
+   `pem-mcp@$b` refuses to start when these rules are not loaded.
 7. Install the units (section 5), then start `pem-egress@$b` first: it creates its CA under `/var/lib/pem-egress-$b/mitmproxy`. Make the public certificate readable: `chmod 0755 /var/lib/pem-egress-$b/mitmproxy && chmod 0644 /var/lib/pem-egress-$b/mitmproxy/mitmproxy-ca-cert.pem` (the private key stays owner-only). Then start `pem-mcp@$b`.
 8. Denied requests are logged as digit-masked path-only lines; review them before extending the policy file.
 
@@ -137,16 +144,18 @@ Enable `pem-egress@<b>` and `pem-mcp@<b>` only for brokers set up in section 4.
 
 ## 6. Private access with Tailscale
 
-First, in the admin console, save a tailnet policy that defines both tags and replaces the default allow-all rule so that no other rule grants access to the host:
+Check the current state first (read-only): `tailscale status`, `tailscale serve status`. If this host already runs Tailscale for other services, do not run `tailscale up` with new flags (it resets flags you do not repeat); and do not tag it either: tagging changes the machine's identity, so existing rules that match it by owner can stop working. Address it in the policy through a `hosts` alias of its Tailscale IP instead (`"hosts": {"pem-host": "100.x.y.z"}` and `"dst": ["pem-host:443"]`). If port 443 is already served, use another HTTPS port such as 8443 everywhere below.
+
+In the admin console, add the two tags and an accept rule for them to the tailnet policy. Do not delete rules other services need. Tailscale policies only grant access, so while an allow-all rule remains, every tailnet device can reach the dashboard (it still requires the password); restricting it to `tag:pem-client` requires removing allow-all, which is your decision for the whole tailnet:
 
 ```
 {"tagOwners": {"tag:pem-host": ["autogroup:admin"], "tag:pem-client": ["autogroup:admin"]},
  "acls": [{"action": "accept", "src": ["tag:pem-client"], "dst": ["tag:pem-host:443"]}]}
 ```
 
-Then, on the server: `tailscale up --advertise-tags=tag:pem-host` and `tailscale serve --bg --https=443 http://127.0.0.1:8787`. Do not enable Funnel. Tag the user's phone and computer as `tag:pem-client` in the admin console.
+Then, on the server: tag it only if Tailscale is not otherwise used on that host (`tailscale up --advertise-tags=tag:pem-host`), otherwise use the `hosts` alias above, and run `tailscale serve --bg --https=443 http://127.0.0.1:8787` (or `--https=8443`). Do not enable Funnel. Tag the user's phone and computer as `tag:pem-client` in the admin console.
 
-Verify the restriction: from a tailnet device without `tag:pem-client`, `curl -m 5 https://<host>.<tailnet>.ts.net/` must time out or be refused, while the same command from a tagged device returns the page. Then open the URL on the phone and use "Add to Home Screen".
+Verify the restriction on the port you configured: from a tailnet device without `tag:pem-client`, `curl -m 5 https://<host>.<tailnet>.ts.net:<port>/` must time out or be refused, while the same command from a tagged device returns the page. Then open the URL on the phone and use "Add to Home Screen".
 
 ## 7. Gate 0
 
@@ -192,3 +201,17 @@ sudo -u pem /opt/pem/app/.venv/bin/pem-etf import --config /etc/portfolio-monito
 ```
 
 The example values are synthetic. Without `--effective-at`, the version becomes effective at the first session after the as-of date in the newest stored market calendar that covers that day; if no stored calendar covers it the import is logged as deferred and must be repeated after the collector has refreshed the calendar. Failed validations are stored but never used.
+
+## 11. Separation check after deployment
+
+Run as root on the server; every line must print the expected result:
+
+```
+sudo -u pem-api cat /etc/portfolio-monitor/secrets.toml >/dev/null 2>&1 && echo FAIL || echo "ok: api cannot read secrets"
+sudo -u pem-api test -r /var/lib/portfolio-monitor/monitor.db && echo FAIL || echo "ok: api cannot read live db"
+sudo -u pem-api test -w /var/lib/pem-replica/monitor.db && echo FAIL || echo "ok: api cannot write replica"
+sudo -u pem-api touch /var/lib/pem-replica/x 2>/dev/null && echo FAIL || echo "ok: api cannot create files"
+sudo -u pem-api curl -s -o /dev/null -w '%{http_connect}\n' -x http://127.0.0.1:3128 https://www.okx.com   # expect 407
+sudo -u pem curl -s -m 5 --noproxy '*' https://www.okx.com >/dev/null && echo FAIL || echo "ok: collector user has no direct egress"
+systemd-analyze security pem-api.service pem-collector.service | tail -3
+```
