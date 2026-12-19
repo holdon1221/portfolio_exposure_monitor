@@ -436,3 +436,14 @@ def test_index_return_fallback_uses_effective_returns():
                                             Component(Y, "security", D("0.5"), ONE)), multiple=D(2))}
     out = run_expand(comps)
     assert sorted((leaf.entity, leaf.exposure) for leaf in out.leaves) == [("X Corp", D(1000)), ("Y Corp", D(1000))]
+
+
+def test_unitemized_balances_are_non_risk_and_not_cash():
+    comps = {A: Composition("issuer_full", (Component(X, "security", D("1.126"), ONE),
+                                            Component(K("unitemized", "ETF", "other-liabilities"), "cash",
+                                                      D("-0.126"), ONE)), fund_return=ONE)}
+    out = run_expand(comps)
+    agg = aggregate(out.leaves, D(1000), True)
+    assert agg["totals"]["etf_unitemized"] == D(-126) and agg["totals"]["etf_cash"] == D(0)
+    assert agg["totals"]["gross"] == D(1126) and out.residuals == []
+    assert "Unitemized balance (ETF-internal)" not in agg["dimensions"]["asset_class"]
