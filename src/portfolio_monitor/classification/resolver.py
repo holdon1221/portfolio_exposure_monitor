@@ -1,0 +1,119 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import tomllib
+from datetime import datetime
+from decimal import Decimal
+from pathlib import Path
+
+from portfolio_monitor.classification.taxonomy import Taxonomy, TaxonomyError
+from portfolio_monitor.exposure.lookthrough import CASH, CRYPTO, EQUITY, OTHER, STABLECOINS, Classification
+from portfolio_monitor.models import InstrumentKey, parse_iso
+from portfolio_monitor.storage import repo
+from portfolio_monitor.storage.db import write_tx
+
+STABLECOIN_CODES = frozenset({"USDT", "USDC", "DAI", "FDUSD", "TUSD", "USDE", "PYUSD", "USDP", "USDD", "USD1",
+                              "RLUSD"})
+FIAT_CODES = frozenset({"KRW", "USD", "EUR", "JPY", "GBP", "CNY", "HKD", "SGD", "AUD", "CAD", "CHF"})
+ASSET_CLASSES = frozenset({EQUITY, OTHER, "Fixed Income", "Commodities"})
+DEFAULT_OVERRIDES = Path(__file__).with_name("overrides.toml")
+
+
+def rule_classification(key: InstrumentKey) -> Classification | None:
+    if key.kind == "asset" and key.venue == "CRYPTO":
+        code = key.symbol.upper()
+        if code in STABLECOIN_CODES:
+            return Classification(STABLECOINS, entity=code)
+        if code in FIAT_CODES:
+            return Classification(CASH, entity=f"cash:{code}")
+        return Classification(CRYPTO, entity=code)
+    return None
+
+
+def classification_row(taxonomy: Taxonomy, asset_class: str, source: str, valid_from: datetime,
+                       confidence: Decimal, sub_industry: str | None = None, entity: str | None = None,
+                       fund: bool = False, evidence: dict | None = None) -> dict:
+    if asset_class not in ASSET_CLASSES:
+        raise TaxonomyError(f"asset class {asset_class!r} cannot be assigned by a source")
+    if asset_class == EQUITY and sub_industry is None and not fund:
+        raise TaxonomyError("equity classifications need a sub-industry unless the instrument is a fund")
+    path = taxonomy.path(sub_industry) if sub_industry else (None, None, None, None)
+    return {"taxonomy_version": taxonomy.version, "asset_class": asset_class, "sector": path[0],
+            "industry_group": path[1], "industry": path[2], "sub_industry": path[3],
+            "themes": taxonomy.themes.get(sub_industry, ()) if sub_industry else (), "source": source,
+            "evidence": evidence or {}, "confidence": confidence, "valid_from": valid_from, "entity": entity,
+            "fund": fund}
+
+
+def load_overrides(taxonomy: Taxonomy, valid_from: datetime, path: Path = DEFAULT_OVERRIDES) -> dict:
+    with path.open("rb") as fh:
+        data = tomllib.load(fh)
+    out = {}
+    for item in data.get("override", []):
+        key = InstrumentKey(item["kind"], item["venue"], item["symbol"])
+        if key in out:
+            raise TaxonomyError(f"duplicate override for {key}")
+        out[key] = classification_row(taxonomy, item.get("asset_class", EQUITY), "override", valid_from,
+                                      Decimal("1"), item.get("sub_industry"), item.get("entity"),
+                                      bool(item.get("fund", False)), {"file": path.name})
+    return out
+
+
+def _same(existing: dict | None, row: dict) -> bool:
+    return existing is not None and existing["asset_class"] != repo.REVOKED and all(
+        existing[f] == row[f] for f in repo.CLASSIFICATION_FIELDS) and bool(existing["fund"]) == row["fund"] and \
+        json.loads(existing["themes"]) == list(row["themes"])
+
+
+def sync_overrides(conn: sqlite3.Connection, overrides: dict, now: datetime, taxonomy_version: str) -> int:
+    written = 0
+    with write_tx(conn):
+        current = repo.latest_by_source(conn, "override")
+        for key, row in overrides.items():
+            if not _same(current.get((key.kind, key.venue, key.symbol)), row):
+                repo.insert_classification_row(conn, repo.instrument_id(conn, key, now), row, now)
+                written += 1
+        for (kind, venue, symbol), existing in current.items():
+            if InstrumentKey(kind, venue, symbol) not in overrides and existing["asset_class"] != repo.REVOKED:
+                revoke = {"taxonomy_version": taxonomy_version, "asset_class": repo.REVOKED, "source": "override",
+                          "evidence": {"removed_from": DEFAULT_OVERRIDES.name}, "confidence": Decimal(1),
+                          "valid_from": max(now, parse_iso(existing["valid_from"])), "fund": False}
+                repo.insert_classification_row(conn, existing["instrument_id"], revoke, now)
+                written += 1
+    return written
+
+
+class Classifier:
+    def __init__(self, rows: dict[tuple, dict]):
+        self.rows = rows
+        self.used: set[str] = set()
+
+    def __call__(self, key: InstrumentKey) -> Classification | None:
+        ruled = rule_classification(key)
+        if ruled is not None:
+            return ruled
+        row = self.rows.get((key.kind, key.venue, key.symbol))
+        if row is None:
+            return None
+        self.used.add(str(row["classification_id"]))
+        return Classification(row["asset_class"], row["sector"], row["industry_group"], row["industry"],
+                              row["sub_industry"], row["entity"], bool(row["fund"]))
+
+
+def classifier_at(conn: sqlite3.Connection, boundary: datetime, knowledge: datetime) -> Classifier:
+    return Classifier(repo.classifications_at(conn, boundary, knowledge))
+
+
+def refresh_queue(conn: sqlite3.Connection, keys: list[InstrumentKey], classify: Classifier,
+                  now: datetime) -> list[InstrumentKey]:
+    missing, resolved = [], []
+    for key in keys:
+        instrument = repo.instrument_id(conn, key, now)
+        if classify(key) is None:
+            repo.enqueue_unclassified(conn, instrument, "unclassified", now)
+            missing.append(key)
+        else:
+            resolved.append(instrument)
+    repo.dequeue_resolved(conn, resolved)
+    return missing

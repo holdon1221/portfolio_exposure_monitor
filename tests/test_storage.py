@@ -17,7 +17,7 @@ from portfolio_monitor.models import (
     parse_iso,
 )
 from portfolio_monitor.storage import repo
-from portfolio_monitor.storage.db import connect, migrate
+from portfolio_monitor.storage.db import MIGRATIONS_DIR, connect, migrate
 
 T0 = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
 ACC = "11111111-1111-4111-8111-111111111111"
@@ -59,8 +59,9 @@ def totals(**over):
 
 def test_migration_is_idempotent(tmp_path):
     c = connect(tmp_path / "m.db")
-    assert migrate(c) == 1
-    assert migrate(c) == 1
+    latest = len(list(MIGRATIONS_DIR.glob("*.sql")))
+    assert migrate(c) == latest
+    assert migrate(c) == latest
     assert c.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     assert c.execute("PRAGMA foreign_keys").fetchone()[0] == 1
 

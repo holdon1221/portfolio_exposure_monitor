@@ -245,3 +245,93 @@ def recent_price_batches(conn: sqlite3.Connection, since: datetime) -> list[dict
     return [{"batch_id": r["batch_id"], "kind": r["kind"], "source": r["source"],
              "received_at": parse_iso(r["received_at"]), "recorded_at": parse_iso(r["recorded_at"]),
              "payload": unpack(r["payload"])} for r in rows]
+
+
+CLASSIFICATION_PRECEDENCE = {"override": 0, "sec": 1, "krx": 1, "issuer": 2}
+REVOKED = "Revoked"
+CLASSIFICATION_FIELDS = ("taxonomy_version", "asset_class", "sector", "industry_group", "industry", "sub_industry",
+                         "entity")
+
+
+def insert_classification_row(conn: sqlite3.Connection, instrument: int, row: dict, now: datetime) -> int:
+    if row["source"] not in CLASSIFICATION_PRECEDENCE:
+        raise ValueError(f"unknown classification source {row['source']}")
+    cur = conn.execute(
+        """INSERT INTO classifications (instrument_id, taxonomy_version, asset_class, sector, industry_group,
+             industry, sub_industry, themes, source, evidence, confidence, valid_from, recorded_at, entity, fund)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (instrument, row["taxonomy_version"], row["asset_class"], row.get("sector"), row.get("industry_group"),
+         row.get("industry"), row.get("sub_industry"), dumps(list(row.get("themes", ()))), row["source"],
+         dumps(row.get("evidence", {})), str(row["confidence"]), iso(row["valid_from"]), iso(now),
+         row.get("entity"), int(bool(row.get("fund")))),
+    )
+    return cur.lastrowid
+
+
+def insert_classification(conn: sqlite3.Connection, instrument: int, row: dict, now: datetime) -> int:
+    with write_tx(conn):
+        return insert_classification_row(conn, instrument, row, now)
+
+
+def latest_by_source(conn: sqlite3.Connection, source: str) -> dict[tuple, dict]:
+    rows = conn.execute(
+        """SELECT c.*, i.kind, i.venue, i.symbol FROM classifications c JOIN instruments i USING (instrument_id)
+           WHERE c.source = ? ORDER BY c.recorded_at, c.classification_id""",
+        (source,),
+    ).fetchall()
+    return {(r["kind"], r["venue"], r["symbol"]): dict(r) for r in rows}
+
+
+def classifications_at(conn: sqlite3.Connection, boundary: datetime, knowledge: datetime) -> dict[tuple, dict]:
+    rows = conn.execute(
+        """SELECT c.*, i.kind, i.venue, i.symbol FROM classifications c JOIN instruments i USING (instrument_id)
+           WHERE c.valid_from <= ? AND c.recorded_at <= ?""",
+        (iso(boundary), iso(knowledge)),
+    ).fetchall()
+    latest: dict[tuple, dict] = {}
+    for row in rows:
+        slot = ((row["kind"], row["venue"], row["symbol"]), row["source"])
+        rank = (row["valid_from"], row["recorded_at"], row["classification_id"])
+        if slot not in latest or rank > latest[slot][0]:
+            latest[slot] = (rank, dict(row))
+    best: dict[tuple, tuple] = {}
+    for (key, source), (rank, row) in latest.items():
+        if row["asset_class"] == REVOKED:
+            continue
+        ordered = (-CLASSIFICATION_PRECEDENCE[source], rank)
+        if key not in best or ordered > best[key][0]:
+            best[key] = (ordered, row)
+    return {key: value[1] for key, value in best.items()}
+
+
+def enqueue_unclassified(conn: sqlite3.Connection, instrument: int, reason: str, now: datetime) -> None:
+    with write_tx(conn):
+        conn.execute(
+            """INSERT INTO reclassification_queue (instrument_id, reason, first_at, last_attempt_at, attempts)
+               VALUES (?, ?, ?, NULL, 0) ON CONFLICT (instrument_id) DO NOTHING""",
+            (instrument, reason, iso(now)),
+        )
+
+
+def dequeue_resolved(conn: sqlite3.Connection, instruments: list[int]) -> None:
+    with write_tx(conn):
+        conn.executemany("DELETE FROM reclassification_queue WHERE instrument_id = ?", [(i,) for i in instruments])
+
+
+def record_reclassification_attempt(conn: sqlite3.Connection, instrument: int, now: datetime) -> None:
+    with write_tx(conn):
+        conn.execute(
+            """UPDATE reclassification_queue SET attempts = attempts + 1, last_attempt_at = ?
+               WHERE instrument_id = ?""",
+            (iso(now), instrument),
+        )
+
+
+def due_reclassifications(conn: sqlite3.Connection, now: datetime, interval: timedelta) -> list[tuple]:
+    rows = conn.execute(
+        """SELECT i.kind, i.venue, i.symbol, q.instrument_id FROM reclassification_queue q
+           JOIN instruments i USING (instrument_id)
+           WHERE q.last_attempt_at IS NULL OR q.last_attempt_at <= ? ORDER BY q.first_at""",
+        (iso(now - interval),),
+    ).fetchall()
+    return [((r["kind"], r["venue"], r["symbol"]), r["instrument_id"]) for r in rows]

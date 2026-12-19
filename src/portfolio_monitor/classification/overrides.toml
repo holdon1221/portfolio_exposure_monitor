@@ -1,0 +1,13 @@
+[[override]]
+kind = "stock"
+venue = "XKRX"
+symbol = "005930"
+sub_industry = "Memory"
+entity = "Samsung Electronics"
+
+[[override]]
+kind = "stock"
+venue = "XKRX"
+symbol = "000660"
+sub_industry = "Memory"
+entity = "SK hynix"
