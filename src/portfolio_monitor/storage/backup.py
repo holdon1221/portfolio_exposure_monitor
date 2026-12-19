@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import secrets
 import sqlite3
@@ -21,6 +22,7 @@ MAGIC = b"PEMBK1\n"
 CHUNK = 4 * 1024 * 1024
 RETENTION = timedelta(days=14)
 NAME_FORMAT = "%Y%m%dT%H%M%SZ"
+STATUS_FILE = "backup-status.json"
 
 
 class BackupError(Exception):
@@ -113,8 +115,23 @@ def decrypt_file(source: Path, target, key: bytes) -> None:
         raise BackupError("backup size mismatch")
 
 
+def private_dir(path: Path) -> None:
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise BackupError(f"{path} must be a directory owned by the service user with mode 0700")
+
+
+def write_status(data_dir: Path, name: str, now: datetime) -> None:
+    fd, tmp = tempfile.mkstemp(prefix=".backup-status.", dir=data_dir)
+    with os.fdopen(fd, "w") as fh:
+        json.dump({"at": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"), "file": name}, fh)
+    os.chmod(tmp, 0o640)
+    os.replace(tmp, data_dir / STATUS_FILE)
+
+
 def create_backup(db_path: Path, backup_dir: Path, key: bytes, now: datetime) -> Path:
-    backup_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_dir(backup_dir)
     target = backup_dir / f"{now.astimezone(timezone.utc).strftime(NAME_FORMAT)}.enc"
     with tempfile.TemporaryDirectory(dir=backup_dir) as tmp:
         plain = Path(tmp) / "snapshot.db"
@@ -205,6 +222,7 @@ def main(argv: list[str] | None = None) -> int:
             now = datetime.now(timezone.utc)
             path = create_backup(settings.db_path, backup_dir, key, now)
             prune_backups(backup_dir, now)
+            write_status(settings.data_dir, path.name, now)
             print(path.name)
         else:
             restore_backup(args.file, args.target, key)

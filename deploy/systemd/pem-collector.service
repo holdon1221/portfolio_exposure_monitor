@@ -9,7 +9,7 @@ User=pem
 Group=pem
 SupplementaryGroups=pem-shinhansec-sock pem-miraeasset-sock
 EnvironmentFile=-/etc/portfolio-monitor/collector.env
-ExecStartPre=+/bin/sh -c 'u=$$(id -u pem) && nft list chain inet pem out | grep -Eq "skuid (\\"?pem\\"?|$$u) drop"'
+ExecStartPre=+/opt/pem/app/.venv/bin/pem-egress-connect --check-firewall pem --listen 127.0.0.1:3128
 ExecStart=/opt/pem/app/.venv/bin/pem-collector --config /etc/portfolio-monitor/config.toml
 Restart=always
 RestartSec=5
