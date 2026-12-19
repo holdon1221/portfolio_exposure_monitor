@@ -19,6 +19,7 @@ from portfolio_monitor.adapters.common import ProviderError, guarded_fetch
 from portfolio_monitor.adapters.toss import TossAdapter
 from portfolio_monitor.classification.resolver import load_overrides, sync_overrides
 from portfolio_monitor.classification.taxonomy import load_taxonomy
+from portfolio_monitor.etf.versions import component_keys, load_registry, sync_registry
 from portfolio_monitor.config import AccountConfig, ConfigError, Settings, load_secrets, load_settings
 from portfolio_monitor.market.book import QuoteBook, ReplayRequired
 from portfolio_monitor.market.feeds import PublicFeeds, toss_prices, toss_sessions, toss_usd_krw
@@ -57,7 +58,7 @@ def due(account: AccountConfig, minute: datetime) -> bool:
 
 class Collector:
     def __init__(self, settings: Settings, conn, adapters: dict, toss_market: TossAdapter | None,
-                 feeds: PublicFeeds | None, book: QuoteBook, compose=lambda key: None,
+                 feeds: PublicFeeds | None, book: QuoteBook, compose=None,
                  clock: Callable[[], datetime] = utc_now, sleep=asyncio.sleep):
         self.settings, self.conn, self.adapters = settings, conn, adapters
         self.accounts = [a for a in settings.accounts if a.enabled]
@@ -122,7 +123,9 @@ class Collector:
     async def refresh_market(self) -> None:
         jobs = []
         if self.toss_market is not None:
-            held = repo.latest_position_keys(self.conn, [a.id for a in self.accounts], self.clock())
+            now = self.clock()
+            held = repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now)
+            held |= component_keys(self.conn, held, now, now)
             stocks = sorted((k for k in held if k.kind == "stock"), key=lambda k: (k.venue, k.symbol))
             jobs += [("toss-prices", lambda: toss_prices(self.toss_market, stocks)),
                      ("toss-fx", lambda: toss_usd_krw(self.toss_market))]
@@ -256,6 +259,7 @@ async def serve(config: Path) -> None:
         repo.register_account(conn, account, now)
     taxonomy = load_taxonomy()
     sync_overrides(conn, load_overrides(taxonomy, now), now, taxonomy.version)
+    sync_registry(conn, load_registry(), taxonomy, now)
     adapters = {a.id: build_adapter(a, secrets) for a in accounts}
     toss = next((a for a in accounts if a.provider == "toss"), None)
     toss_market = adapters[toss.id] if toss else None
