@@ -97,10 +97,34 @@ def test_stale_and_indeterminate_states(env):
     repo.record_fetch(conn, good(A2.id, 3000, clock), M, 0, clock())
     s = snap(conn, settings, M + timedelta(seconds=50), M + timedelta(seconds=50))
     assert s.accounts[A1.id]["status"] == "stale" and s.totals["nav_quality"] == "stale"
-    assert s.totals["completeness"] == "complete" and f"account:{A1.id}" in s.totals["stale_sources"]
+    assert s.totals["completeness"] == "partial" and f"account:{A1.id}" in s.totals["stale_sources"]
+    assert s.exposures["*"]["totals"]["gross_pct"] == 0
     repo.record_fetch(conn, good(A1.id, 1000, clock, NavQuality.INDETERMINATE), M, 1, clock())
     s = snap(conn, settings, M + timedelta(seconds=50), M + timedelta(seconds=50))
     assert s.totals["completeness"] == "partial" and s.totals["missing_accounts"] == [A1.id]
+    assert s.totals["nav_krw"] == D(3000) and s.accounts[A1.id]["nav_krw"] == D(1000)
+    assert s.exposures["*"]["totals"]["gross_pct"] is None
+
+
+def test_proxy_nav_is_not_complete_but_keeps_ratios(env):
+    conn, settings, clock = env
+    repo.record_fetch(conn, good(A1.id, 1000, clock), M, 0, clock())
+    repo.record_fetch(conn, good(A2.id, 3000, clock, NavQuality.PROXY), M, 0, clock())
+    s = snap(conn, settings, M + timedelta(seconds=50), M + timedelta(seconds=50))
+    assert (s.totals["completeness"], s.totals["nav_quality"]) == ("partial", "proxy")
+    assert s.exposures["*"]["totals"]["net_pct"] == 0
+
+
+def test_missing_rows_and_disabled_accounts(env):
+    conn, settings, clock = env
+    disabled = AccountConfig(id="cccccccc-cccc-4ccc-8ccc-cccccccccccc", provider="okx", type="sub", label="D",
+                             secret="d", enabled=False)
+    repo.register_account(conn, disabled, M)
+    repo.record_fetch(conn, good(A1.id, 1000, clock), M, 0, clock())
+    s = compute_snapshot(conn, [A1, A2, disabled], QuoteBook(), M, M + timedelta(seconds=50),
+                         M + timedelta(seconds=50), lambda k: None, timedelta(minutes=3), timedelta(days=1))
+    assert disabled.id not in s.accounts and disabled.id not in s.exposures
+    assert s.exposures[A2.id] == {"status": "missing", "nav": None, "totals": None, "dimensions": {}}
 
 
 def test_data_after_boundary_or_knowledge_is_excluded(env):
@@ -216,3 +240,77 @@ def test_single_instance_lock(tmp_path):
         acquire_lock(tmp_path / "collector.lock")
     first.close()
     acquire_lock(tmp_path / "collector.lock").close()
+
+
+def test_retry_not_started_after_cutoff_and_capped(env):
+    conn, settings, _ = env
+    clock = Clock(M + timedelta(seconds=47))
+    seen = []
+
+    async def sleeper(delay):
+        clock.now += timedelta(seconds=delay + 5)
+
+    class Recording(FakeAdapter):
+        async def fetch(self, requested_at):
+            seen.append(clock())
+            return await super().fetch(requested_at)
+
+    adapter = Recording([ProviderError("x"), good(A1.id, 1, clock)], clock)
+    c = Collector(settings, conn, {A1.id: adapter}, None, None, QuoteBook(), clock=clock, sleep=sleeper)
+    c.cutoff = lambda minute: minute + timedelta(seconds=100)
+    asyncio.run(c.collect_account(A1, M))
+    assert len(seen) == 2 and seen[1] < M + timedelta(seconds=100)
+    clock2 = Clock(M + timedelta(seconds=45))
+
+    async def sleeper2(delay):
+        clock2.now = M + timedelta(seconds=53)
+
+    c2 = Collector(settings, conn, {A2.id: FakeAdapter([ProviderError("x"), good(A2.id, 1, clock2)], clock2)}, None,
+                   None, QuoteBook(), clock=clock2, sleep=sleeper2)
+    c2.cutoff = lambda minute: minute + timedelta(seconds=50) if clock2.now > M + timedelta(seconds=46) else \
+        minute + timedelta(seconds=60)
+    asyncio.run(c2.collect_account(A2, M))
+    assert [s for _, s in runs(conn, A2.id)] == ["failed"]
+
+
+def test_final_late_pass_uses_window_end_and_restart_rehydrates(env):
+    conn, settings, _ = env
+    early = Clock(M + timedelta(seconds=10))
+    repo.record_fetch(conn, good(A1.id, 1000, early), M, 0, early())
+    clock = Clock(M + timedelta(seconds=50))
+    c = Collector(settings, conn, {}, None, None, QuoteBook(), clock=clock)
+    c.accounts = [A1]
+    assert c.snapshot(M, "timely", M + timedelta(seconds=50))
+    c.snapshotted.add(M)
+    stated = good(A1.id, 1500, Clock(M + timedelta(seconds=299)), source_at=M + timedelta(seconds=40))
+    repo.record_fetch(conn, stated, M, 1, M + timedelta(seconds=299))
+    clock.now = M + timedelta(seconds=305)
+    asyncio.run(c.tick({"started": M + timedelta(minutes=5)}))
+    rows = conn.execute("SELECT revision, kind, knowledge_at, nav_krw FROM portfolio_snapshots WHERE minute = ? "
+                        "ORDER BY revision", ("2026-12-01T00:00:00.000000Z",)).fetchall()
+    assert [(r["kind"], r["nav_krw"]) for r in rows] == [("timely", "1000"), ("late", "1500")]
+    assert rows[1]["knowledge_at"] == "2026-12-01T00:04:59.000000Z" and M not in c.snapshotted
+    c2 = Collector(settings, conn, {}, None, None, QuoteBook(), clock=Clock(M + timedelta(seconds=55)))
+    assert c2.committed(M)
+
+
+def test_invalid_option_delta_is_unvalued(env):
+    from portfolio_monitor.exposure.valuation import Market, value_account
+    from portfolio_monitor.models import InstrumentKey, Position
+    conn, settings, clock = env
+    opt = Position("o", InstrumentKey("option", "OKX", "BTC-USD-1-C"), D(1), "BTC", None,
+                   extra={"instType": "OPTION", "spec": {}, "deltaBS": "abc"})
+    fetch = good(A1.id, 0, clock)
+    fetch.positions = [opt]
+    result = value_account(fetch, Market({}, {"KRW": D(1), "USD": D(1400)}), lambda k: None, lambda k: None)
+    assert result.unvalued == ["o"]
+
+
+def test_snapshot_log_has_no_amounts(env, caplog):
+    import logging
+    conn, settings, clock = env
+    repo.record_fetch(conn, good(A1.id, 123456789, clock), M, 0, clock())
+    c = Collector(settings, conn, {}, None, None, QuoteBook(), clock=Clock(M + timedelta(seconds=50)))
+    with caplog.at_level(logging.INFO):
+        c.snapshot(M, "timely", M + timedelta(seconds=50))
+    assert "123456789" not in caplog.text and "snapshot timely" in caplog.text

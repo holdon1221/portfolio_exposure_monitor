@@ -407,3 +407,44 @@ def raise_alert(conn: sqlite3.Connection, key: str, severity: str, message: str,
 def resolve_alert(conn: sqlite3.Connection, key: str, now: datetime) -> None:
     with write_tx(conn):
         conn.execute("UPDATE alerts SET resolved_at = ? WHERE alert_key = ? AND resolved_at IS NULL", (iso(now), key))
+
+
+def insert_calendar_version(conn: sqlite3.Connection, market: str, sessions: list, now: datetime) -> int:
+    with write_tx(conn):
+        cur = conn.execute("INSERT INTO calendar_versions (market, sessions, recorded_at) VALUES (?, ?, ?)",
+                           (market, dumps(sessions), iso(now)))
+    return cur.lastrowid
+
+
+def calendar_versions_since(conn: sqlite3.Connection, since: datetime) -> list[dict]:
+    rows = conn.execute(
+        """SELECT * FROM calendar_versions WHERE recorded_at >= ? OR version_id IN
+             (SELECT MAX(version_id) FROM calendar_versions WHERE recorded_at < ? GROUP BY market)
+           ORDER BY recorded_at, version_id""", (iso(since), iso(since))).fetchall()
+    return [{"version_id": r["version_id"], "market": r["market"], "sessions": json.loads(r["sessions"]),
+             "recorded_at": parse_iso(r["recorded_at"])} for r in rows]
+
+
+def latest_position_keys(conn: sqlite3.Connection, account_ids: list[str], now: datetime) -> set[InstrumentKey]:
+    keys = set()
+    for account_id in account_ids:
+        run = latest_successful_run(conn, account_id, now, now)
+        if run is None:
+            continue
+        for row in conn.execute("""SELECT i.kind, i.venue, i.symbol FROM position_snapshots p
+                                   JOIN instruments i USING (instrument_id) WHERE p.run_id = ?""", (run["run_id"],)):
+            keys.add(InstrumentKey(row["kind"], row["venue"], row["symbol"]))
+    return keys
+
+
+def committed_minutes(conn: sqlite3.Connection, since: datetime) -> list[datetime]:
+    return [parse_iso(r["minute"]) for r in conn.execute(
+        "SELECT DISTINCT minute FROM portfolio_snapshots WHERE minute >= ? ORDER BY minute", (iso(since),))]
+
+
+def recorded_at(conn: sqlite3.Connection, table: str, key_column: str, key: str) -> datetime | None:
+    if (table, key_column) not in {("collection_runs", "run_id"), ("price_batches", "batch_id"),
+                                   ("classifications", "classification_id"), ("calendar_versions", "version_id")}:
+        raise ValueError("unsupported input table")
+    row = conn.execute(f"SELECT recorded_at FROM {table} WHERE {key_column} = ?", (key,)).fetchone()
+    return None if row is None else parse_iso(row["recorded_at"])

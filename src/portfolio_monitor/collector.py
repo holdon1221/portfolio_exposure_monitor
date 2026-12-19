@@ -21,7 +21,7 @@ from portfolio_monitor.classification.taxonomy import load_taxonomy
 from portfolio_monitor.config import AccountConfig, ConfigError, Settings, load_secrets, load_settings
 from portfolio_monitor.market.book import QuoteBook, ReplayRequired
 from portfolio_monitor.market.feeds import PublicFeeds, toss_prices, toss_sessions, toss_usd_krw
-from portfolio_monitor.models import AccountFetch, FetchStatus, minute_floor, utc_now
+from portfolio_monitor.models import AccountFetch, FetchStatus, iso, minute_floor, utc_now
 from portfolio_monitor.snapshot import compute_snapshot, describe, write_snapshot
 from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.db import connect, migrate
@@ -61,7 +61,6 @@ class Collector:
         self.clock, self.sleep = clock, sleep
         self.inflight: dict[str, asyncio.Task] = {}
         self.market_task: asyncio.Task | None = None
-        self.held: set = set()
         self.snapshotted: set[datetime] = set()
         self.calendars_at: datetime | None = None
         self.stopping = False
@@ -79,10 +78,15 @@ class Collector:
     async def collect_account(self, account: AccountConfig, minute: datetime) -> AccountFetch:
         adapter = self.adapters[account.id]
         for attempt in range(MAX_ATTEMPTS):
-            fetch = await guarded_fetch(account.id, self.timeout(account), adapter.fetch, now=self.clock)
+            timeout = self.timeout(account)
+            if attempt:
+                remaining = (self.cutoff(minute) - self.clock()).total_seconds()
+                if remaining <= 0:
+                    break
+                timeout = min(timeout, remaining)
+            fetch = await guarded_fetch(account.id, timeout, adapter.fetch, now=self.clock)
             self._record(fetch, minute)
             if fetch.status is FetchStatus.OK:
-                self.held.update(p.instrument for p in fetch.positions)
                 repo.resolve_alert(self.conn, f"auth:{account.id}", self.clock())
                 repo.resolve_alert(self.conn, f"fetch:{account.id}", self.clock())
                 return fetch
@@ -114,7 +118,8 @@ class Collector:
     async def refresh_market(self) -> None:
         jobs = []
         if self.toss_market is not None:
-            stocks = sorted((k for k in self.held if k.kind == "stock"), key=lambda k: (k.venue, k.symbol))
+            held = repo.latest_position_keys(self.conn, [a.id for a in self.accounts], self.clock())
+            stocks = sorted((k for k in held if k.kind == "stock"), key=lambda k: (k.venue, k.symbol))
             jobs += [("toss-prices", lambda: toss_prices(self.toss_market, stocks)),
                      ("toss-fx", lambda: toss_usd_krw(self.toss_market))]
         if self.feeds is not None:
@@ -130,34 +135,42 @@ class Collector:
         if self.toss_market is not None and (self.calendars_at is None or now - self.calendars_at >= CALENDAR_INTERVAL):
             try:
                 for market in ("KR", "US"):
-                    self.book.sessions[market] = await toss_sessions(self.toss_market, market)
+                    self.book.record_calendar(self.conn, market, await toss_sessions(self.toss_market, market), now)
                 self.calendars_at = now
             except (ProviderError, httpx.HTTPError, ValueError, KeyError) as exc:
                 repo.raise_alert(self.conn, "market:calendar", "warning",
                                  f"market calendar failed ({getattr(exc, 'code', type(exc).__name__)})", now)
 
-    def snapshot(self, minute: datetime, kind: str, knowledge: datetime):
+    def snapshot(self, minute: datetime, kind: str, knowledge: datetime) -> bool:
         s = self.settings.scheduler
         boundary = self.cutoff(minute)
         try:
             snap = compute_snapshot(self.conn, self.accounts, self.book, minute, boundary, knowledge, self.compose,
                                     timedelta(seconds=s.stale_after_seconds), timedelta(seconds=s.drop_after_seconds))
-            written = write_snapshot(self.conn, snap, kind, boundary, knowledge, self.clock())
+            written = write_snapshot(self.conn, snap, kind, boundary, self.clock())
         except ReplayRequired:
             log.warning("quote history trimmed for %s; snapshot skipped", minute)
-            return None
-        except ValueError as exc:
-            log.warning("snapshot %s %s not written: %s", kind, minute, exc)
-            return None
+            return False
+        except Exception:
+            log.exception("snapshot %s for %s failed", kind, minute)
+            repo.raise_alert(self.conn, "snapshot", "critical", "snapshot computation failed", self.clock())
+            return False
+        repo.resolve_alert(self.conn, "snapshot", self.clock())
         if written is not None:
             log.info("snapshot %s rev %s %s", kind, written[1], describe(snap))
+        if kind != "timely":
+            return True
         for account_id in snap.totals["missing_accounts"]:
             repo.raise_alert(self.conn, f"missing:{account_id}", "warning", f"account {account_id} missing or "
                              "indeterminate in NAV", self.clock())
         for account_id, state in snap.accounts.items():
             if state["status"] == "fresh" and state.get("nav_quality") != "indeterminate":
                 repo.resolve_alert(self.conn, f"missing:{account_id}", self.clock())
-        return written
+        return True
+
+    def committed(self, minute: datetime) -> bool:
+        return self.conn.execute("SELECT 1 FROM portfolio_snapshots WHERE minute = ? LIMIT 1",
+                                 (iso(minute),)).fetchone() is not None
 
     async def tick(self, state: dict) -> float:
         now = self.clock()
@@ -167,14 +180,21 @@ class Collector:
             self.start_minute(minute)
         boundary = self.cutoff(minute)
         if now >= boundary and minute not in self.snapshotted:
-            self.snapshot(minute, "timely", boundary)
-            self.snapshotted.add(minute)
+            if self.committed(minute):
+                self.snapshotted.add(minute)
+            else:
+                repo.record_gap(self.conn, minute, "skipped", now)
+                if self.snapshot(minute, "timely", boundary):
+                    self.snapshotted.add(minute)
         if state.get("late_at") is None or now - state["late_at"] >= LATE_INTERVAL:
             state["late_at"] = now
             window = timedelta(seconds=self.settings.scheduler.late_window_seconds)
-            for m in sorted(m for m in self.snapshotted if now - m < window):
-                self.snapshot(m, "late", now)
-            self.snapshotted = {m for m in self.snapshotted if now - m < window + timedelta(minutes=1)}
+            for m in sorted(self.snapshotted):
+                if now - m < window:
+                    self.snapshot(m, "late", now)
+                else:
+                    self.snapshot(m, "late", m + window)
+                    self.snapshotted.discard(m)
             self.book.trim(now - BOOK_WINDOW)
             repo.heartbeat(self.conn, "collector", now, {"inflight": sum(not t.done() for t in self.inflight.values())})
         next_minute = minute + timedelta(minutes=1)
@@ -182,13 +202,24 @@ class Collector:
         return max(0.05, (min(targets) - now).total_seconds())
 
     async def run(self) -> None:
-        repo.record_gap(self.conn, minute_floor(self.clock()), "restart", self.clock())
+        now = self.clock()
+        repo.record_gap(self.conn, minute_floor(now), "restart", now)
+        window = timedelta(seconds=self.settings.scheduler.late_window_seconds)
+        self.snapshotted = set(repo.committed_minutes(self.conn, minute_floor(now) - window))
         state: dict = {}
-        while not self.stopping:
-            await self.sleep(await self.tick(state))
-        for task in list(self.inflight.values()) + [self.market_task]:
-            if task is not None:
+        try:
+            while not self.stopping:
+                try:
+                    delay = await self.tick(state)
+                except Exception:
+                    log.exception("collector tick failed")
+                    delay = 1.0
+                await self.sleep(delay)
+        finally:
+            tasks = [t for t in list(self.inflight.values()) + [self.market_task] if t is not None]
+            for task in tasks:
                 task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def serve(config: Path) -> None:

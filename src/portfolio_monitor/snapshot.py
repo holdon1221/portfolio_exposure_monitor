@@ -24,6 +24,7 @@ class Snapshot:
     exposures: dict[str, dict]
     inputs: list[tuple[str, str]]
     accounts: dict[str, dict] = field(default_factory=dict)
+    knowledge_used: datetime | None = None
 
 
 def _price_keys(fetches) -> list[InstrumentKey]:
@@ -44,7 +45,8 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
     states: dict[str, dict] = {}
     fetches = {}
     inputs: list[tuple[str, str]] = [("calculation", CALCULATION_VERSION)]
-    for account in accounts:
+    recorded: list[datetime] = []
+    for account in (a for a in accounts if a.enabled):
         run = repo.latest_successful_run(conn, account.id, boundary, knowledge)
         age = None if run is None else boundary - parse_iso(run["observed_at"])
         if run is None or age > drop_after:
@@ -54,8 +56,11 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
                               "age_seconds": int(age.total_seconds())}
         fetches[account.id] = repo.load_fetch(conn, run["run_id"])
         inputs.append(("run", run["run_id"]))
-    market, refs, stale_quotes = book.market(_price_keys(fetches.values()), boundary, knowledge)
+        recorded.append(parse_iso(run["recorded_at"]))
+    market, refs, stale_quotes, quotes_recorded = book.market(_price_keys(fetches.values()), boundary, knowledge)
     inputs.extend(refs)
+    if quotes_recorded is not None:
+        recorded.append(quotes_recorded)
     classify = classifier_at(conn, boundary, knowledge)
     valuations: dict[str, AccountValuation] = {}
     for account_id, fetch in fetches.items():
@@ -67,41 +72,52 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
         state["unvalued"] = valuation.unvalued
         state["flags"] = valuation.flags
         state["residual_krw"] = sum((r for _, r in valuation.residuals), Decimal(0))
-    inputs.extend(("classification", ref) for ref in sorted(classify.used))
+    for ref in sorted(classify.used):
+        inputs.append(("classification", ref))
+        recorded.append(repo.recorded_at(conn, "classifications", "classification_id", ref))
     missing = sorted(a for a, s in states.items() if s["status"] == "missing")
     indeterminate = sorted(a for a, s in states.items() if s.get("nav_quality") == "indeterminate")
-    complete = not missing and not indeterminate
-    known = [s["nav_krw"] for s in states.values() if s.get("nav_krw") is not None]
+    ratios_defined = not missing and not indeterminate
+    known = [s["nav_krw"] for s in states.values() if s.get("nav_krw") is not None
+             and s.get("nav_quality") != "indeterminate"]
     nav = sum(known, Decimal(0)) if known else None
-    if not complete:
+    if not ratios_defined:
         nav_quality = "partial"
     elif any(s["status"] == "stale" for s in states.values()):
         nav_quality = "stale"
     else:
         nav_quality = max((s["nav_quality"] for s in states.values()), key=QUALITY_ORDER.index, default="exact")
+    complete = ratios_defined and nav_quality == "exact"
     leaves = [leaf for v in valuations.values() for leaf in v.leaves]
     unvalued = [f"{a}:{u}" for a, v in valuations.items() for u in v.unvalued]
-    portfolio = aggregate(leaves, nav, complete, unvalued)
+    portfolio = aggregate(leaves, nav, ratios_defined, unvalued)
     portfolio["accounts"] = states
     portfolio["unvalued"] = unvalued
     exposures = {"*": portfolio}
-    for account_id, v in valuations.items():
-        own_complete = v.nav_krw is not None and states[account_id]["nav_quality"] != "indeterminate"
+    for account_id, state in states.items():
+        if account_id not in valuations:
+            exposures[account_id] = {"status": "missing", "nav": None, "totals": None, "dimensions": {}}
+            continue
+        v = valuations[account_id]
+        own_complete = v.nav_krw is not None and state["nav_quality"] != "indeterminate"
         exposures[account_id] = aggregate(v.leaves, v.nav_krw, own_complete, v.unvalued)
+        exposures[account_id]["status"] = state["status"]
     stale_sources = sorted([f"account:{a}" for a, s in states.items() if s["status"] == "stale"] + stale_quotes)
     t = portfolio["totals"]
     totals = {"nav_krw": nav, "usd_krw": market.fx.get("USD"), "cash": t["cash"], "stablecoins": t["stablecoins"],
               "long": t["long"], "short": t["short"], "net": t["net"], "gross": t["gross"], "nav_quality": nav_quality,
               "completeness": "complete" if complete else "partial", "missing_accounts": missing + indeterminate,
               "stale_sources": stale_sources}
-    return Snapshot(minute, totals, exposures, inputs, states)
+    knowledge_used = max([boundary] + [r for r in recorded if r is not None])
+    return Snapshot(minute, totals, exposures, inputs, states, min(knowledge_used, knowledge))
 
 
-def write_snapshot(conn: sqlite3.Connection, snap: Snapshot, kind: str, boundary: datetime, knowledge: datetime,
+def write_snapshot(conn: sqlite3.Connection, snap: Snapshot, kind: str, boundary: datetime,
                    now: datetime) -> tuple[int, int] | None:
+    knowledge = boundary if kind == "timely" else snap.knowledge_used
     return repo.write_portfolio_revision(conn, snap.minute, kind, boundary, knowledge, now, snap.totals, snap.inputs,
                                          snap.exposures, CALCULATION_VERSION)
 
 
 def describe(snap: Snapshot) -> str:
-    return f"{iso(snap.minute)} nav={snap.totals['nav_krw']} {snap.totals['completeness']}"
+    return f"{iso(snap.minute)} {snap.totals['completeness']} {snap.totals['nav_quality']}"
