@@ -1,0 +1,91 @@
+from __future__ import annotations
+
+from decimal import Decimal
+
+from portfolio_monitor.exposure.lookthrough import CASH, EQUITY, ETF_CASH, NON_RISK, STABLECOINS, UNKNOWN, Leaf
+
+DIMENSIONS = ("asset_class", "sector", "industry_group", "industry", "sub_industry", "entity")
+LEVELS = ("sector", "industry_group", "industry", "sub_industry")
+QUALITY_RANK = {"exact": 0, "estimated": 1, "approximated": 2}
+HUNDRED = Decimal(100)
+ZERO = Decimal(0)
+
+
+def _bucket_key(leaf: Leaf, dimension: str) -> str:
+    c = leaf.classification
+    if dimension == "asset_class":
+        return c.asset_class
+    if dimension == "entity":
+        return leaf.entity
+    if c.asset_class != EQUITY:
+        return c.asset_class
+    label = None
+    for level in LEVELS[: LEVELS.index(dimension) + 1]:
+        value = getattr(c, level)
+        if value is None:
+            return f"{label} / unspecified" if label else f"{EQUITY} / unclassified"
+        label = value
+    return label
+
+
+def _ratio(amount: Decimal, nav: Decimal | None) -> Decimal | None:
+    return None if nav is None or nav <= 0 else amount / nav * HUNDRED
+
+
+def _worst(a: str, b: str) -> str:
+    return a if QUALITY_RANK.get(a, 1) >= QUALITY_RANK.get(b, 1) else b
+
+
+def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool) -> dict:
+    ratio_nav = nav if nav_complete else None
+    risk = [leaf for leaf in leaves if leaf.classification.asset_class not in NON_RISK]
+    long = sum((leaf.exposure for leaf in risk if leaf.exposure > 0), ZERO)
+    short = sum((-leaf.exposure for leaf in risk if leaf.exposure < 0), ZERO)
+    dimensions: dict[str, dict[str, dict]] = {}
+    for dimension in DIMENSIONS:
+        buckets: dict[str, dict] = {}
+        for leaf in risk:
+            b = buckets.setdefault(_bucket_key(leaf, dimension), {"long": ZERO, "short": ZERO, "quality": "exact"})
+            if leaf.exposure > 0:
+                b["long"] += leaf.exposure
+            else:
+                b["short"] -= leaf.exposure
+            b["quality"] = _worst(b["quality"], leaf.quality)
+        for b in buckets.values():
+            b["net"] = b["long"] - b["short"]
+            b["gross"] = b["long"] + b["short"]
+            b["net_pct"] = _ratio(b["net"], ratio_nav)
+            b["gross_pct"] = _ratio(b["gross"], ratio_nav)
+            b["net_pct_of_known"] = _ratio(b["net"], nav)
+            b["gross_pct_of_known"] = _ratio(b["gross"], nav)
+        dimensions[dimension] = buckets
+    total_abs = sum((abs(leaf.exposure) for leaf in risk), ZERO)
+    unknown_abs = sum((abs(leaf.exposure) for leaf in risk if leaf.classification.asset_class == UNKNOWN), ZERO)
+    unclassified_equity = sum((abs(leaf.exposure) for leaf in risk if leaf.classification.asset_class == EQUITY
+                               and leaf.classification.sector is None), ZERO)
+    classified_abs = total_abs - unknown_abs - unclassified_equity
+    return {
+        "nav": nav,
+        "nav_complete": nav_complete,
+        "totals": {
+            "long": long,
+            "short": short,
+            "net": long - short,
+            "gross": long + short,
+            "net_pct": _ratio(long - short, ratio_nav),
+            "gross_pct": _ratio(long + short, ratio_nav),
+            "cash": sum((leaf.exposure for leaf in leaves if leaf.classification.asset_class == CASH), ZERO),
+            "etf_cash": sum((leaf.exposure for leaf in leaves if leaf.classification.asset_class == ETF_CASH), ZERO),
+            "stablecoins": sum((leaf.exposure for leaf in risk if leaf.classification.asset_class == STABLECOINS),
+                               ZERO),
+        },
+        "dimensions": dimensions,
+        "coverage": {
+            "classified_abs": classified_abs,
+            "unknown_abs": unknown_abs,
+            "unclassified_equity_abs": unclassified_equity,
+            "total_abs": total_abs,
+            "ratio": None if total_abs == 0 else classified_abs / total_abs,
+            "partial": not nav_complete,
+        },
+    }
