@@ -1,0 +1,14 @@
+[Unit]
+Description=Load only the portfolio monitor's own nftables table (inet pem)
+Before=pem-collector.service pem-mcp@shinhansec.service pem-mcp@miraeasset.service
+ConditionPathExists=/etc/portfolio-monitor/pem.nft
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/portfolio-monitor/pem.nft
+ExecReload=/usr/sbin/nft -f /etc/portfolio-monitor/pem.nft
+ExecStop=/usr/sbin/nft delete table inet pem
+
+[Install]
+WantedBy=multi-user.target
