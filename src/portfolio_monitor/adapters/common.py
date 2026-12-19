@@ -140,11 +140,14 @@ class ReadOnlyClient:
 
     async def get_limited(self, path: str, max_bytes: int, *, params: dict | None = None,
                           headers: dict | None = None) -> bytes:
+        headers = {**(headers or {}), "Accept-Encoding": "identity"}
         response = await self._client.send(self._build("GET", path, params, headers, None, None), stream=True)
         try:
             if response.is_redirect:
                 raise ProviderError("redirect", f"unexpected redirect from {path}")
             raise_for_status(response)
+            if response.headers.get("content-encoding", "identity").lower() != "identity":
+                raise ProviderError("encoding", f"{path} sent a compressed body")
             chunks, size = [], 0
             async for chunk in response.aiter_bytes():
                 size += len(chunk)

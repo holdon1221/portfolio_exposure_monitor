@@ -179,9 +179,11 @@ def test_cash_placeholders_missing_values_and_forwards():
         b"<netAssets>1000</netAssets>", b"<netAssets>1000</netAssets><cshNotRptdInCorD>7</cshNotRptdInCorD>")
     rows = parse_nport(doc)[1].holdings
     kinds = sorted((h.raw_name, h.kind, h.market_value, h.notional) for h in rows if h.raw_name in
-                   ("FUTURE A", "BOND B", "EUR FORWARD", "Cash not reported in parts C or D"))
+                   ("FUTURE A", "BOND B", "[notional not mapped] EUR FORWARD", "Cash not reported in parts C or D"))
     assert kinds == [("BOND B", "security", D(5), None), ("Cash not reported in parts C or D", "cash", D(7), None),
-                     ("EUR FORWARD", "other", D(-3), None), ("FUTURE A", "derivative", D(5), D(-400))]
+                     ("FUTURE A", "derivative", D(5), D(-400)),
+                     ("[notional not mapped] EUR FORWARD", "derivative", D(-3), D(0))]
+    assert len({h.component_key for h in rows}) == len(rows)
     with pytest.raises(SecError, match="valUSD"):
         parse_nport(DOC.replace(b"<valUSD>50</valUSD>", b""))
 
@@ -233,3 +235,38 @@ def test_rejected_filing_stays_failed(tmp_path):
 def test_effective_time_without_calendar_coverage():
     from portfolio_monitor.etf.sec import effective_for
     assert effective_for(date(2026, 9, 30), []) == (datetime(2026, 10, 1, 4, 0, tzinfo=timezone.utc), "rule")
+
+
+def test_eur_future_without_notional_currency_is_unmapped_and_gaps_are_not_coverage():
+    from portfolio_monitor.etf.sec import effective_for
+    from portfolio_monitor.market.feeds import Session
+    eur = item("EUR FUT", "DE", "2", "0.2", None, None, None, "N/A", deriv=FUTURE).replace(
+        "<curCd>USD</curCd>", "<curCd>EUR</curCd>")
+    rows = parse_nport(DOC.replace(b"</invstOrSecs>", eur.encode() + b"</invstOrSecs>"))[1].holdings
+    assert [h.notional for h in rows if h.raw_name.endswith("EUR FUT")] == [D(0)]
+    sep1 = datetime(2026, 9, 1, 13, 30, tzinfo=timezone.utc)
+    oct20 = datetime(2026, 10, 20, 13, 30, tzinfo=timezone.utc)
+    sessions = [Session(sep1, sep1), Session(oct20, oct20)]
+    assert effective_for(date(2026, 9, 30), sessions) == (datetime(2026, 10, 1, 4, 0, tzinfo=timezone.utc), "rule")
+
+
+def test_ticker_map_with_wrong_shape_is_not_cached():
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        body = {"fields": ["cik", "seriesId", "classId", "symbol"], "data": "junk"} if len(calls) == 1 else \
+            json.loads(TICKERS)
+        return httpx.Response(200, content=json.dumps(body).encode())
+
+    client = SecClient(AGENT, transport=httpx.MockTransport(handler))
+    with pytest.raises(SecError):
+        asyncio.run(client.series_for("IVV"))
+    assert asyncio.run(client.series_for("IVV")) == "S000004310"
+
+
+def test_compressed_bodies_are_rejected():
+    client = SecClient(AGENT, transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, content=b"x", headers={"Content-Encoding": "gzip"})))
+    with pytest.raises(Exception, match="compressed|encoding"):
+        asyncio.run(client.series_for("IVV"))
