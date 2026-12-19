@@ -1,0 +1,31 @@
+[Unit]
+Description=Portfolio Exposure Monitor collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pem
+Group=pem
+SupplementaryGroups=pem-bridge
+ExecStart=/opt/pem/app/.venv/bin/pem-collector --config /etc/portfolio-monitor/config.toml
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/portfolio-monitor
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

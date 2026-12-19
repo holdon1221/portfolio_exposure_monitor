@@ -5,6 +5,7 @@ import asyncio
 import fcntl
 import logging
 import random
+import shutil
 import signal
 import sys
 from collections.abc import Callable
@@ -32,6 +33,7 @@ BOOK_WINDOW = timedelta(minutes=15)
 WARM_WINDOW = timedelta(days=8)
 EPSILON = timedelta(microseconds=1)
 CALENDAR_INTERVAL = timedelta(hours=1)
+DISK_FREE_FRACTION = 0.05
 log = logging.getLogger("portfolio_monitor.collector")
 
 
@@ -172,6 +174,14 @@ class Collector:
                 repo.resolve_alert(self.conn, f"missing:{account_id}", self.clock())
         return True
 
+    def check_disk(self, now: datetime) -> None:
+        usage = shutil.disk_usage(self.settings.data_dir)
+        if usage.free < usage.total * DISK_FREE_FRACTION:
+            repo.raise_alert(self.conn, "disk", "critical",
+                             f"disk free {usage.free * 100 // usage.total}% under data directory", now)
+        else:
+            repo.resolve_alert(self.conn, "disk", now)
+
     def committed(self, minute: datetime) -> bool:
         return self.conn.execute("SELECT 1 FROM portfolio_snapshots WHERE minute = ? LIMIT 1",
                                  (iso(minute),)).fetchone() is not None
@@ -202,6 +212,7 @@ class Collector:
                     self.snapshot(m, "late", m + window - EPSILON)
                     self.snapshotted.discard(m)
             self.book.trim(now - BOOK_WINDOW)
+            self.check_disk(now)
             repo.heartbeat(self.conn, "collector", now, {"inflight": sum(not t.done() for t in self.inflight.values())})
         next_minute = minute + timedelta(minutes=1)
         targets = [t for t in (boundary, next_minute, now + LATE_INTERVAL) if t > now]
