@@ -3,13 +3,15 @@ import base64
 import hashlib
 import hmac
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import httpx
 import pytest
 
-from portfolio_monitor.adapters.common import ReadOnlyClient, guarded_fetch
+from portfolio_monitor.adapters import check_distinct_credentials
+from portfolio_monitor.adapters.common import ReadOnlyClient, Spacing, guarded_fetch
+from portfolio_monitor.config import AccountConfig, ConfigError
 from portfolio_monitor.adapters.okx import OkxAdapter
 from portfolio_monitor.models import FetchStatus, NavQuality
 
@@ -24,11 +26,11 @@ def ok(data):
 
 FIXTURES = {
     "/api/v5/account/balance": ok([{
-        "totalEq": "51000", "uid": "999", "details": [
-            {"ccy": "USDT", "eq": "1000.5", "cashBal": "1000", "upl": "0.5", "liab": "0"},
-            {"ccy": "BTC", "eq": "0.5", "cashBal": "0.5", "upl": "0", "liab": "0"},
-            {"ccy": "ETH", "eq": "0", "cashBal": "0"},
-            {"ccy": "USD", "eq": "20", "cashBal": "20"},
+        "totalEq": "51020.5", "uid": "999", "acctLv": "SECRET-ACCOUNT-1234", "details": [
+            {"ccy": "USDT", "eq": "1000.5", "eqUsd": "1000.5", "cashBal": "1000", "upl": "0.5", "liab": "0"},
+            {"ccy": "BTC", "eq": "0.5", "eqUsd": "50000", "cashBal": "0.5", "upl": "0", "liab": "0"},
+            {"ccy": "ETH", "eq": "0", "eqUsd": "0", "cashBal": "0"},
+            {"ccy": "USD", "eq": "20", "eqUsd": "20", "cashBal": "20"},
         ],
     }]),
     "/api/v5/account/positions": ok([
@@ -43,7 +45,8 @@ FIXTURES = {
         {"instType": "OPTION", "instId": "BTC-USD-261225-120000-C", "posId": "5", "posSide": "net", "pos": "1",
          "mgnMode": "cross", "markPx": "0.01", "notionalUsd": "1000", "deltaBS": "0.004", "ccy": "BTC"},
         {"instType": "MARGIN", "instId": "BTC-USDT", "posId": "6", "posSide": "net", "pos": "0.1",
-         "mgnMode": "cross", "markPx": "100000", "ccy": "BTC"},
+         "mgnMode": "cross", "markPx": "100000", "ccy": "USDT", "posCcy": "BTC", "liab": "-10000",
+         "liabCcy": "USDT"},
     ]),
     "/api/v5/asset/balances": ok([{"ccy": "USDC", "bal": "250", "availBal": "250", "frozenBal": "0"},
                                   {"ccy": "BTC", "bal": "0.01"}]),
@@ -83,9 +86,10 @@ class Recorder:
         return httpx.Response(200, json=FIXTURES[path])
 
 
-def make(recorder):
-    adapter = OkxAdapter(ACC, CREDS, transport=httpx.MockTransport(recorder), clock=lambda: NOW)
+def make(recorder, clock=lambda: NOW):
+    adapter = OkxAdapter(ACC, CREDS, transport=httpx.MockTransport(recorder), clock=clock)
     adapter.spacing.min_interval = 0
+    adapter.public_spacing = Spacing(0)
     return adapter
 
 
@@ -139,7 +143,8 @@ def test_balances_and_nav_source():
         "funding:BTC": Decimal("0.01"),
         "earn:savings:USDT": Decimal("300"),
     }
-    assert fetch.detail["valuation_components"]["earn"] == "300"
+    assert fetch.detail["valuation_components"]["earn"] == Decimal("300")
+    assert fetch.detail["reconciliation"] == {"valuation_components_sum": True, "trading_eq_usd_sum": True}
 
 
 def test_position_signs_in_net_and_hedge_mode():
@@ -183,8 +188,10 @@ def test_specs_are_cached_between_fetches():
 def test_raw_payloads_are_redacted():
     fetch = run(make(Recorder()))
     raw = next(r for r in fetch.raw if r.endpoint == "/api/v5/account/balance")
-    assert raw.payload["data"][0]["uid"] == "[redacted]"
-    assert "test-key" not in json.dumps([r.payload for r in fetch.raw])
+    assert "uid" not in raw.payload["data"][0] and "acctLv" not in raw.payload["data"][0]
+    text = json.dumps([r.payload for r in fetch.raw])
+    assert "test-key" not in text and "SECRET-ACCOUNT-1234" not in text and "999" not in text
+    assert raw.payload["data"][0]["details"][0]["eq"] == "1000.5"
 
 
 @pytest.mark.parametrize("response,status,code", [
@@ -197,6 +204,12 @@ def test_raw_payloads_are_redacted():
     (lambda r: httpx.Response(500, text="oops"), FetchStatus.FAILED, "http_500"),
     (lambda r: httpx.Response(200, text="not json"), FetchStatus.PARSE_FAILED, "invalid_json"),
     (lambda r: httpx.Response(302, headers={"location": "https://example.com"}), FetchStatus.FAILED, "redirect"),
+    (lambda r: httpx.Response(200, json={"code": "50004", "msg": "timeout", "data": []}),
+     FetchStatus.TIMEOUT, "okx_50004"),
+    (lambda r: httpx.Response(200, json={"code": "key=abc secret", "msg": "x", "data": []}),
+     FetchStatus.FAILED, "okx_unexpected"),
+    (lambda r: httpx.Response(200, json=[1, 2]), FetchStatus.PARSE_FAILED, "unexpected_shape"),
+    (lambda r: httpx.Response(200, json={"code": "0", "data": ["x"]}), FetchStatus.PARSE_FAILED, "unexpected_shape"),
 ])
 def test_errors_never_produce_balances(response, status, code):
     fetch = run(make(Recorder({"/api/v5/finance/savings/balance": response})))
@@ -221,7 +234,7 @@ def test_timeout_is_reported():
 
 
 def test_read_only_client_rejects_unlisted_method():
-    client = ReadOnlyClient("https://example.invalid", {("GET", "/a", None)})
+    client = ReadOnlyClient("https://example.invalid", {("GET", "/a", None)}, ["https://example.invalid"])
     with pytest.raises(PermissionError):
         asyncio.run(client.request("POST", "/a"))
     with pytest.raises(PermissionError):
@@ -236,3 +249,76 @@ def test_probe_summary_hides_values_by_default():
     assert "52000.12" not in text and "1000.5" not in text
     assert summarize(fetch, show_values=False)["positions_by_kind"]["swap"] == 4
     assert "52000.12" in json.dumps(summarize(fetch, show_values=True), default=str)
+
+
+def test_reconciliation_mismatch_is_indeterminate():
+    bad = json.loads(json.dumps(FIXTURES["/api/v5/asset/asset-valuation"]))
+    bad["data"][0]["details"]["trading"] = "40000"
+    fetch = run(make(Recorder({"/api/v5/asset/asset-valuation": lambda r: httpx.Response(200, json=bad)})))
+    assert fetch.status is FetchStatus.OK and fetch.nav_quality is NavQuality.INDETERMINATE
+    assert fetch.detail["reconciliation"]["valuation_components_sum"] is False
+
+
+def test_trading_eq_must_sum_to_total_eq():
+    bad = json.loads(json.dumps(FIXTURES["/api/v5/account/balance"]))
+    bad["data"][0]["totalEq"] = "60000"
+    fetch = run(make(Recorder({"/api/v5/account/balance": lambda r: httpx.Response(200, json=bad)})))
+    assert fetch.nav_quality is NavQuality.INDETERMINATE
+
+
+def test_non_finite_numbers_are_parse_failures():
+    bad = json.loads(json.dumps(FIXTURES["/api/v5/asset/asset-valuation"]))
+    bad["data"][0]["totalBal"] = "NaN"
+    fetch = run(make(Recorder({"/api/v5/asset/asset-valuation": lambda r: httpx.Response(200, json=bad)})))
+    assert fetch.status is FetchStatus.PARSE_FAILED and fetch.equity_reported is None
+
+
+def test_missing_contract_spec_fails_whole_fetch():
+    rec = Recorder({"/api/v5/public/instruments": lambda r: httpx.Response(200, json=ok([]))})
+    fetch = run(make(rec))
+    assert fetch.status is FetchStatus.PARSE_FAILED and fetch.error_code == "missing_contract_spec"
+    assert fetch.positions == []
+
+
+def test_spec_cache_is_replaced_after_ttl():
+    clock = {"now": NOW}
+    rec = Recorder()
+    adapter = make(rec, clock=lambda: clock["now"])
+    run(adapter)
+    changed = json.loads(json.dumps(INSTRUMENTS["SWAP"]))
+    changed["data"] = [dict(i, ctVal="0.001") if i["instId"] == "BTC-USDT-SWAP" else i for i in changed["data"]]
+    rec.overrides["/api/v5/public/instruments"] = lambda r: httpx.Response(
+        200, json=changed if r.url.params["instType"] == "SWAP" else INSTRUMENTS[r.url.params["instType"]])
+    clock["now"] = NOW + timedelta(hours=25)
+    fetch = asyncio.run(guarded_fetch(ACC, 10, adapter.fetch, now=lambda: clock["now"]))
+    by_key = {p.position_key: p for p in fetch.positions}
+    assert by_key["pos:1"].extra["spec"]["ctVal"] == "0.001"
+
+
+def test_margin_leg_keeps_position_and_liability_currency():
+    fetch = run(make(Recorder()))
+    leg = next(p for p in fetch.positions if p.position_key == "pos:6")
+    assert leg.currency == "BTC"
+    assert (leg.extra["liab"], leg.extra["liabCcy"]) == ("-10000", "USDT")
+
+
+def test_base_url_must_be_allowed_https_origin():
+    for url in ("https://evil.example", "http://www.okx.com", "https://www.okx.com/proxy"):
+        with pytest.raises(ValueError):
+            OkxAdapter(ACC, dict(CREDS, base_url=url))
+    OkxAdapter(ACC, dict(CREDS, base_url="https://my.okx.com"))
+
+
+def test_api_id_header_must_match():
+    client = ReadOnlyClient("https://x.example", {("POST", "/a", "kt00018")}, ["https://x.example"])
+    with pytest.raises(PermissionError):
+        asyncio.run(client.request("POST", "/a", api_id="kt00018", headers={"api-id": "kt99999"}))
+
+
+def test_okx_accounts_need_distinct_keys():
+    a = AccountConfig(id=ACC, provider="okx", type="main", label="Main", secret="m")
+    b = AccountConfig(id="44444444-4444-4444-8444-444444444444", provider="okx", type="sub", label="Sub1",
+                      secret="s1")
+    check_distinct_credentials([a, b], {"m": {"api_key": "k1"}, "s1": {"api_key": "k2"}})
+    with pytest.raises(ConfigError):
+        check_distinct_credentials([a, b], {"m": {"api_key": "k1"}, "s1": {"api_key": "k1"}})

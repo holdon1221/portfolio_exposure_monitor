@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from urllib.parse import urlsplit
 
 import httpx
 
 from portfolio_monitor.models import AccountFetch, FetchStatus, utc_now
 
-REDACTED = "[redacted]"
+CODE_RE = re.compile(r"^[0-9]{1,8}$")
 
 
 class ProviderError(Exception):
@@ -32,25 +35,53 @@ class ParseError(ProviderError):
     status = FetchStatus.PARSE_FAILED
 
 
+class ProviderTimeout(ProviderError):
+    status = FetchStatus.TIMEOUT
+
+
+def provider_code(prefix: str, raw) -> str:
+    text = str(raw)
+    return f"{prefix}_{text}" if CODE_RE.match(text) else f"{prefix}_unexpected"
+
+
+def num(value, field: str = "value") -> Decimal:
+    try:
+        result = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        raise ParseError("bad_number", field) from None
+    if not result.is_finite():
+        raise ParseError("bad_number", field)
+    return result
+
+
+def opt_num(value, field: str = "value") -> Decimal | None:
+    if value is None or value == "":
+        return None
+    return num(value, field)
+
+
 class Spacing:
     def __init__(self, min_interval: float):
         self.min_interval = min_interval
         self._next = 0.0
-        self._lock = asyncio.Lock()
 
     async def wait(self) -> None:
-        async with self._lock:
-            now = time.monotonic()
-            if self._next > now:
-                await asyncio.sleep(self._next - now)
-            self._next = max(now, self._next) + self.min_interval
+        now = time.monotonic()
+        slot = max(now, self._next)
+        self._next = slot + self.min_interval
+        if slot > now:
+            await asyncio.sleep(slot - now)
 
 
 class ReadOnlyClient:
-    def __init__(self, base_url: str, allow: Iterable[tuple[str, str, str | None]], timeout: float = 30.0,
-                 transport: httpx.AsyncBaseTransport | None = None):
+    def __init__(self, base_url: str, allow: Iterable[tuple[str, str, str | None]], origins: Iterable[str],
+                 timeout: float = 30.0, transport: httpx.AsyncBaseTransport | None = None):
+        parts = urlsplit(base_url)
+        self.origin = f"{parts.scheme}://{parts.netloc}"
+        if parts.scheme != "https" or self.origin not in set(origins) or parts.path not in ("", "/"):
+            raise ValueError(f"base URL is not an allowed HTTPS origin: {base_url}")
         self.allow = frozenset(allow)
-        self._client = httpx.AsyncClient(base_url=base_url, timeout=timeout, transport=transport,
+        self._client = httpx.AsyncClient(base_url=self.origin, timeout=timeout, transport=transport,
                                          follow_redirects=False)
 
     def check(self, method: str, path: str, api_id: str | None = None) -> None:
@@ -60,7 +91,12 @@ class ReadOnlyClient:
     async def request(self, method: str, path: str, *, params: dict | None = None, headers: dict | None = None,
                       content: bytes | None = None, api_id: str | None = None) -> httpx.Response:
         self.check(method, path, api_id)
-        response = await self._client.request(method.upper(), path, params=params, headers=headers, content=content)
+        if (headers or {}).get("api-id") != api_id:
+            raise PermissionError("api-id header does not match the allowlisted api_id")
+        request = self._client.build_request(method.upper(), path, params=params, headers=headers, content=content)
+        if f"{request.url.scheme}://{request.url.netloc.decode()}" != self.origin or request.url.path != path:
+            raise PermissionError("request URL does not match the allowed origin and path")
+        response = await self._client.send(request)
         if response.is_redirect:
             raise ProviderError("redirect", f"unexpected redirect from {path}")
         if response.status_code == 429:
@@ -75,11 +111,11 @@ class ReadOnlyClient:
         await self._client.aclose()
 
 
-def redact(value, keys: frozenset[str]):
+def prune(value, keep: frozenset[str]):
     if isinstance(value, dict):
-        return {k: REDACTED if k in keys else redact(v, keys) for k, v in value.items()}
+        return {k: prune(v, keep) for k, v in value.items() if k in keep}
     if isinstance(value, list):
-        return [redact(v, keys) for v in value]
+        return [prune(v, keep) for v in value]
     return value
 
 
@@ -98,6 +134,6 @@ async def guarded_fetch(account_id: str, timeout: float, fetch: Callable[[dateti
         status, code = FetchStatus.FAILED, f"transport_{type(exc).__name__}"
     except PermissionError:
         status, code = FetchStatus.FAILED, "allowlist_violation"
-    except (KeyError, ValueError, TypeError, ArithmeticError) as exc:
+    except (LookupError, ValueError, TypeError, AttributeError, ArithmeticError) as exc:
         status, code = FetchStatus.PARSE_FAILED, f"parse_{type(exc).__name__}"
     return AccountFetch(account_id=account_id, status=status, requested_at=requested_at, error_code=code)
