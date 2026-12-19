@@ -78,17 +78,18 @@ def symbol(key: InstrumentKey) -> str:
     return f"{key.kind}:{key.venue}:{key.symbol}"
 
 
-def unknown_leaf(account: str, entity: str, value: Decimal, path: tuple[str, ...], reason: str) -> Leaf:
-    return Leaf(account, entity, Classification(UNKNOWN), value, "estimated", path, reason)
+def unknown_leaf(account: str, entity: str, value: Decimal, path: tuple[str, ...], reason: str,
+                 quality: str = "estimated") -> Leaf:
+    return Leaf(account, entity, Classification(UNKNOWN), value, worst(quality, "estimated"), path, reason)
 
 
 def classified_leaf(account: str, key: InstrumentKey, cls: Classification | None, value: Decimal, quality: str,
                     path: tuple[str, ...]) -> Leaf:
     entity = (cls.entity if cls and cls.entity else None) or symbol(key)
     if cls is None:
-        return unknown_leaf(account, entity, value, path, "unclassified")
+        return unknown_leaf(account, entity, value, path, "unclassified", quality)
     if cls.fund:
-        return unknown_leaf(account, entity, value, path, "holdings_missing")
+        return unknown_leaf(account, entity, value, path, "holdings_missing", quality)
     return Leaf(account, entity, cls, value, quality, path)
 
 
@@ -110,11 +111,16 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
         out.leaves.append(classified_leaf(account, key, classify(key), value, quality, here))
         return out
     if symbol(key) in path or len(path) >= MAX_DEPTH:
-        out.leaves.append(unknown_leaf(account, symbol(key), value, here, "cycle"))
+        out.leaves.append(unknown_leaf(account, symbol(key), value, here, "cycle", quality))
         return out
     disclosed_derivatives = any(c.kind == "derivative" for c in composition.components)
     approximated = composition.multiple is not None and not disclosed_derivatives
     scale = composition.multiple if approximated else ONE
+    base_return = composition.fund_return
+    if approximated and not base_return:
+        weights = sum((c.weight for c in composition.components), ZERO)
+        base_return = sum((c.weight * (c.price_return or ONE) for c in composition.components), ZERO) / weights \
+            if weights else None
     physical = ZERO
     for component in composition.components:
         exact_value = None if approximated else _per_share(composition, component, shares)
@@ -123,9 +129,9 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
             child_shares = shares * component.quantity / composition.shares_outstanding
         else:
             drift = ONE
-            if not approximated and composition.fund_return:
+            if base_return:
                 r_c = ONE if component.corporate_action or component.price_return is None else component.price_return
-                drift = r_c / composition.fund_return
+                drift = r_c / base_return
             child = value * scale * component.weight * drift
             child_quality = worst(quality, "approximated" if approximated else "estimated")
             child_shares = None
@@ -139,12 +145,13 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
             continue
         if component.kind == "derivative":
             if component.mtm_weight is not None:
-                physical += value * component.mtm_weight
+                physical += value * component.mtm_weight / (composition.fund_return or ONE)
         else:
             physical += child
     uncovered = value * max(ZERO, ONE - composition.coverage)
     if uncovered:
-        out.leaves.append(unknown_leaf(account, symbol(key), uncovered, here, "holdings_incomplete"))
+        out.leaves.append(unknown_leaf(account, symbol(key), uncovered, here, "holdings_incomplete",
+                                       "approximated" if approximated else quality))
     if not approximated:
         residual = value - physical - uncovered
         if residual:
