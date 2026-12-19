@@ -272,10 +272,10 @@ index 0000000..50e8030
 +}
 diff --git a/tests/request-policy-browser.test.mjs b/tests/request-policy-browser.test.mjs
 new file mode 100644
-index 0000000..26a80b2
+index 0000000..78b6170
 --- /dev/null
 +++ b/tests/request-policy-browser.test.mjs
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,86 @@
 +import assert from "node:assert/strict";
 +import { execFileSync } from "node:child_process";
 +import { mkdtempSync, readFileSync } from "node:fs";
@@ -308,8 +308,9 @@ index 0000000..26a80b2
 +        fetch("/denied-api", { method: "POST", body: "x" }).catch(() => {});
 +        try { new WebSocket("wss://" + location.host + "/ws"); } catch (e) {}
 +        window.swResult = navigator.serviceWorker
-+          ? navigator.serviceWorker.register("/sw.js").then(() => "registered", () => "rejected")
-+          : Promise.resolve("unavailable");
++          ? navigator.serviceWorker.register("/sw.js").catch(() => null)
++              .then(() => navigator.serviceWorker.getRegistrations()).then((r) => r.length)
++          : Promise.resolve(0);
 +      </script>`);
 +    } else if (req.url === "/redirect-denied") {
 +      res.writeHead(302, { location: "/denied.html" }).end();
@@ -339,7 +340,7 @@ index 0000000..26a80b2
 +    await page.goto(`${origin}/allowed.html`);
 +    const sw = await page.evaluate(() => window.swResult);
 +    await page.waitForTimeout(500);
-+    assert.notEqual(sw, "registered");
++    assert.equal(sw, 0);
 +    assert.ok(hits.includes("GET /allowed.html"));
 +    assert.ok(!hits.some((h) => /denied|sw\.js/.test(h)), hits.join(","));
 +    assert.deepEqual(upgrades, []);
