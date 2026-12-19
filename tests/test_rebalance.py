@@ -437,3 +437,10 @@ def test_cash_rows_do_not_block_deletion_proof():
     changes = {"additions": [], "deletions": [{"instrument": "stock:US:BBB"}], "weights": []}
     held = {"stock:US:AAA": D("0.9"), "cash:USD": D("0.1")}
     assert match_version(changes, {"version_id": 1, "source_kind": "issuer_full"}, held)[0] == "confirmed"
+
+
+def test_unknown_weight_is_incomplete_not_zero():
+    from portfolio_monitor.etf.rebalance import match_version
+    changes = {"additions": [], "deletions": [], "weights": [{"instrument": "stock:US:AAA", "weight": "0"}]}
+    held = {"stock:US:AAA": None}
+    assert match_version(changes, {"version_id": 1, "source_kind": "issuer_full"}, held)[0] == "incomplete"
