@@ -9,6 +9,7 @@ from pathlib import Path
 
 from portfolio_monitor.classification.taxonomy import Taxonomy, TaxonomyError
 from portfolio_monitor.exposure.lookthrough import CASH, CRYPTO, EQUITY, OTHER, STABLECOINS, Classification
+from portfolio_monitor.market.feeds import sector_path
 from portfolio_monitor.models import InstrumentKey, parse_iso
 from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.db import write_tx
@@ -18,6 +19,8 @@ STABLECOIN_CODES = frozenset({"USDT", "USDC", "DAI", "FDUSD", "TUSD", "USDE", "P
 FIAT_CODES = frozenset({"KRW", "USD", "EUR", "JPY", "GBP", "CNY", "HKD", "SGD", "AUD", "CAD", "CHF"})
 ASSET_CLASSES = frozenset({EQUITY, OTHER, "Fixed Income", "Commodities"})
 DEFAULT_OVERRIDES = Path(__file__).with_name("overrides.toml")
+DEFAULT_TOSS_MAPPING = Path(__file__).with_name("toss_sectors.toml")
+VENUE_MARKETS = {"XKRX": "KR", "US": "US"}
 
 
 def rule_classification(key: InstrumentKey) -> Classification | None:
@@ -117,3 +120,54 @@ def refresh_queue(conn: sqlite3.Connection, keys: list[InstrumentKey], classify:
             resolved.append(instrument)
     repo.dequeue_resolved(conn, resolved)
     return missing
+
+
+def load_toss_mapping(taxonomy: Taxonomy, path: Path = DEFAULT_TOSS_MAPPING) -> dict[str, str | None]:
+    with path.open("rb") as fh:
+        data = tomllib.load(fh)
+    mapping = {}
+    for item in data.get("sector", []):
+        target = item.get("sub_industry")
+        if target is not None:
+            taxonomy.path(target)
+        mapping[item["path"]] = target
+    return mapping
+
+
+
+def toss_rows(taxonomy: Taxonomy, sectors: dict, members: dict, mapping: dict, held: list[InstrumentKey],
+              now: datetime) -> tuple[dict, dict]:
+    rows, problems = {}, {}
+    for key in held:
+        market = VENUE_MARKETS.get(key.venue)
+        if key.kind != "stock" or market is None:
+            continue
+        paths = sorted(sector_path(sectors, sid) for sid in members.get((market, key.symbol), ()))
+        if not paths:
+            problems[key] = "not_in_toss_sectors"
+            continue
+        unknown = [p for p in paths if p not in mapping]
+        targets = {mapping[p] for p in paths if p in mapping and mapping[p] is not None}
+        if unknown:
+            problems[key] = "unmapped_toss_sector"
+        elif len(targets) > 1:
+            problems[key] = "conflicting_toss_sectors"
+        elif not targets:
+            problems[key] = "toss_sector_outside_taxonomy"
+        else:
+            rows[key] = classification_row(taxonomy, EQUITY, "toss", now, Decimal("0.8"), targets.pop(),
+                                           evidence={"toss_sectors": paths})
+    return rows, problems
+
+
+def sync_toss(conn: sqlite3.Connection, rows: dict, problems: dict, now: datetime) -> int:
+    written = 0
+    with write_tx(conn):
+        current = repo.latest_by_source(conn, "toss")
+        for key, row in rows.items():
+            if not _same(current.get((key.kind, key.venue, key.symbol)), row):
+                repo.insert_classification_row(conn, repo.instrument_id(conn, key, now), row, now)
+                written += 1
+    for key, reason in problems.items():
+        repo.enqueue_unclassified(conn, repo.instrument_id(conn, key, now), reason, now)
+    return written

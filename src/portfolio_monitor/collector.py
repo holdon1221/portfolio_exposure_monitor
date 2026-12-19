@@ -19,14 +19,15 @@ import httpx
 from portfolio_monitor.adapters import build_adapter, check_distinct_credentials
 from portfolio_monitor.adapters.common import ProviderError, guarded_fetch
 from portfolio_monitor.adapters.toss import TossAdapter
-from portfolio_monitor.classification.resolver import load_overrides, sync_overrides
+from portfolio_monitor.classification.resolver import load_overrides, load_toss_mapping, sync_overrides, sync_toss, \
+    toss_rows
 from portfolio_monitor.classification.taxonomy import load_taxonomy
 from portfolio_monitor.etf.rebalance import load_rules, maintain as maintain_rebalance
 from portfolio_monitor.etf.sec import USER_AGENT_ENV, SecClient, SecError, collect, user_agent
 from portfolio_monitor.etf.versions import component_keys, load_registry, sync_registry
 from portfolio_monitor.config import AccountConfig, ConfigError, Settings, load_secrets, load_settings
 from portfolio_monitor.market.book import QuoteBook, ReplayRequired
-from portfolio_monitor.market.feeds import PublicFeeds, toss_prices, toss_sessions, toss_usd_krw
+from portfolio_monitor.market.feeds import PublicFeeds, toss_prices, toss_sectors, toss_sessions, toss_usd_krw
 from portfolio_monitor.models import AccountFetch, FetchStatus, iso, minute_floor, parse_iso, utc_now
 from portfolio_monitor.snapshot import compute_snapshot, describe, write_snapshot
 from portfolio_monitor.storage import repo
@@ -41,6 +42,7 @@ CALENDAR_INTERVAL = timedelta(hours=1)
 DISK_FREE_FRACTION = 0.05
 RESIDUAL_TOLERANCE = Decimal("0.01")
 SEC_INTERVAL = timedelta(hours=6)
+SECTOR_INTERVAL = timedelta(hours=24)
 log = logging.getLogger("portfolio_monitor.collector")
 
 
@@ -75,6 +77,9 @@ class Collector:
         self.snapshotted: set[datetime] = set()
         self.calendars_at: datetime | None = None
         self.rebalance_at: datetime | None = None
+        self.sectors_at: datetime | None = None
+        self.taxonomy = load_taxonomy()
+        self.toss_mapping = load_toss_mapping(self.taxonomy)
         self.sec_at: datetime | None = None
         self.sec: SecClient | None = None
         self.registry = load_registry()
@@ -159,6 +164,18 @@ class Collector:
             except (ProviderError, httpx.HTTPError, ValueError, KeyError) as exc:
                 repo.raise_alert(self.conn, "market:calendar", "warning",
                                  f"market calendar failed ({getattr(exc, 'code', type(exc).__name__)})", now)
+        if self.toss_market is not None and (self.sectors_at is None or now - self.sectors_at >= SECTOR_INTERVAL):
+            self.sectors_at = now
+            try:
+                sectors, members = await toss_sectors(self.toss_market)
+                held = sorted(repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now),
+                              key=lambda k: (k.kind, k.venue, k.symbol))
+                rows, problems = toss_rows(self.taxonomy, sectors, members, self.toss_mapping, held, now)
+                sync_toss(self.conn, rows, problems, now)
+                repo.resolve_alert(self.conn, "classification:toss", now)
+            except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError, sqlite3.Error) as exc:
+                repo.raise_alert(self.conn, "classification:toss", "warning",
+                                 f"Toss sector classification failed ({getattr(exc, 'code', type(exc).__name__)})", now)
         if self.rebalance_at is None or now - self.rebalance_at >= CALENDAR_INTERVAL:
             try:
                 maintain_rebalance(self.conn, self.rules, self.clock())
