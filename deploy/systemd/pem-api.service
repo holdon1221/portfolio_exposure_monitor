@@ -3,9 +3,9 @@ Description=Portfolio Exposure Monitor read-only API and PWA
 After=network-online.target
 
 [Service]
-User=pem
+User=pem-api
 Group=pem
-ExecStart=/opt/pem/app/.venv/bin/pem-api --config /etc/portfolio-monitor/config.toml --port 8787
+ExecStart=/opt/pem/app/.venv/bin/pem-api --config /etc/portfolio-monitor/api.toml --port 8787
 Restart=always
 RestartSec=5
 UMask=0077
@@ -24,6 +24,7 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 IPAddressDeny=any
 IPAddressAllow=localhost
 ReadWritePaths=/var/lib/portfolio-monitor
+InaccessiblePaths=-/etc/portfolio-monitor/secrets.toml -/etc/portfolio-monitor/backup.key -/etc/portfolio-monitor/collector.env -/var/lib/portfolio-monitor/backups
 CapabilityBoundingSet=
 SystemCallArchitectures=native
 

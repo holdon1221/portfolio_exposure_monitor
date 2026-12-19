@@ -1,7 +1,8 @@
 [Unit]
 Description=Portfolio Exposure Monitor collector
-After=network-online.target
+After=network-online.target pem-egress-connect.service
 Wants=network-online.target
+Requires=pem-egress-connect.service
 
 [Service]
 User=pem
@@ -24,6 +25,8 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
 ReadWritePaths=/var/lib/portfolio-monitor
 CapabilityBoundingSet=
 SystemCallArchitectures=native
