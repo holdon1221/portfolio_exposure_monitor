@@ -7,8 +7,8 @@ import json
 import re
 import sqlite3
 import sys
-from datetime import date, datetime, timezone
-from decimal import Decimal, InvalidOperation
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 
 from portfolio_monitor.config import ConfigError, load_settings
@@ -24,6 +24,7 @@ KINDS = ("security", "derivative", "cash", "other")
 KEY_RE = re.compile(r"[A-Za-z0-9_.:/ -]{1,64}")
 INSTRUMENT_RE = re.compile(r"([a-z_]{1,16}):([A-Z0-9_]{1,16}):([A-Za-z0-9_.\-/]{1,32})")
 CURRENCY_RE = re.compile(r"[A-Z]{3,5}")
+NUMBER_RE = re.compile(r"[+-]?\d{1,18}(\.\d{1,12})?")
 MAX_ROWS = 20000
 MAX_BYTES = 16 * 1024 * 1024
 
@@ -35,13 +36,9 @@ class HoldingsFileError(ValueError):
 def number(text: str | None, field: str, line: int) -> Decimal | None:
     if text is None or text.strip() == "":
         return None
-    try:
-        value = Decimal(text.strip())
-    except InvalidOperation:
-        raise HoldingsFileError(f"line {line}: {field} is not a number") from None
-    if not value.is_finite():
-        raise HoldingsFileError(f"line {line}: {field} is not finite")
-    return value
+    if not NUMBER_RE.fullmatch(text.strip()):
+        raise HoldingsFileError(f"line {line}: {field} is not a plain decimal number")
+    return Decimal(text.strip())
 
 
 def instrument(text: str, line: int) -> InstrumentKey | None:
@@ -61,6 +58,14 @@ def currency(text: str | None, field: str, line: int) -> str | None:
     return text.strip()
 
 
+def read_limited(path: Path) -> bytes:
+    with path.open("rb") as fh:
+        data = fh.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise HoldingsFileError("file too large")
+    return data
+
+
 def parse_holdings(data: bytes) -> list[Holding]:
     if len(data) > MAX_BYTES:
         raise HoldingsFileError("file too large")
@@ -68,11 +73,13 @@ def parse_holdings(data: bytes) -> list[Holding]:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise HoldingsFileError("file is not UTF-8") from None
+    if '"' in text:
+        raise HoldingsFileError("double quotes are not allowed; names must not contain commas or quotes")
     reader = csv.DictReader(io.StringIO(text, newline=""), strict=True)
-    if tuple(reader.fieldnames or ()) != COLUMNS:
-        raise HoldingsFileError(f"header must be exactly: {','.join(COLUMNS)}")
     holdings = []
     try:
+        if tuple(reader.fieldnames or ()) != COLUMNS:
+            raise HoldingsFileError(f"header must be exactly: {','.join(COLUMNS)}")
         for row in reader:
             line = reader.line_num
             if None in row or any(v is None for v in row.values()):
@@ -98,26 +105,30 @@ def parse_holdings(data: bytes) -> list[Holding]:
     return holdings
 
 
-def latest_sessions(conn: sqlite3.Connection, etf: InstrumentKey, knowledge: datetime) -> list[Session]:
+def covering_sessions(conn: sqlite3.Connection, etf: InstrumentKey, as_of: date,
+                      knowledge: datetime) -> list[Session]:
     market = VENUE_MARKET.get(etf.venue)
     if market is None:
         return []
-    row = conn.execute("""SELECT sessions FROM calendar_versions WHERE market = ? AND recorded_at <= ?
-                          ORDER BY recorded_at DESC, version_id DESC LIMIT 1""",
-                       (market, iso(knowledge))).fetchone()
-    if row is None:
-        return []
-    return [Session(parse_iso(s), parse_iso(e)) for s, e in json.loads(row["sessions"])]
+    after = datetime.combine(as_of + timedelta(days=1), time(0), timezone.utc)
+    rows = conn.execute("""SELECT sessions FROM calendar_versions WHERE market = ? AND recorded_at <= ?
+                           ORDER BY recorded_at DESC, version_id DESC""", (market, iso(knowledge))).fetchall()
+    for row in rows:
+        sessions = [Session(parse_iso(s), parse_iso(e)) for s, e in json.loads(row["sessions"])]
+        if sessions and min(s.start for s in sessions) <= after:
+            return sessions
+    return []
 
 
 def import_file(conn: sqlite3.Connection, etf: InstrumentKey, path: Path, as_of: date, source_kind: str,
                 now: datetime, **fund) -> tuple[int | None, str]:
     if source_kind not in SOURCE_KINDS:
         raise HoldingsFileError(f"source kind must be one of {', '.join(SOURCE_KINDS)}")
-    parsed = Parsed(as_of, source_kind, parse_holdings(path.read_bytes()), fund.get("fund_net_assets"),
+    parsed = Parsed(as_of, source_kind, parse_holdings(read_limited(path)), fund.get("fund_net_assets"),
                     fund.get("shares_outstanding"), fund.get("fund_close"), fund.get("currency"),
                     fund.get("multiple"), fund.get("published_at"), fund.get("effective_at"))
-    return store_version(conn, etf, parsed, fund.get("source_url"), now, latest_sessions(conn, etf, now), now)
+    return store_version(conn, etf, parsed, fund.get("source_url"), now, covering_sessions(conn, etf, as_of, now),
+                         now)
 
 
 def _time(text: str | None) -> datetime | None:
@@ -158,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
         version, status = import_file(conn, etf, args.file, args.as_of, args.source_kind,
                                       datetime.now(timezone.utc), **fund)
         conn.close()
-    except (HoldingsFileError, ConfigError, OSError, ValueError, sqlite3.Error) as exc:
+    except (HoldingsFileError, ConfigError, OSError, ValueError, ArithmeticError, sqlite3.Error) as exc:
         print(f"import error: {exc}", file=sys.stderr)
         return 2
     print(f"version {version}: {status}")

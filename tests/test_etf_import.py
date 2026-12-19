@@ -9,7 +9,8 @@ from portfolio_monitor.auth import hash_password
 from portfolio_monitor.etf.importer import COLUMNS, HoldingsFileError, import_file, main, parse_holdings
 from portfolio_monitor.etf.versions import Composer, Holding, Parsed, store_version
 from portfolio_monitor.exposure.valuation import Market
-from portfolio_monitor.market.feeds import Session
+from portfolio_monitor.market.book import QuoteBook
+from portfolio_monitor.snapshot import compute_snapshot, write_snapshot
 from portfolio_monitor.models import InstrumentKey as K, iso
 from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.db import connect, migrate
@@ -42,8 +43,12 @@ def test_parses_normalized_csv():
 
 @pytest.mark.parametrize("body, message", [
     ("a,b\n1,2\n", "header"),
-    (f"{HEADER}\nAAA,security,,x,,,,,,,\n", "quantity is not a number"),
-    (f"{HEADER}\nAAA,security,,NaN,,,,,,,\n", "not finite"),
+    (f"{HEADER}\nAAA,security,,x,,,,,,,\n", "quantity is not a plain decimal"),
+    (f"{HEADER}\nAAA,security,,NaN,,,,,,,\n", "plain decimal"),
+    (f"{HEADER}\nAAA,security,,1E+9999,,,,,,,\n", "plain decimal"),
+    (f"{HEADER}\nAAA,security,,1_000,,,,,,,\n", "plain decimal"),
+    ('"component_key,kind\n', "double quotes"),
+    (f'{HEADER}\nAAA,security,,,0.5,,,,,,Al"pha\n', "double quotes"),
     (f"{HEADER}\nAAA,security,,,60,,,,,,\n", "fraction"),
     (f"{HEADER}\nAAA,security,US-AAA,,0.5,,,,,,\n", "kind:VENUE:SYMBOL"),
     (f"{HEADER}\nAAA,security,,,0.5,,,,,\n", "wrong number of fields"),
@@ -62,16 +67,19 @@ def test_rejects_non_utf8():
         parse_holdings(HEADER.encode() + b"\n\xff\xfe,security,,,1,,,,,,\n")
 
 
-def test_import_round_trip_uses_stored_calendar(conn, tmp_path):
+def test_import_round_trip_uses_covering_calendar(conn, tmp_path):
     path = tmp_path / "h.csv"
     path.write_text(GOOD)
+    late = [[iso(OPEN + timedelta(days=d)), iso(OPEN + timedelta(days=d, hours=7))] for d in (14, 15, 16)]
+    repo.insert_calendar_version(conn, "US", late, T0 - timedelta(hours=1))
     assert import_file(conn, FUND, path, date(2026, 12, 1), "issuer_full", T0, fund_net_assets=D(1000),
                        currency="USD") == (None, "deferred")
-    repo.insert_calendar_version(conn, "US", [[iso(OPEN), iso(OPEN + timedelta(hours=7))]],
-                                 T0 - timedelta(hours=1))
+    repo.insert_calendar_version(conn, "US", [[iso(OPEN - timedelta(days=1)), iso(OPEN - timedelta(hours=17))],
+                                              [iso(OPEN), iso(OPEN + timedelta(hours=7))]], T0 - timedelta(days=2))
     version, status = import_file(conn, FUND, path, date(2026, 12, 1), "issuer_full", T0, fund_net_assets=D(1000),
                                   currency="USD")
     assert status == "new"
+    assert conn.execute("SELECT effective_at FROM etf_versions").fetchone()[0] == iso(OPEN)
     comp = Composer(conn, Market({}, {"KRW": D(1)}), OPEN, OPEN)(FUND)
     assert {c.key.symbol: c.weight for c in comp.components} == {"AAA": D("0.6"), "USD": D("0.1"), "SW": D("-0.2"),
                                                                 "BBB": D("0.29")}
@@ -100,6 +108,14 @@ def test_holdings_api_uses_point_in_time_selection(tmp_path):
     put("issuer_full", now - timedelta(days=2), "OLD")
     put("pcf", now - timedelta(hours=1), "PCF")
     put("issuer_full", now + timedelta(days=2), "FUT")
+    minute = (now - timedelta(hours=2)).replace(second=0, microsecond=0)
+    boundary = minute + timedelta(seconds=50)
+    snap = compute_snapshot(conn, [], QuoteBook(), minute, boundary, boundary, lambda k: None, timedelta(minutes=5),
+                            timedelta(minutes=30))
+    write_snapshot(conn, snap, "timely", boundary, boundary)
+    newer = [Holding("NEW", "security", K("stock", "US", "NEW"), weight=D(1))]
+    store_version(conn, FUND, Parsed(minute.date(), "issuer_full", newer, effective_at=minute - timedelta(hours=1)),
+                  None, now - timedelta(minutes=30), [], now - timedelta(minutes=30))
     conn.close()
     client = TestClient(create_app(db, hash_password("pw pw pw pw"), "k" * 48), base_url="https://testserver",
                         client=("127.0.0.1", 50000))
@@ -110,3 +126,21 @@ def test_holdings_api_uses_point_in_time_selection(tmp_path):
     assert body["holdings"][0]["price"] == "5" and body["holdings"][0]["currency"] == "USD"
     assert client.get("/v1/etfs/2/holdings").status_code == 404
     assert client.get("/v1/etfs/999/holdings").status_code == 404
+
+
+def test_repeated_failed_import_stays_failed(conn, tmp_path):
+    path = tmp_path / "bad.csv"
+    path.write_text(f"{HEADER}\nAAA,security,,,0.5,,,,,,\n")
+    when = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    first = import_file(conn, FUND, path, date(2026, 12, 1), "issuer_full", T0, effective_at=when)
+    second = import_file(conn, FUND, path, date(2026, 12, 1), "issuer_full", T0, effective_at=when)
+    assert first[1].startswith("failed:") and second == (first[0], "failed: unchanged")
+
+
+def test_size_limit_enforced_while_reading(tmp_path, monkeypatch):
+    import portfolio_monitor.etf.importer as importer
+    monkeypatch.setattr(importer, "MAX_BYTES", 10)
+    path = tmp_path / "big.csv"
+    path.write_bytes(b"x" * 1000)
+    with pytest.raises(HoldingsFileError, match="too large"):
+        importer.read_limited(path)
