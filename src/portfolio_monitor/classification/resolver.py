@@ -9,7 +9,7 @@ from pathlib import Path
 
 from portfolio_monitor.classification.taxonomy import Taxonomy, TaxonomyError
 from portfolio_monitor.exposure.lookthrough import CASH, CRYPTO, EQUITY, OTHER, STABLECOINS, Classification
-from portfolio_monitor.models import InstrumentKey
+from portfolio_monitor.models import InstrumentKey, parse_iso
 from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.db import write_tx
 
@@ -78,7 +78,7 @@ def sync_overrides(conn: sqlite3.Connection, overrides: dict, now: datetime, tax
             if InstrumentKey(kind, venue, symbol) not in overrides and existing["asset_class"] != repo.REVOKED:
                 revoke = {"taxonomy_version": taxonomy_version, "asset_class": repo.REVOKED, "source": "override",
                           "evidence": {"removed_from": DEFAULT_OVERRIDES.name}, "confidence": Decimal(1),
-                          "valid_from": now, "fund": False}
+                          "valid_from": max(now, parse_iso(existing["valid_from"])), "fund": False}
                 repo.insert_classification_row(conn, existing["instrument_id"], revoke, now)
                 written += 1
     return written
