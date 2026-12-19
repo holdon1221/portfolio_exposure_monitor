@@ -134,10 +134,11 @@ class ScrapedAdapter:
             currency = str(holding.get("currency") or "KRW").strip().upper()
             native = value if currency == "KRW" else self._native(holding, value, currency)
             fx_fields = any(holding.get(f) not in (None, "") for f in ("nativeEvaluationAmountRaw", "fxRateRaw"))
-            if native is None or (not holding.get("currency") and fx_fields):
+            ambiguous = not holding.get("currency") and fx_fields
+            if native is None or ambiguous:
                 foreign_ok = False
             if category == "cash":
-                if native is not None:
+                if native is not None and not ambiguous:
                     cash[currency] = cash.get(currency, Decimal(0)) + native
                 raw_items.append({"category": category, "currency": currency, "value_krw": str(value)})
                 continue
