@@ -131,8 +131,11 @@ def write_status(data_dir: Path, name: str, now: datetime) -> None:
 
 
 def publish_replica(db_path: Path, replica_dir: Path) -> None:
-    if os.path.realpath(replica_dir) == os.path.realpath(db_path.parent):
-        raise BackupError("replica directory must differ from the live data directory")
+    target = replica_dir / "monitor.db"
+    live = {os.path.realpath(db_path.parent), os.path.realpath(db_path)}
+    if os.path.realpath(replica_dir) in live or os.path.realpath(target) in live or (
+            target.exists() and os.path.samefile(target, db_path)):
+        raise BackupError("replica must not alias the live database or its directory")
     fd, tmp = tempfile.mkstemp(prefix=".monitor.", suffix=".db", dir=replica_dir)
     os.close(fd)
     try:
