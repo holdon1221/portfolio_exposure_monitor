@@ -473,3 +473,18 @@ def test_unmapped_marker_changes_the_digest(conn):
                     fund_net_assets=D(1000), currency="USD")
     store(conn, plain, T0)
     assert store(conn, marked, T0 + timedelta(hours=1))[1] == "correction"
+
+
+def test_unmarked_holdings_keep_their_previous_digest():
+    import hashlib
+
+    from portfolio_monitor.etf.versions import _digest, _key_text, _text
+    from portfolio_monitor.models import dumps
+    parsed = full()
+    rows = sorted(dumps([h.component_key, h.kind, _key_text(h.instrument), _text(h.quantity), _text(h.weight),
+                         _text(h.market_value), _text(h.notional), _text(h.price), h.currency, _text(h.fx_rate)])
+                  for h in parsed.holdings)
+    head = [parsed.as_of_date.isoformat(), parsed.source_kind, _text(parsed.fund_net_assets),
+            _text(parsed.shares_outstanding), _text(parsed.fund_close), parsed.currency, _text(parsed.multiple),
+            iso(parsed.effective_at) if parsed.effective_at else None]
+    assert _digest(parsed) == hashlib.sha256(dumps([head, rows]).encode()).hexdigest()

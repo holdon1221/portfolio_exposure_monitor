@@ -194,8 +194,7 @@ class Collector:
             held = sorted(repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now),
                           key=lambda k: (k.kind, k.venue, k.symbol))
             mapping = load_toss_mapping(self.taxonomy)
-            classified = {InstrumentKey(k, v, s) for (k, v, s), row in repo.latest_by_source(self.conn, "toss").items()
-                          if row["asset_class"] != repo.REVOKED}
+            classified = {InstrumentKey(k, v, s) for k, v, s in repo.latest_by_source(self.conn, "toss")}
             targets = sorted(set(held) | classified, key=lambda k: (k.kind, k.venue, k.symbol))
             rows, problems = toss_rows(self.taxonomy, sectors, members, mapping, targets, now)
             sync_toss(self.conn, rows, problems, now, self.taxonomy.version)
@@ -387,6 +386,8 @@ async def serve(config: Path) -> None:
     try:
         await collector.run()
     finally:
+        if collector.publish_task is not None:
+            await asyncio.gather(collector.publish_task, return_exceptions=True)
         for adapter in adapters.values():
             await adapter.aclose()
         await collector.feeds.aclose()

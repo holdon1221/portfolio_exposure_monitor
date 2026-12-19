@@ -253,7 +253,10 @@ def test_eur_future_without_notional_currency_is_unmapped_and_gaps_are_not_cover
     assert effective_for(date(2026, 9, 30), [[Session(sep1, sep1), Session(oct1, oct1)]]) == (oct1, "rule")
 
 
-def test_ticker_map_with_wrong_shape_is_not_cached():
+def test_ticker_map_with_wrong_shape_is_not_cached(monkeypatch):
+    import portfolio_monitor.etf.sec as sec
+    clock = {"t": 100.0}
+    monkeypatch.setattr(sec, "monotonic", lambda: clock["t"])
     calls = []
 
     def handler(request):
@@ -265,6 +268,7 @@ def test_ticker_map_with_wrong_shape_is_not_cached():
     client = SecClient(AGENT, transport=httpx.MockTransport(handler))
     with pytest.raises(SecError):
         asyncio.run(client.series_for("IVV"))
+    clock["t"] += sec.FAILURE_BACKOFF + 1
     assert asyncio.run(client.series_for("IVV")) == "S000004310"
 
 
@@ -275,7 +279,10 @@ def test_compressed_bodies_are_rejected():
         asyncio.run(client.series_for("IVV"))
 
 
-def test_ticker_map_without_valid_series_is_not_cached():
+def test_ticker_map_without_valid_series_is_not_cached(monkeypatch):
+    import portfolio_monitor.etf.sec as sec
+    clock = {"t": 100.0}
+    monkeypatch.setattr(sec, "monotonic", lambda: clock["t"])
     bad = json.dumps({"fields": ["cik", "seriesId", "classId", "symbol"], "data": [[1, "X1", "C1", "IVV"]]}).encode()
     calls = []
 
@@ -286,6 +293,7 @@ def test_ticker_map_without_valid_series_is_not_cached():
     client = SecClient(AGENT, transport=httpx.MockTransport(handler))
     with pytest.raises(SecError):
         asyncio.run(client.series_for("IVV"))
+    clock["t"] += sec.FAILURE_BACKOFF + 1
     assert asyncio.run(client.series_for("IVV")) == "S000004310"
 
 
@@ -442,3 +450,20 @@ def test_ticker_map_failure_backs_off(monkeypatch):
     with pytest.raises(Exception):
         asyncio.run(client.series_for("IVV"))
     assert len(calls) == 2
+
+
+def test_malformed_ticker_map_also_backs_off(monkeypatch):
+    import portfolio_monitor.etf.sec as sec
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(200, content=b"not json")
+
+    clock = {"t": 9000.0}
+    monkeypatch.setattr(sec, "monotonic", lambda: clock["t"])
+    client = SecClient(AGENT, transport=httpx.MockTransport(handler))
+    for _ in range(3):
+        with pytest.raises(SecError):
+            asyncio.run(client.series_for("IVV"))
+    assert len(calls) == 1

@@ -78,14 +78,9 @@ class SecClient:
         if self._series is None or monotonic() - self._series_at > TICKER_MAP_AGE:
             if monotonic() - self._failed_at < FAILURE_BACKOFF:
                 raise SecError("ticker map recently unavailable")
-            self._failed_at = 0.0
+            self._failed_at = monotonic()
             try:
-                try:
-                    raw = await self._get(TICKERS_PATH)
-                except (ProviderError, httpx.HTTPError, PermissionError):
-                    self._failed_at = monotonic()
-                    raise
-                data = json.loads(raw)
+                data = json.loads(await self._get(TICKERS_PATH))
                 fields = data["fields"]
                 if not isinstance(fields, list) or not isinstance(data["data"], list):
                     raise TypeError
@@ -99,6 +94,7 @@ class SecClient:
                 raise SecError("ticker map has no valid series")
             self._series = mapping
             self._series_at = monotonic()
+            self._failed_at = -FAILURE_BACKOFF
         return self._series.get(ticker.upper())
 
     async def latest_filing(self, series: str) -> Filing | None:
