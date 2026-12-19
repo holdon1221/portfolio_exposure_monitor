@@ -16,21 +16,24 @@ NOW = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
 ISA = "111-22-333444"
 PENSION = "111-22-555666"
 
-ACCOUNTS = {"accounts": [
-    {"accountNumber": ISA, "displayAccountNumber": "111-22-3***44", "accountType": "ISA", "ownerName": "홍길동",
-     "totalAssetRaw": "10,500,000원"},
-    {"accountNumber": PENSION, "accountType": "연금저축", "totalAssetRaw": "3,000,000원"},
+B = "miraeasset"
+ACCOUNTS = {"brokerId": B, "accounts": [
+    {"brokerId": B, "accountNumber": ISA, "accountType": "ISA", "totalAssetRaw": "8,987,000원"},
+    {"brokerId": B, "accountNumber": PENSION, "accountType": "연금저축", "totalAssetRaw": "3,000,000원"},
 ]}
-HOLDINGS = {"holdings": [
-    {"accountNumber": ISA, "category": "domestic_stock", "productName": "KODEX 200", "productCode": "A069500",
-     "quantityRaw": "100주", "currentPriceRaw": "35,000", "evaluationAmountRaw": "3,500,000원"},
-    {"accountNumber": ISA, "category": "foreign_stock", "productName": "Apple", "productCode": "AAPL",
-     "currency": "USD", "quantityRaw": "10", "currentPriceRaw": "170.50", "evaluationAmountRaw": "2,387,000"},
-    {"accountNumber": ISA, "category": "fund", "productName": "미래에셋 펀드", "productCode": "K55101BT3740",
-     "quantityRaw": "1,000,000좌", "evaluationAmountRaw": "1,100,000원"},
-    {"accountNumber": ISA, "category": "cash", "productName": "예수금", "evaluationAmountRaw": "2,000,000원"},
-    {"accountNumber": PENSION, "category": "fund", "productName": "연금펀드", "productCode": "K55101BT9999",
-     "quantityRaw": "500좌", "evaluationAmountRaw": "3,000,000원"},
+HOLDINGS = {"brokerId": B, "holdings": [
+    {"brokerId": B, "accountNumber": ISA, "category": "domestic_stock", "productName": "KODEX 200",
+     "productCode": "A069500", "quantityRaw": "100주", "currentPriceRaw": "35,000",
+     "evaluationAmountRaw": "3,500,000원"},
+    {"brokerId": B, "accountNumber": ISA, "category": "foreign_stock", "productName": "Apple", "productCode": "AAPL",
+     "currency": "USD", "quantityRaw": "10", "currentPriceRaw": "170.50", "evaluationAmountRaw": "2,387,000",
+     "nativeEvaluationAmountRaw": "1,705.00", "fxRateRaw": "1,400"},
+    {"brokerId": B, "accountNumber": ISA, "category": "fund", "productName": "미래에셋 펀드",
+     "productCode": "K55101BT3740", "quantityRaw": "1,000,000좌", "evaluationAmountRaw": "1,100,000원"},
+    {"brokerId": B, "accountNumber": ISA, "category": "cash", "productName": "예수금",
+     "evaluationAmountRaw": "2,000,000원"},
+    {"brokerId": B, "accountNumber": PENSION, "category": "fund", "productName": "연금펀드",
+     "productCode": "K55101BT9999", "quantityRaw": "500좌", "evaluationAmountRaw": "3,000,000원"},
 ]}
 
 
@@ -53,18 +56,23 @@ def run(adapter):
     return asyncio.run(guarded_fetch(ACC, 10, adapter.fetch, now=lambda: NOW))
 
 
-@pytest.mark.parametrize("raw,expected", [
-    ("10,500,000원", "10500000"), ("-1,234", "-1234"), ("+12.5%", "12.5"), ("(1,234)", "-1234"),
-    ("1,234.56 USD", "1234.56"), ("100주", "100"), ("₩5,000", "5000"), (" 7 ", "7"),
+@pytest.mark.parametrize("raw,units,expected", [
+    ("10,500,000원", ("원", "KRW"), "10500000"), ("-1,234", (), "-1234"), ("(1,234)", (), "-1234"),
+    ("1,234.56 USD", ("USD",), "1234.56"), ("100주", ("주", "좌"), "100"), ("₩5,000", ("원", "KRW"), "5000"),
+    (" 7 ", (), "7"), ("1234567", (), "1234567"), ("+0.5", (), "0.5"),
 ])
-def test_parse_amount(raw, expected):
-    assert parse_amount(raw, "x") == Decimal(expected)
+def test_parse_amount(raw, units, expected):
+    assert parse_amount(raw, "x", units) == Decimal(expected)
 
 
-@pytest.mark.parametrize("raw", ["", "-", "abc", "1.2.3", "NaN", None, True, "1,2,3원원"])
-def test_parse_amount_rejects(raw):
+@pytest.mark.parametrize("raw,units", [
+    ("", ()), ("-", ()), ("abc", ()), ("1.2.3", ()), ("NaN", ()), (None, ()), (True, ()), ("1,2,3원", ("원",)),
+    ("(-1,234)", ()), ("1,23", ()), ("12,3456", ()), ("1,234 USD", ("원", "KRW")), ("100주", ()), ("+12.5%", ()),
+    ("1,234원원", ("원",)),
+])
+def test_parse_amount_rejects(raw, units):
     with pytest.raises(ParseError):
-        parse_amount(raw, "x")
+        parse_amount(raw, "x", units)
 
 
 def test_isa_account_itemized():
@@ -73,14 +81,14 @@ def test_isa_account_itemized():
     assert fetch.status is FetchStatus.OK
     assert [c[1] for c in calls] == ["get_normalized_accounts", "get_normalized_holdings"]
     assert calls[1][2] == {"accountNumber": ISA}
-    assert fetch.equity_reported == {"KRW": Decimal("10500000")}
+    assert fetch.equity_reported == {"KRW": Decimal("8987000")}
     assert fetch.cash == {"KRW": Decimal("2000000")} and fetch.cash_quality is CashQuality.PROXY
     by_key = {p.position_key: p for p in fetch.positions}
     assert set(by_key) == {"domestic_stock:069500:KRW", "foreign_stock:AAPL:USD", "fund:K55101BT3740:KRW"}
     assert by_key["domestic_stock:069500:KRW"].quantity == Decimal("100")
     assert by_key["foreign_stock:AAPL:USD"].market_value == Decimal("2387000")
     assert by_key["fund:K55101BT3740:KRW"].instrument.kind == "fund"
-    assert fetch.detail["non_holding_remainder_krw"] == Decimal("1513000")
+    assert fetch.detail["non_holding_remainder_krw"] == Decimal("0")
     assert fetch.nav_quality is NavQuality.PROXY
 
 
@@ -95,18 +103,41 @@ def test_unconfirmed_rule_is_indeterminate():
     assert run(make(fake_call(), confirmed=False)).nav_quality is NavQuality.INDETERMINATE
 
 
-def test_itemized_above_total_is_indeterminate():
+@pytest.mark.parametrize("total", ["5,000,000", "10,500,000"])
+def test_unexplained_difference_is_indeterminate(total):
     accounts = json.loads(json.dumps(ACCOUNTS))
-    accounts["accounts"][0]["totalAssetRaw"] = "5,000,000"
+    accounts["accounts"][0]["totalAssetRaw"] = total
     fetch = run(make(fake_call(accounts=accounts)))
     assert fetch.status is FetchStatus.OK and fetch.nav_quality is NavQuality.INDETERMINATE
-    assert fetch.detail["reconciliation"]["itemized_not_above_total"] is False
+    assert fetch.detail["reconciliation"]["itemized_matches_total"] is False
+
+
+def test_foreign_rows_need_native_value_and_rate():
+    holdings = json.loads(json.dumps(HOLDINGS))
+    del holdings["holdings"][1]["nativeEvaluationAmountRaw"]
+    fetch = run(make(fake_call(holdings=holdings)))
+    assert fetch.nav_quality is NavQuality.INDETERMINATE
+    assert fetch.detail["reconciliation"]["foreign_values_in_krw"] is False
+    holdings = json.loads(json.dumps(HOLDINGS))
+    holdings["holdings"][1]["evaluationAmountRaw"] = "1,705"
+    fetch = run(make(fake_call(holdings=holdings)))
+    assert fetch.detail["reconciliation"]["foreign_values_in_krw"] is False
+
+
+@pytest.mark.parametrize("target", ["accounts", "holdings", "account_row", "holding_row"])
+def test_broker_identity_is_checked(target):
+    accounts, holdings = json.loads(json.dumps(ACCOUNTS)), json.loads(json.dumps(HOLDINGS))
+    {"accounts": lambda: accounts.update(brokerId="shinhansec"),
+     "holdings": lambda: holdings.update(brokerId="shinhansec"),
+     "account_row": lambda: accounts["accounts"][1].update(brokerId="shinhansec"),
+     "holding_row": lambda: holdings["holdings"][4].update(brokerId="shinhansec")}[target]()
+    assert run(make(fake_call(accounts=accounts, holdings=holdings))).error_code == "broker_mismatch"
 
 
 def test_unresolved_or_quantityless_items_are_indeterminate():
     holdings = json.loads(json.dumps(HOLDINGS))
-    holdings["holdings"].append({"accountNumber": ISA, "category": "financial_product", "productName": "ELS 1234",
-                                 "evaluationAmountRaw": "100,000"})
+    holdings["holdings"].append({"brokerId": B, "accountNumber": ISA, "category": "financial_product",
+                                 "productName": "ELS 1234", "evaluationAmountRaw": "100,000"})
     fetch = run(make(fake_call(holdings=holdings)))
     assert fetch.status is FetchStatus.OK and fetch.nav_quality is NavQuality.INDETERMINATE
     unresolved = [p for p in fetch.positions if p.instrument.kind == "unresolved"]
@@ -115,7 +146,7 @@ def test_unresolved_or_quantityless_items_are_indeterminate():
 
 def test_account_not_found_and_duplicates():
     assert run(make(fake_call(), number="999-99-999999")).error_code == "account_not_found"
-    dup = {"accounts": ACCOUNTS["accounts"] + [dict(ACCOUNTS["accounts"][0])]}
+    dup = {"brokerId": B, "accounts": ACCOUNTS["accounts"] + [dict(ACCOUNTS["accounts"][0])]}
     assert run(make(fake_call(accounts=dup))).error_code == "duplicate_account"
 
 
@@ -142,7 +173,7 @@ def test_bridge_errors_never_yield_balances():
 def test_raw_omits_account_numbers_and_names():
     fetch = run(make(fake_call()))
     text = json.dumps([r.payload for r in fetch.raw], ensure_ascii=False)
-    for secret in ("111-22", "333444", "홍길동", "KODEX", "Apple", "펀드"):
+    for secret in ("111-22", "333444", "KODEX", "Apple", "펀드"):
         assert secret not in text
 
 

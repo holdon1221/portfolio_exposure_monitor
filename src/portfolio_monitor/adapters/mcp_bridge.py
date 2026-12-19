@@ -6,10 +6,11 @@ import json
 import logging
 import os
 import re
+import signal
 import sys
 from pathlib import Path
 
-from portfolio_monitor.adapters.common import ParseError, ProviderError, ProviderTimeout
+from portfolio_monitor.adapters.common import AuthError, ParseError, ProviderError, ProviderTimeout
 from portfolio_monitor.config import ConfigError, read_private_toml
 
 PROTOCOL_VERSION = "2025-06-18"
@@ -19,7 +20,15 @@ BROKERS = {"shinhansec": "SHINHANSEC", "miraeasset": "MIRAEASSET"}
 TOOLS = {"get_normalized_accounts": frozenset(), "get_normalized_holdings": frozenset({"accountNumber"})}
 ACCOUNT_RE = re.compile(r"[0-9-]{6,24}")
 PASSTHROUGH_ENV = ("PATH", "LANG", "PLAYWRIGHT_BROWSERS_PATH")
-ERROR_CODES = {"bad_request", "tool_not_allowed", "mcp_error", "tool_error", "timeout", "unavailable", "bad_result"}
+ERROR_CODES = {"bad_request", "tool_not_allowed", "mcp_error", "tool_error", "timeout", "unavailable", "bad_result",
+               "auth_failed"}
+AUTH_HINTS = ("인증", "로그인", "비밀번호", "login", "auth", "credential", "captcha", "otp")
+SAFE_STDERR_RE = re.compile(r"\[request-policy\] denied [A-Z]{3,7} \S{1,300} [a-z-]{1,30}")
+ACCOUNT_FIELDS = ("brokerId", "accountNumber", "accountType", "totalAssetRaw")
+HOLDING_FIELDS = ("brokerId", "accountNumber", "category", "productCode", "productName", "currency", "quantityRaw",
+                  "currentPriceRaw", "evaluationAmountRaw", "nativeEvaluationAmountRaw", "fxRateRaw")
+PROJECTIONS = {"get_normalized_accounts": ("accounts", ACCOUNT_FIELDS),
+               "get_normalized_holdings": ("holdings", HOLDING_FIELDS)}
 log = logging.getLogger(__name__)
 
 
@@ -34,14 +43,31 @@ class McpStdio:
         self.command, self.env, self.cwd, self.timeout = command, env, cwd, timeout
         self.proc: asyncio.subprocess.Process | None = None
         self._next_id = 0
+        self._stderr_task: asyncio.Task | None = None
 
     async def _start(self) -> None:
         self.proc = await asyncio.create_subprocess_exec(
-            *self.command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, env=self.env,
-            cwd=self.cwd, limit=LINE_LIMIT)
-        await self._rpc("initialize", {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
-                                       "clientInfo": {"name": "portfolio-monitor", "version": "0.1.0"}})
+            *self.command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE, env=self.env, cwd=self.cwd, limit=LINE_LIMIT, start_new_session=True)
+        self._stderr_task = asyncio.create_task(self._drain_stderr(self.proc.stderr))
+        result = await self._rpc("initialize", {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
+                                                "clientInfo": {"name": "portfolio-monitor", "version": "0.1.0"}})
+        if result.get("protocolVersion") != PROTOCOL_VERSION:
+            raise BridgeError("mcp_error")
         await self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    @staticmethod
+    async def _drain_stderr(stream: asyncio.StreamReader) -> None:
+        while True:
+            try:
+                line = await stream.readline()
+            except (ValueError, asyncio.LimitOverrunError):
+                continue
+            if not line:
+                return
+            text = line.decode("utf-8", "replace").strip()
+            if SAFE_STDERR_RE.fullmatch(text):
+                log.warning("%s", text)
 
     async def _send(self, message: dict) -> None:
         self.proc.stdin.write(json.dumps(message).encode() + b"\n")
@@ -59,7 +85,7 @@ class McpStdio:
                 message = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(message, dict) or message.get("id") != request_id:
+            if not isinstance(message, dict) or type(message.get("id")) is not int or message["id"] != request_id:
                 continue
             if "error" in message or not isinstance(message.get("result"), dict):
                 raise BridgeError("mcp_error")
@@ -77,17 +103,45 @@ class McpStdio:
             raise BridgeError(exc.code if isinstance(exc, BridgeError) else
                               "timeout" if isinstance(exc, TimeoutError) else "unavailable") from None
         if result.get("isError"):
-            raise BridgeError("tool_error")
+            raise BridgeError("auth_failed" if _mentions_auth(result) else "tool_error")
         content = result.get("structuredContent")
         if not isinstance(content, dict):
             raise BridgeError("bad_result")
-        return content
+        return project(name, content)
 
     async def close(self) -> None:
-        if self.proc is not None and self.proc.returncode is None:
-            self.proc.kill()
-            await self.proc.wait()
-        self.proc = None
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        if proc.stdin is not None:
+            proc.stdin.close()
+        if proc.returncode is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            await asyncio.wait_for(proc.wait(), 5)
+        except TimeoutError:
+            log.error("MCP process did not exit after SIGKILL")
+        if self._stderr_task is not None:
+            self._stderr_task.cancel()
+            self._stderr_task = None
+
+
+def _mentions_auth(result: dict) -> bool:
+    content = result.get("content")
+    texts = [c.get("text", "") for c in content if isinstance(c, dict)] if isinstance(content, list) else []
+    lowered = " ".join(t for t in texts if isinstance(t, str)).lower()
+    return any(hint in lowered for hint in AUTH_HINTS)
+
+
+def project(tool: str, content: dict) -> dict:
+    key, fields = PROJECTIONS[tool]
+    rows = content.get(key)
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        raise BridgeError("bad_result")
+    return {"brokerId": content.get("brokerId"), key: [{f: r[f] for f in fields if f in r} for r in rows]}
 
 
 def validate_request(broker: str, request) -> tuple[str, dict]:
@@ -98,9 +152,11 @@ def validate_request(broker: str, request) -> tuple[str, dict]:
         raise BridgeError("tool_not_allowed")
     if not set(args) <= TOOLS[tool]:
         raise BridgeError("bad_request")
-    account = args.get("accountNumber")
-    if account is not None and (not isinstance(account, str) or not ACCOUNT_RE.fullmatch(account)):
-        raise BridgeError("bad_request")
+    if "accountNumber" in args:
+        account = args["accountNumber"]
+        if not isinstance(account, str) or not ACCOUNT_RE.fullmatch(account) or \
+                sum(c.isdigit() for c in account) < 6:
+            raise BridgeError("bad_request")
     return tool, {"brokerId": broker, **args}
 
 
@@ -160,6 +216,8 @@ async def bridge_call(socket_path: str, tool: str, args: dict, timeout: float) -
         code = error if error in ERROR_CODES else "unexpected"
         if code == "timeout":
             raise ProviderTimeout("bridge_timeout")
+        if code == "auth_failed":
+            raise AuthError("bridge_auth_failed")
         raise ProviderError(f"bridge_{code}")
     if not isinstance(response.get("result"), dict):
         raise ParseError("bridge_bad_response")

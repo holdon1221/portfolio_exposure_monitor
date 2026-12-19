@@ -1,7 +1,9 @@
 import asyncio
 import json
+import logging
 import os
 import sys
+import tempfile
 import textwrap
 
 import pytest
@@ -18,8 +20,13 @@ from portfolio_monitor.adapters.mcp_bridge import (
 from portfolio_monitor.config import ConfigError
 
 FAKE_SERVER = textwrap.dedent("""
-    import json, sys, time
+    import json, os, subprocess, sys, time
     mode = sys.argv[1]
+    print("password=hunter2 secret", file=sys.stderr, flush=True)
+    print("[request-policy] denied POST https://broker.example/order.do fetch", file=sys.stderr, flush=True)
+    if mode == "child":
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        open(sys.argv[2], "w").write(str(child.pid))
     for line in sys.stdin:
         msg = json.loads(line)
         if "id" not in msg:
@@ -33,19 +40,30 @@ FAKE_SERVER = textwrap.dedent("""
             out = {}
         elif mode == "error":
             out = {"isError": True, "content": [{"type": "text", "text": "boom"}]}
+        elif mode == "auth":
+            out = {"isError": True, "content": [{"type": "text", "text": "미래에셋증권 인증에 실패했습니다."}]}
         else:
             args = msg["params"]["arguments"]
-            out = {"content": [], "structuredContent": {"echo": msg["params"]["name"], "args": args}}
+            row = {"brokerId": args["brokerId"], "accountNumber": args.get("accountNumber", "1234567"),
+                   "ownerName": "Hong", "raw": {"secret": "x"}, "totalAssetRaw": "1,000"}
+            key = "accounts" if msg["params"]["name"] == "get_normalized_accounts" else "holdings"
+            out = {"content": [], "structuredContent": {"brokerId": args["brokerId"], key: [row],
+                                                        "debugPaths": ["/tmp/x"]}}
         print(json.dumps({"jsonrpc": "2.0", "method": "notifications/message", "params": {}}), flush=True)
         print("not json", flush=True)
         print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": out}), flush=True)
 """)
 
 
-def stdio(tmp_path, mode="ok", timeout=5.0):
+def stdio(tmp_path, mode="ok", timeout=5.0, extra=()):
     script = tmp_path / "fake_mcp.py"
     script.write_text(FAKE_SERVER)
-    return McpStdio([sys.executable, str(script), mode], {"PATH": os.environ.get("PATH", "")}, str(tmp_path), timeout)
+    return McpStdio([sys.executable, str(script), mode, *extra], {"PATH": os.environ.get("PATH", "")},
+                    str(tmp_path), timeout)
+
+
+def sock(name):
+    return os.path.join(tempfile.mkdtemp(prefix="pem"), name)
 
 
 @pytest.mark.parametrize("request_,error", [
@@ -57,6 +75,8 @@ def stdio(tmp_path, mode="ok", timeout=5.0):
     ({"tool": "get_normalized_holdings", "args": {"accountNumber": "12;rm"}}, "bad_request"),
     ({"tool": "get_normalized_holdings", "args": {"accountNumber": 12345678}}, "bad_request"),
     ({"tool": "get_normalized_holdings", "args": {"allAccounts": True}}, "bad_request"),
+    ({"tool": "get_normalized_holdings", "args": {"accountNumber": None}}, "bad_request"),
+    ({"tool": "get_normalized_holdings", "args": {"accountNumber": "--------"}}, "bad_request"),
     ({"tool": "get_normalized_accounts", "args": {}, "extra": 1}, "bad_request"),
     (["get_normalized_accounts"], "bad_request"),
 ])
@@ -80,12 +100,14 @@ def test_stdio_round_trip_and_brokerid_injection(tmp_path):
         return out, again
 
     out, again = asyncio.run(scenario())
-    assert out == {"ok": True, "result": {"echo": "get_normalized_holdings",
-                                          "args": {"brokerId": "shinhansec", "accountNumber": "1234567890"}}}
-    assert again["result"]["args"] == {"brokerId": "shinhansec"}
+    assert out == {"ok": True, "result": {"brokerId": "shinhansec", "holdings": [
+        {"brokerId": "shinhansec", "accountNumber": "1234567890"}]}}
+    assert again["result"] == {"brokerId": "shinhansec", "accounts": [
+        {"brokerId": "shinhansec", "accountNumber": "1234567", "totalAssetRaw": "1,000"}]}
 
 
-@pytest.mark.parametrize("mode,code", [("crash", "unavailable"), ("error", "tool_error"), ("slow", "timeout")])
+@pytest.mark.parametrize("mode,code", [("crash", "unavailable"), ("error", "tool_error"), ("slow", "timeout"),
+                                       ("auth", "auth_failed")])
 def test_stdio_failures(tmp_path, mode, code):
     async def scenario():
         mcp = stdio(tmp_path, mode, timeout=1.0)
@@ -114,7 +136,7 @@ def test_unix_socket_end_to_end(tmp_path):
     async def scenario():
         mcp = stdio(tmp_path)
         bridge = Bridge("miraeasset", mcp)
-        path = str(tmp_path / "b.sock")
+        path = sock("b.sock")
         server = await asyncio.start_unix_server(bridge.handle, path=path)
         async with server:
             good = await bridge_call(path, "get_normalized_accounts", {}, 5)
@@ -124,13 +146,13 @@ def test_unix_socket_end_to_end(tmp_path):
         return good, exc.value.code
 
     good, code = asyncio.run(scenario())
-    assert good["echo"] == "get_normalized_accounts"
+    assert good["accounts"][0]["accountNumber"] == "1234567"
     assert code == "bridge_tool_not_allowed"
 
 
 def test_bridge_call_errors(tmp_path):
     async def responder(payload):
-        path = str(tmp_path / "r.sock")
+        path = sock("r.sock")
 
         async def handle(reader, writer):
             await reader.readline()
@@ -148,10 +170,11 @@ def test_bridge_call_errors(tmp_path):
 
     assert asyncio.run(responder(b'{"ok": false, "error": "timeout"}\n')).__class__ is ProviderTimeout
     assert asyncio.run(responder(b'{"ok": false, "error": "secret 123"}\n')).code == "bridge_unexpected"
+    assert asyncio.run(responder(b'{"ok": false, "error": "auth_failed"}\n')).status.value == "auth_failed"
     assert asyncio.run(responder(b'not json\n')).code == "bridge_bad_response"
     assert asyncio.run(responder(b'{"ok": true, "result": []}\n')).code == "bridge_bad_response"
     with pytest.raises(ProviderError):
-        asyncio.run(bridge_call(str(tmp_path / "missing.sock"), "get_normalized_accounts", {}, 1))
+        asyncio.run(bridge_call(sock("missing.sock"), "get_normalized_accounts", {}, 1))
 
 
 def test_environment_contains_only_this_broker(monkeypatch):
@@ -179,7 +202,7 @@ def test_oversized_request_rejected(tmp_path):
     async def scenario():
         mcp = stdio(tmp_path)
         bridge = Bridge("miraeasset", mcp)
-        path = str(tmp_path / "o.sock")
+        path = sock("o.sock")
         server = await asyncio.start_unix_server(bridge.handle, path=path, limit=1024)
         async with server:
             reader, writer = await asyncio.open_unix_connection(path)
@@ -191,3 +214,32 @@ def test_oversized_request_rejected(tmp_path):
         return json.loads(line)
 
     assert asyncio.run(scenario()) == {"ok": False, "error": "bad_request"}
+
+
+def test_stderr_is_filtered(tmp_path, caplog):
+    async def scenario():
+        mcp = stdio(tmp_path)
+        await Bridge("miraeasset", mcp).respond(b'{"tool": "get_normalized_accounts", "args": {}}\n')
+        await asyncio.sleep(0.2)
+        await mcp.close()
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(scenario())
+    assert "hunter2" not in caplog.text
+    assert "[request-policy] denied POST https://broker.example/order.do fetch" in caplog.text
+
+
+def test_close_kills_process_group(tmp_path):
+    pid_file = tmp_path / "child.pid"
+
+    async def scenario():
+        mcp = stdio(tmp_path, "child", extra=(str(pid_file),))
+        await Bridge("miraeasset", mcp).respond(b'{"tool": "get_normalized_accounts", "args": {}}\n')
+        child = int(pid_file.read_text())
+        await asyncio.wait_for(mcp.close(), 10)
+        await asyncio.sleep(0.2)
+        return child
+
+    child = asyncio.run(scenario())
+    with pytest.raises(ProcessLookupError):
+        os.kill(child, 0)
