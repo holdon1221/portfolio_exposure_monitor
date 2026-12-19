@@ -134,6 +134,7 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
         exact_value = None if approximated else _per_share(composition, component, shares)
         use_exact = exact_value is not None and not component.corporate_action
         unknown = not use_exact and component.weight is None
+        silent = not use_exact and component.kind == "derivative" and component.weight == 0
         if unknown:
             out.unvalued.append("/".join(here + (symbol(component.key),)))
         elif use_exact:
@@ -147,7 +148,7 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
             child = value * scale * component.weight * drift
             child_quality = worst(quality, "approximated" if approximated else "estimated")
             child_shares = None
-        if unknown:
+        if unknown or silent:
             pass
         elif component.kind == "cash":
             entity = f"cash:{component.key.symbol}"

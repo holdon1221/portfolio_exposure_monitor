@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from portfolio_monitor.adapters.common import ProviderError, ReadOnlyClient, Spacing
-from portfolio_monitor.etf.versions import UNMAPPED, Holding, Parsed, RegistryEntry, store_version
+from portfolio_monitor.etf.versions import INDEX_SWAP, UNMAPPED, Holding, Parsed, RegistryEntry, store_version
 from portfolio_monitor.market.feeds import Session
 from portfolio_monitor.models import InstrumentKey, iso, parse_iso
 
@@ -205,6 +205,27 @@ def _notional(item: ET.Element) -> Decimal | None:
     return -abs(amount) if profile == "short" else abs(amount)
 
 
+def _index_swap(item: ET.Element) -> tuple[Decimal | None, str | None]:
+    info = _child(item, "derivativeInfo")
+    swap = _child(info, "swapDeriv") if info is not None else None
+    ref = _child(swap, "descRefInstrmnt") if swap is not None else None
+    basket = _child(ref, "indexBasketInfo") if ref is not None else None
+    if basket is None:
+        return None, None
+    name = _text(basket, "indexName")
+    receive, pay = _child(swap, "floatingRecDesc"), _child(swap, "floatingPmntDesc")
+    amount, currency = _number(_text(swap, "notionalAmt")), _text(swap, "curCd")
+    if not name or receive is None or pay is None or amount is None or amount <= 0 or currency != "USD":
+        return None, None
+    receives_rate = receive.get("floatingRtIndex", "N/A") not in ("", "N/A")
+    pays_rate = pay.get("floatingRtIndex", "N/A") not in ("", "N/A")
+    if pays_rate and not receives_rate:
+        return amount, name
+    if receives_rate and not pays_rate:
+        return -amount, name
+    return None, None
+
+
 def _placeholder(value: str | None) -> bool:
     return value is None or set(value) <= {"0"} or value.upper() in ("N/A", "NONE")
 
@@ -249,11 +270,15 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
         if derivative:
             kind = "derivative"
             if notional is None:
+                notional, index_name = _index_swap(item)
+                if notional is not None:
+                    name_prefix = INDEX_SWAP + index_name[:120] + " | "
+            if notional is None:
                 name_prefix = UNMAPPED
         else:
             kind = "cash" if category in CASH_CATEGORIES else \
                 "security" if instrument is not None or category in ("EC", "EP", "DBT", "ABS-O", "ABS-MBS") else "other"
-        name = ((name_prefix if derivative and notional is None and name_prefix else "")
+        name = ((name_prefix if derivative and name_prefix else "")
                 + (_text(item, "name") or "unnamed"))[:200]
         known = notional is not None
         key = (identity, kind, instrument, known) if identity else (f"{name[:40]}#{index}", kind, instrument, known)
@@ -331,12 +356,11 @@ async def collect_one(conn: sqlite3.Connection, client: SecClient, key: Instrume
                             WHERE i.kind = ? AND i.venue = ? AND i.symbol = ? AND v.source_url = ?
                               AND v.origin = 'sec'
                             ORDER BY v.recorded_at DESC LIMIT 1""", (key.kind, key.venue, key.symbol, url)).fetchone()
-    if known is not None and known["completeness"] != "failed":
-        status = "unchanged"
-        unmapped = conn.execute("""SELECT COUNT(*) AS n FROM etf_holdings h JOIN etf_versions v USING (version_id)
-                                   WHERE v.source_url = ? AND h.raw_name LIKE ?""",
-                                (url, UNMAPPED + "%")).fetchone()["n"]
-        return f"{status}; {unmapped} derivatives without mapped notional" if unmapped else status
+    unmapped_known = known is not None and conn.execute(
+        """SELECT COUNT(*) FROM etf_holdings h JOIN etf_versions v USING (version_id)
+           WHERE v.source_url = ? AND h.raw_name LIKE ?""", (url, UNMAPPED + "%")).fetchone()[0]
+    if known is not None and known["completeness"] != "failed" and not unmapped_known:
+        return "unchanged"
     found, parsed = parse_nport(await client.document(filing))
     if found != series:
         raise SecError("filing belongs to a different series")
