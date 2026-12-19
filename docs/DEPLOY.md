@@ -1,31 +1,45 @@
 # Deployment
 
-Private, single-host deployment. Every step that touches credentials or real accounts is done by the user on the production host; never paste secrets, account numbers or balances into issues, chats or logs.
+Private, single-host deployment. Every step that touches credentials or real accounts is done by the user on the production host; never paste secrets, account numbers or balances into issues, chats or logs. Commands run as root unless shown with `sudo -u`.
 
-## 1. Host and users
+## 1. Users, groups and directories
 
 ```
-sudo useradd --system --home /var/lib/portfolio-monitor --shell /usr/sbin/nologin pem
-sudo groupadd --system pem-bridge
-sudo usermod -aG pem-bridge pem
-sudo install -d -o pem -g pem -m 0750 /var/lib/portfolio-monitor
-sudo install -d -o root -g pem -m 0750 /etc/portfolio-monitor
+useradd --system --home /var/lib/portfolio-monitor --shell /usr/sbin/nologin pem
+for b in shinhansec miraeasset; do
+  groupadd --system pem-$b-sock
+  useradd --system --home /var/lib/pem-$b --shell /usr/sbin/nologin -g pem-$b-sock pem-$b
+  useradd --system --home /var/lib/pem-egress-$b --shell /usr/sbin/nologin -U pem-egress-$b
+  usermod -aG pem-$b-sock pem
+  install -d -o pem-$b -g pem-$b-sock -m 0700 /var/lib/pem-$b
+  install -d -o pem-egress-$b -g pem-egress-$b -m 0711 /var/lib/pem-egress-$b
+done
+install -d -o pem -g pem -m 0750 /var/lib/portfolio-monitor
+install -d -o root -g root -m 0711 /etc/portfolio-monitor /etc/portfolio-monitor/policy
 ```
 
-The API runs as the same user as the collector because SQLite readers of a WAL database need the collector's files, but it is sandboxed separately: read-only data path, loopback-only network and no capabilities. The collector is the single writer.
+Both socket groups must exist even if a broker is not used, because the collector unit lists them. Each broker's bridge socket is reachable only by that bridge and the collector; each egress proxy runs under its own user and owns its own state.
 
 ## 2. Application
 
 ```
-sudo git clone https://github.com/holdon1221/portfolio_exposure_monitor /opt/pem/app
-cd /opt/pem/app && sudo uv sync --locked --no-dev
+git clone https://github.com/holdon1221/portfolio_exposure_monitor /opt/pem/app
+cd /opt/pem/app && uv sync --locked --no-dev --group scrape
 ```
 
-Copy `config.example.toml` to `/etc/portfolio-monitor/config.toml` and list every account with a new UUID. Keep `nav_confirmed = false` until Gate 0 confirms each provider's NAV rule.
+The `scrape` group installs mitmproxy for the egress proxy. Copy `config.example.toml` to `/etc/portfolio-monitor/config.toml` (owner root, mode 0644; it holds no secrets) and list every account with a new UUID. Keep `nav_confirmed = false` until Gate 0 confirms each provider's NAV rule.
 
-## 3. Secrets
+## 3. Secrets and backup key
 
-`/etc/portfolio-monitor/secrets.toml`, owner `pem`, mode `0600`:
+Create the files as root, then hand them to the service user:
+
+```
+install -o pem -g pem -m 0600 /dev/null /etc/portfolio-monitor/secrets.toml
+sudo -u pem /opt/pem/app/.venv/bin/pem-passwd          # prints password_hash and session_key
+cd /etc/portfolio-monitor && /opt/pem/app/.venv/bin/pem-backup keygen --key backup.key && chown pem:pem backup.key
+```
+
+`secrets.toml` content (edit with `sudoedit`, keep owner `pem` and mode `0600`):
 
 ```
 [app]
@@ -40,52 +54,62 @@ secret_key = "..."
 passphrase = "..."
 ```
 
-`pem-passwd` prints `password_hash` and `session_key`. Create the backup key once with `pem-backup keygen --key /etc/portfolio-monitor/backup.key` as user `pem`, and store an offline copy; backups cannot be restored without it.
+Store an offline copy of `backup.key`; backups cannot be restored without it. The API runs as `pem` (SQLite readers of a WAL database must be able to create its shared-memory file) but with its own sandbox and loopback-only network.
 
 ## 4. Scraped brokers (only after the terms decision)
 
-Shinhan and Mirae stay disabled until the user records that automated access is permitted. Then, per broker (`shinhansec`, `miraeasset`):
+Shinhan and Mirae stay disabled until the user records that automated access is permitted. Then, per broker `b` in `shinhansec`, `miraeasset`:
 
-1. `sudo useradd --system -g pem-bridge --home /var/lib/pem-<broker> --shell /usr/sbin/nologin pem-<broker>` and `sudo install -d -o pem-<broker> -g pem-bridge -m 0700 /var/lib/pem-<broker>`.
-2. Build the pinned upstream: `deploy/oh-my-stock-mcp/build.sh /opt/pem/oh-my-stock-mcp`, then install Chromium with `PLAYWRIGHT_BROWSERS_PATH=/opt/pem/ms-playwright npx playwright install --with-deps chromium`.
-3. Copy `deploy/oh-my-stock-mcp/policy/<broker>.json` to `/etc/portfolio-monitor/policy/`.
-4. `/etc/portfolio-monitor/egress-<broker>.env` with `PROXY_PORT=<free port>`.
-5. `/etc/portfolio-monitor/bridge-<broker>.toml`, owner `pem-<broker>`, mode `0600`, with `[bridge]` (`mcp_dir`, `data_dir`, `policy`, `proxy = "http://127.0.0.1:<port>"`, `proxy_ca = "/var/lib/pem-<broker>/mitmproxy/mitmproxy-ca-cert.pem"`) and `[credentials]` (`user_id`, `password`, optional `account_password`).
-6. In `secrets.toml`, each scraped account gets `socket = "/run/pem-<broker>/bridge.sock"` and its `account_number`.
-7. Start `pem-egress@<broker>` then `pem-mcp@<broker>`. Denied requests are logged as path-only lines; review them before extending the policy.
+1. Build the pinned upstream once: `deploy/oh-my-stock-mcp/build.sh /opt/pem/oh-my-stock-mcp`; install Chromium: `PLAYWRIGHT_BROWSERS_PATH=/opt/pem/ms-playwright npx --prefix /opt/pem/oh-my-stock-mcp playwright install --with-deps chromium`.
+2. `install -m 0644 deploy/oh-my-stock-mcp/policy/$b.json /etc/portfolio-monitor/policy/`.
+3. `install -o pem-egress-$b -m 0600 /dev/null /etc/portfolio-monitor/egress-$b.env` with `PROXY_PORT=<free port>`.
+4. `install -o pem-$b -m 0600 /dev/null /etc/portfolio-monitor/bridge-$b.toml` with `[bridge]` (`mcp_dir = "/opt/pem/oh-my-stock-mcp"`, `data_dir = "/var/lib/pem-$b"`, `policy = "/etc/portfolio-monitor/policy/$b.json"`, `proxy = "http://127.0.0.1:<port>"`, `proxy_ca = "/var/lib/pem-egress-$b/mitmproxy/mitmproxy-ca-cert.pem"`) and `[credentials]` (`user_id`, `password`, optional `account_password`).
+5. In `secrets.toml`, each scraped account gets `socket = "/run/pem-$b/bridge.sock"` and its `account_number`.
+6. Restrict the bridge to its own proxy port (systemd address filters cannot select ports):
+   ```
+   nft add table inet pem
+   nft add chain inet pem out '{ type filter hook output priority 0; }'
+   nft add rule inet pem out meta skuid pem-$b oif lo tcp dport != <port> drop
+   nft add rule inet pem out meta skuid pem-$b oif != lo drop
+   ```
+   Persist the rules with the distribution's nftables service.
+7. Install the units (section 5), then start `pem-egress@$b` first: it creates its CA under `/var/lib/pem-egress-$b/mitmproxy`. Make the public certificate readable: `chmod 0755 /var/lib/pem-egress-$b/mitmproxy && chmod 0644 /var/lib/pem-egress-$b/mitmproxy/mitmproxy-ca-cert.pem` (the private key stays owner-only). Then start `pem-mcp@$b`.
+8. Denied requests are logged as digit-masked path-only lines; review them before extending the policy file.
 
 ## 5. Services
 
 ```
-sudo cp deploy/systemd/*.service deploy/systemd/*.timer /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now pem-collector pem-api pem-backup.timer
+cp /opt/pem/app/deploy/systemd/*.service /opt/pem/app/deploy/systemd/*.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now pem-collector pem-api pem-backup.timer
 ```
+
+Enable `pem-egress@<b>` and `pem-mcp@<b>` only for brokers set up in section 4.
 
 ## 6. Private access with Tailscale
 
-```
-sudo tailscale serve --bg --https=443 http://127.0.0.1:8787
-```
+On the server: `tailscale up --advertise-tags=tag:pem-host`, then `tailscale serve --bg --https=443 http://127.0.0.1:8787`. Do not enable Funnel.
 
-Tailnet ACL (only the user's own devices, tagged `tag:pem-client`, may reach the host):
+In the admin console, tag the user's phone and computer as `tag:pem-client`, and replace the default allow-all rule so that no other rule grants access to the host:
 
 ```
 {"tagOwners": {"tag:pem-host": ["autogroup:admin"], "tag:pem-client": ["autogroup:admin"]},
  "acls": [{"action": "accept", "src": ["tag:pem-client"], "dst": ["tag:pem-host:443"]}]}
 ```
 
-Do not enable Funnel. Open the tailnet URL on the phone and use "Add to Home Screen".
+Check with `tailscale status` from another tailnet device that the host is unreachable. Open the tailnet URL on the phone and use "Add to Home Screen".
 
 ## 7. Gate 0
 
-Run `pem-probe --config /etc/portfolio-monitor/config.toml` for each account (add `--show-values` only to compare against the broker screen yourself). Follow ARCHITECTURE.md section 1.1; set `nav_confirmed = true` per account only after the reconciliation passes.
+Run `sudo -u pem /opt/pem/app/.venv/bin/pem-probe --config /etc/portfolio-monitor/config.toml` per account (add `--show-values` only to compare against the broker screen yourself). Follow ARCHITECTURE.md section 1.1; set `nav_confirmed = true` per account only after the reconciliation passes.
 
-## 8. Restore drill
+## 8. Backups and restore drill
+
+The timer runs `pem-backup create` every six hours. All backups from the last day are kept, then the newest backup of each day for 14 days.
 
 ```
-sudo -u pem pem-backup restore --config /etc/portfolio-monitor/config.toml \
+sudo -u pem /opt/pem/app/.venv/bin/pem-backup restore --config /etc/portfolio-monitor/config.toml \
   --file /var/lib/portfolio-monitor/backups/<name>.enc --target /var/lib/portfolio-monitor/restore-test.db
 ```
 
-The command refuses to overwrite, authenticates every chunk, and checks integrity and schema version. Delete the test copy afterwards.
+The restore never overwrites an existing file, authenticates every chunk, and checks integrity and schema version. Delete the test copy afterwards.

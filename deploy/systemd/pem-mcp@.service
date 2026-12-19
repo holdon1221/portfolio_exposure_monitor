@@ -5,7 +5,7 @@ Requires=pem-egress@%i.service
 
 [Service]
 User=pem-%i
-Group=pem-bridge
+Group=pem-%i-sock
 RuntimeDirectory=pem-%i
 RuntimeDirectoryMode=0750
 Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/pem/ms-playwright

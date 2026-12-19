@@ -87,7 +87,12 @@ def decrypt_file(source: Path, target, key: bytes) -> None:
             raw_len = src.read(4)
             if len(raw_len) != 4:
                 raise BackupError("backup is truncated")
-            sealed = src.read(struct.unpack(">I", raw_len)[0])
+            length = struct.unpack(">I", raw_len)[0]
+            if not 16 <= length <= CHUNK + 16:
+                raise BackupError("corrupt chunk length")
+            sealed = src.read(length)
+            if len(sealed) != length:
+                raise BackupError("backup is truncated")
             plain = None
             for last in (False, True):
                 try:
@@ -135,9 +140,17 @@ def prune_backups(backup_dir: Path, now: datetime) -> list[Path]:
         except ValueError:
             continue
     dated.sort()
+    keep = {dated[-1][1]} if dated else set()
+    daily: dict = {}
+    for when, path in dated:
+        if now - when <= timedelta(days=1):
+            keep.add(path)
+        elif now - when <= RETENTION:
+            daily[when.date()] = path
+    keep.update(daily.values())
     removed = []
-    for when, path in dated[:-1]:
-        if now - when > RETENTION:
+    for _, path in dated:
+        if path not in keep:
             path.unlink()
             removed.append(path)
     return removed
@@ -146,11 +159,11 @@ def prune_backups(backup_dir: Path, now: datetime) -> list[Path]:
 def restore_backup(backup: Path, target: Path, key: bytes) -> None:
     if target.exists() or Path(f"{target}-wal").exists():
         raise BackupError(f"restore target already exists: {target}")
-    partial = target.with_name(f".{target.name}.restoring")
+    fd, name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".restoring", dir=target.parent)
+    partial = Path(name)
     try:
-        with partial.open("xb") as out:
+        with os.fdopen(fd, "wb") as out:
             decrypt_file(backup, out, key)
-        os.chmod(partial, 0o600)
         conn = sqlite3.connect(partial)
         try:
             if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
@@ -161,10 +174,12 @@ def restore_backup(backup: Path, target: Path, key: bytes) -> None:
                 raise BackupError(f"restored schema version {version} is not supported (latest {latest})")
         finally:
             conn.close()
-        os.replace(partial, target)
+        try:
+            os.link(partial, target)
+        except FileExistsError:
+            raise BackupError(f"restore target appeared during restore: {target}") from None
     finally:
-        if partial.exists():
-            partial.unlink()
+        partial.unlink(missing_ok=True)
 
 
 def main(argv: list[str] | None = None) -> int:
