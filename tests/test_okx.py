@@ -1,0 +1,238 @@
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+from datetime import datetime, timezone
+from decimal import Decimal
+
+import httpx
+import pytest
+
+from portfolio_monitor.adapters.common import ReadOnlyClient, guarded_fetch
+from portfolio_monitor.adapters.okx import OkxAdapter
+from portfolio_monitor.models import FetchStatus, NavQuality
+
+ACC = "33333333-3333-4333-8333-333333333333"
+NOW = datetime(2026, 12, 1, 0, 0, 1, 234567, tzinfo=timezone.utc)
+CREDS = {"api_key": "test-key", "secret_key": "test-secret", "passphrase": "test-pass"}
+
+
+def ok(data):
+    return {"code": "0", "msg": "", "data": data}
+
+
+FIXTURES = {
+    "/api/v5/account/balance": ok([{
+        "totalEq": "51000", "uid": "999", "details": [
+            {"ccy": "USDT", "eq": "1000.5", "cashBal": "1000", "upl": "0.5", "liab": "0"},
+            {"ccy": "BTC", "eq": "0.5", "cashBal": "0.5", "upl": "0", "liab": "0"},
+            {"ccy": "ETH", "eq": "0", "cashBal": "0"},
+            {"ccy": "USD", "eq": "20", "cashBal": "20"},
+        ],
+    }]),
+    "/api/v5/account/positions": ok([
+        {"instType": "SWAP", "instId": "BTC-USDT-SWAP", "posId": "1", "posSide": "net", "pos": "-3",
+         "mgnMode": "cross", "markPx": "100000", "notionalUsd": "300", "imr": "30", "upl": "-1", "ccy": "USDT"},
+        {"instType": "SWAP", "instId": "ETH-USDT-SWAP", "posId": "2", "posSide": "long", "pos": "5",
+         "mgnMode": "isolated", "markPx": "4000", "notionalUsd": "200", "margin": "20", "upl": "2", "ccy": "USDT"},
+        {"instType": "SWAP", "instId": "ETH-USDT-SWAP", "posId": "3", "posSide": "short", "pos": "2",
+         "mgnMode": "isolated", "markPx": "4000", "notionalUsd": "80", "margin": "8", "upl": "-1", "ccy": "USDT"},
+        {"instType": "SWAP", "instId": "BTC-USD-SWAP", "posId": "4", "posSide": "net", "pos": "7",
+         "mgnMode": "cross", "markPx": "100000", "notionalUsd": "700", "imr": "7", "upl": "0", "ccy": "BTC"},
+        {"instType": "OPTION", "instId": "BTC-USD-261225-120000-C", "posId": "5", "posSide": "net", "pos": "1",
+         "mgnMode": "cross", "markPx": "0.01", "notionalUsd": "1000", "deltaBS": "0.004", "ccy": "BTC"},
+        {"instType": "MARGIN", "instId": "BTC-USDT", "posId": "6", "posSide": "net", "pos": "0.1",
+         "mgnMode": "cross", "markPx": "100000", "ccy": "BTC"},
+    ]),
+    "/api/v5/asset/balances": ok([{"ccy": "USDC", "bal": "250", "availBal": "250", "frozenBal": "0"},
+                                  {"ccy": "BTC", "bal": "0.01"}]),
+    "/api/v5/finance/savings/balance": ok([{"ccy": "USDT", "amt": "300", "earnings": "1"}]),
+    "/api/v5/asset/asset-valuation": ok([{"totalBal": "52000.12", "ts": "1764547200000",
+                                          "details": {"funding": "1251", "trading": "50449.12", "earn": "300",
+                                                      "classic": "0"}}]),
+}
+INSTRUMENTS = {
+    "SWAP": ok([
+        {"instId": "BTC-USDT-SWAP", "ctVal": "0.01", "ctMult": "1", "ctValCcy": "BTC", "ctType": "linear",
+         "settleCcy": "USDT", "uly": "BTC-USDT", "instFamily": "BTC-USDT"},
+        {"instId": "ETH-USDT-SWAP", "ctVal": "0.1", "ctMult": "1", "ctValCcy": "ETH", "ctType": "linear",
+         "settleCcy": "USDT", "uly": "ETH-USDT", "instFamily": "ETH-USDT"},
+        {"instId": "BTC-USD-SWAP", "ctVal": "100", "ctMult": "1", "ctValCcy": "USD", "ctType": "inverse",
+         "settleCcy": "BTC", "uly": "BTC-USD", "instFamily": "BTC-USD"},
+    ]),
+    "OPTION": ok([
+        {"instId": "BTC-USD-261225-120000-C", "ctVal": "1", "ctMult": "0.01", "ctValCcy": "BTC", "ctType": "",
+         "settleCcy": "BTC", "uly": "BTC-USD", "instFamily": "BTC-USD"},
+    ]),
+}
+
+
+class Recorder:
+    def __init__(self, overrides=None):
+        self.requests = []
+        self.overrides = overrides or {}
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        path = request.url.path
+        if path in self.overrides:
+            return self.overrides[path](request)
+        if path == "/api/v5/public/instruments":
+            return httpx.Response(200, json=INSTRUMENTS[request.url.params["instType"]])
+        return httpx.Response(200, json=FIXTURES[path])
+
+
+def make(recorder):
+    adapter = OkxAdapter(ACC, CREDS, transport=httpx.MockTransport(recorder), clock=lambda: NOW)
+    adapter.spacing.min_interval = 0
+    return adapter
+
+
+def run(adapter):
+    return asyncio.run(guarded_fetch(ACC, 10, adapter.fetch, now=lambda: NOW))
+
+
+def test_signature_matches_okx_scheme():
+    rec = Recorder()
+    run(make(rec))
+    req = next(r for r in rec.requests if r.url.path == "/api/v5/asset/asset-valuation")
+    assert req.headers["OK-ACCESS-TIMESTAMP"] == "2026-12-01T00:00:01.234Z"
+    prehash = "2026-12-01T00:00:01.234ZGET/api/v5/asset/asset-valuation?ccy=USDT"
+    expected = base64.b64encode(hmac.new(b"test-secret", prehash.encode(), hashlib.sha256).digest()).decode()
+    assert req.headers["OK-ACCESS-SIGN"] == expected
+    assert req.headers["OK-ACCESS-KEY"] == "test-key"
+    assert req.headers["OK-ACCESS-PASSPHRASE"] == "test-pass"
+    public = next(r for r in rec.requests if r.url.path == "/api/v5/public/instruments")
+    assert "OK-ACCESS-KEY" not in public.headers
+
+
+def test_only_get_requests_to_allowlisted_paths():
+    rec = Recorder()
+    run(make(rec))
+    allowed = {"/api/v5/account/balance", "/api/v5/account/positions", "/api/v5/asset/balances",
+               "/api/v5/finance/savings/balance", "/api/v5/asset/asset-valuation", "/api/v5/public/instruments"}
+    assert {r.method for r in rec.requests} == {"GET"}
+    assert {r.url.path for r in rec.requests} <= allowed
+
+
+def test_allowlist_blocks_order_endpoint():
+    adapter = make(Recorder())
+    with pytest.raises(PermissionError):
+        adapter.client.check("POST", "/api/v5/trade/order")
+    with pytest.raises(PermissionError):
+        adapter.client.check("GET", "/api/v5/asset/withdrawal-history")
+
+
+def test_balances_and_nav_source():
+    fetch = run(make(Recorder()))
+    assert fetch.status is FetchStatus.OK
+    assert fetch.observed_at == NOW and fetch.source_at is None
+    assert fetch.equity_reported == {"USDT": Decimal("52000.12")}
+    assert fetch.nav_quality is NavQuality.EXACT
+    assert fetch.cash == {"USD": Decimal("20")}
+    spot = {p.position_key: p.quantity for p in fetch.positions if p.instrument.kind == "asset"}
+    assert spot == {
+        "trading:USDT": Decimal("1000.5"),
+        "trading:BTC": Decimal("0.5"),
+        "funding:USDC": Decimal("250"),
+        "funding:BTC": Decimal("0.01"),
+        "earn:savings:USDT": Decimal("300"),
+    }
+    assert fetch.detail["valuation_components"]["earn"] == "300"
+
+
+def test_position_signs_in_net_and_hedge_mode():
+    fetch = run(make(Recorder()))
+    by_key = {p.position_key: p for p in fetch.positions}
+    assert by_key["pos:1"].quantity == Decimal("-3")
+    assert by_key["pos:2"].quantity == Decimal("5")
+    assert by_key["pos:3"].quantity == Decimal("-2")
+    assert by_key["pos:2"].instrument.symbol == by_key["pos:3"].instrument.symbol
+    assert by_key["pos:2"].margin == Decimal("20") and by_key["pos:1"].margin == Decimal("30")
+
+
+def test_contract_specs_attached():
+    fetch = run(make(Recorder()))
+    by_key = {p.position_key: p for p in fetch.positions}
+    assert by_key["pos:1"].extra["spec"]["ctType"] == "linear"
+    assert by_key["pos:1"].extra["spec"]["ctValCcy"] == "BTC"
+    assert by_key["pos:4"].extra["spec"]["ctType"] == "inverse"
+    assert by_key["pos:4"].extra["spec"]["ctVal"] == "100"
+    assert by_key["pos:5"].extra["spec"]["ctMult"] == "0.01"
+    assert by_key["pos:5"].extra["deltaBS"] == "0.004"
+    assert by_key["pos:6"].extra["balance_reflected"] is True
+    assert by_key["pos:1"].extra["balance_reflected"] is False
+
+
+def test_option_specs_requested_by_family():
+    rec = Recorder()
+    run(make(rec))
+    option = [r for r in rec.requests if r.url.params.get("instType") == "OPTION"]
+    assert option and option[0].url.params["instFamily"] == "BTC-USD"
+
+
+def test_specs_are_cached_between_fetches():
+    rec = Recorder()
+    adapter = make(rec)
+    run(adapter)
+    run(adapter)
+    assert sum(r.url.path == "/api/v5/public/instruments" for r in rec.requests) == 2
+
+
+def test_raw_payloads_are_redacted():
+    fetch = run(make(Recorder()))
+    raw = next(r for r in fetch.raw if r.endpoint == "/api/v5/account/balance")
+    assert raw.payload["data"][0]["uid"] == "[redacted]"
+    assert "test-key" not in json.dumps([r.payload for r in fetch.raw])
+
+
+@pytest.mark.parametrize("response,status,code", [
+    (lambda r: httpx.Response(200, json={"code": "50113", "msg": "Invalid Sign", "data": []}),
+     FetchStatus.AUTH_FAILED, "okx_50113"),
+    (lambda r: httpx.Response(200, json={"code": "50011", "msg": "Too Many Requests", "data": []}),
+     FetchStatus.RATE_LIMITED, "okx_50011"),
+    (lambda r: httpx.Response(429, json={}), FetchStatus.RATE_LIMITED, "http_429"),
+    (lambda r: httpx.Response(401, json={}), FetchStatus.AUTH_FAILED, "http_401"),
+    (lambda r: httpx.Response(500, text="oops"), FetchStatus.FAILED, "http_500"),
+    (lambda r: httpx.Response(200, text="not json"), FetchStatus.PARSE_FAILED, "invalid_json"),
+    (lambda r: httpx.Response(302, headers={"location": "https://example.com"}), FetchStatus.FAILED, "redirect"),
+])
+def test_errors_never_produce_balances(response, status, code):
+    fetch = run(make(Recorder({"/api/v5/finance/savings/balance": response})))
+    assert fetch.status is status and fetch.error_code == code
+    assert fetch.positions == [] and fetch.cash == {} and fetch.equity_reported is None
+
+
+def test_malformed_payload_is_parse_failure():
+    bad = ok([{"totalEq": "1", "details": [{"ccy": "BTC", "eq": "abc"}]}])
+    fetch = run(make(Recorder({"/api/v5/account/balance": lambda r: httpx.Response(200, json=bad)})))
+    assert fetch.status is FetchStatus.PARSE_FAILED
+
+
+def test_timeout_is_reported():
+    async def slow(request):
+        await asyncio.sleep(1)
+        return httpx.Response(200, json=FIXTURES["/api/v5/account/balance"])
+
+    adapter = OkxAdapter(ACC, CREDS, transport=httpx.MockTransport(slow), clock=lambda: NOW)
+    fetch = asyncio.run(guarded_fetch(ACC, 0.05, adapter.fetch, now=lambda: NOW))
+    assert fetch.status is FetchStatus.TIMEOUT and fetch.positions == []
+
+
+def test_read_only_client_rejects_unlisted_method():
+    client = ReadOnlyClient("https://example.invalid", {("GET", "/a", None)})
+    with pytest.raises(PermissionError):
+        asyncio.run(client.request("POST", "/a"))
+    with pytest.raises(PermissionError):
+        asyncio.run(client.request("GET", "/a", api_id="x"))
+
+
+def test_probe_summary_hides_values_by_default():
+    from portfolio_monitor.probe import summarize
+
+    fetch = run(make(Recorder()))
+    text = json.dumps(summarize(fetch, show_values=False), default=str)
+    assert "52000.12" not in text and "1000.5" not in text
+    assert summarize(fetch, show_values=False)["positions_by_kind"]["swap"] == 4
+    assert "52000.12" in json.dumps(summarize(fetch, show_values=True), default=str)
