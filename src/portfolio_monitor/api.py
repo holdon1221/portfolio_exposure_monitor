@@ -3,28 +3,37 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import math
 import shutil
 import sqlite3
 import sys
 import uuid
+import zlib
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Path as PathParam, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from portfolio_monitor.auth import COOKIE_NAME, SESSION_SECONDS, LoginLimiter, Sessions, verify_password
 from portfolio_monitor.exposure.aggregate import DIMENSIONS
 from portfolio_monitor.models import iso, minute_floor, parse_iso, utc_now
 from portfolio_monitor.storage.db import connect
-from portfolio_monitor.storage.repo import unpack
 
 RESOLUTIONS = {"1m": 1, "5m": 5, "15m": 15, "1h": 60, "1d": 1440}
 MAX_POINTS = 5000
+MAX_EXPOSURE_POINTS = 1000
+MAX_PAYLOAD_BYTES = 8 * 1024 * 1024
+MAX_REQUEST_DECOMPRESSED = 256 * 1024 * 1024
+MAX_BODY = 4096
+LOOPBACK = {"127.0.0.1", "::1"}
+EARLIEST = datetime(2000, 1, 1).astimezone()
+LATEST = datetime(2100, 1, 1).astimezone()
 MAX_RANGE = timedelta(days=366)
 ACCOUNT_KEY = r"^(\*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
 TOTAL_FIELDS = ("nav_krw", "usd_krw", "cash", "stablecoins", "long", "short", "net", "gross")
@@ -32,7 +41,26 @@ LEVEL = "^(" + "|".join(DIMENSIONS) + ")$"
 
 
 class Login(BaseModel):
-    password: str
+    password: str = Field(min_length=1, max_length=256)
+
+
+def unpack_limited(blob: bytes, budget: list[int]) -> dict:
+    inflater = zlib.decompressobj()
+    data = inflater.decompress(blob, MAX_PAYLOAD_BYTES + 1)
+    if len(data) > MAX_PAYLOAD_BYTES or inflater.unconsumed_tail:
+        raise HTTPException(413, "stored payload exceeds the size limit")
+    budget[0] -= len(data)
+    if budget[0] < 0:
+        raise HTTPException(413, "request exceeds the decompression budget")
+    return json.loads(data.decode("utf-8"))
+
+
+def client_address(request: Request) -> str:
+    host = request.client.host if request.client else "unknown"
+    forwarded = request.headers.get("x-forwarded-for")
+    if host in LOOPBACK and forwarded:
+        return forwarded.split(",")[-1].strip()[:64] or host
+    return host
 
 
 def jsonable(value):
@@ -51,9 +79,12 @@ def _time(value: str | None, name: str) -> datetime | None:
     if value is None:
         return None
     try:
-        return parse_iso(value)
-    except ValueError:
+        parsed = parse_iso(value)
+    except (ValueError, OverflowError):
         raise HTTPException(400, f"{name} must be an ISO-8601 timestamp with offset") from None
+    if not EARLIEST <= parsed < LATEST:
+        raise HTTPException(400, f"{name} must be between 2000 and 2100")
+    return parsed
 
 
 def _snapshot_row(conn: sqlite3.Connection, revision: str, at: datetime | None) -> sqlite3.Row:
@@ -74,34 +105,44 @@ def _envelope(row: sqlite3.Row) -> dict:
             "stale_sources": json.loads(row["stale_sources"])}
 
 
-def _payload(conn: sqlite3.Connection, snapshot_id: int, account: str) -> dict:
+def _payload(conn: sqlite3.Connection, snapshot_id: int, account: str, budget: list[int] | None = None) -> dict:
     row = conn.execute("SELECT payload FROM exposure_snapshots WHERE snapshot_id = ? AND account_key = ?",
                        (snapshot_id, account)).fetchone()
     if row is None:
         raise HTTPException(404, "no exposure data for this account at this time")
-    return unpack(row["payload"])
+    return unpack_limited(row["payload"], budget if budget is not None else [MAX_REQUEST_DECOMPRESSED])
 
 
-def _range(start: str, end: str, resolution: str) -> tuple[datetime, datetime, int]:
+def _common(conn: sqlite3.Connection) -> dict:
+    row = conn.execute("SELECT * FROM portfolio_snapshots ORDER BY minute DESC, revision DESC LIMIT 1").fetchone()
+    if row is None:
+        return {"as_of": None, "retrieved_at": None, "revision": None, "revision_kind": None,
+                "quality": "unavailable", "completeness": "partial", "missing_accounts": [], "stale_sources": []}
+    return _envelope(row)
+
+
+def _range(start: str, end: str, resolution: str, cap: int = MAX_POINTS) -> tuple[datetime, datetime, int]:
     a, b = _time(start, "from"), _time(end, "to")
     if b <= a or b - a > MAX_RANGE:
         raise HTTPException(400, "range must be positive and at most 366 days")
     step = RESOLUTIONS[resolution]
-    if (b - a).total_seconds() / 60 / step > MAX_POINTS:
-        raise HTTPException(400, f"too many points; use a coarser resolution (max {MAX_POINTS})")
+    if math.ceil((b - a).total_seconds() / 60 / step) + 1 > cap:
+        raise HTTPException(400, f"too many points; use a coarser resolution (max {cap})")
     return a, b, step
 
 
 def _bucketed(conn: sqlite3.Connection, a: datetime, b: datetime, step: int, revision: str) -> list[sqlite3.Row]:
     pick = "MIN(revision)" if revision == "timely" else "MAX(revision)"
-    rows = conn.execute(f"""SELECT p.* FROM portfolio_snapshots p JOIN (
-                              SELECT minute, {pick} AS rev FROM portfolio_snapshots WHERE minute >= ? AND minute < ?
-                              GROUP BY minute) s ON p.minute = s.minute AND p.revision = s.rev
-                            ORDER BY p.minute""", (iso(a), iso(b))).fetchall()
-    out: dict[int, sqlite3.Row] = {}
-    for row in rows:
-        out[int(parse_iso(row["minute"]).timestamp() // 60 // step)] = row
-    return list(out.values())
+    return conn.execute(f"""
+        WITH latest AS (
+            SELECT MAX(minute) AS minute FROM portfolio_snapshots WHERE minute >= ? AND minute < ?
+            GROUP BY CAST(strftime('%s', substr(minute, 1, 19)) AS INTEGER) / 60 / ?
+        ), rev AS (
+            SELECT p.minute, {pick} AS revision FROM portfolio_snapshots p JOIN latest USING (minute)
+            GROUP BY p.minute
+        )
+        SELECT p.* FROM portfolio_snapshots p JOIN rev USING (minute, revision) ORDER BY p.minute""",
+                        (iso(a), iso(b), step)).fetchall()
 
 
 def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: Path | None = None,
@@ -110,8 +151,22 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
     sessions = sessions or Sessions(session_key)
     limiter = LoginLimiter()
 
+    @app.exception_handler(RequestValidationError)
+    async def invalid(request: Request, exc: RequestValidationError) -> JSONResponse:
+        return JSONResponse({"detail": "invalid request", "fields": [".".join(map(str, e["loc"])) for e in exc.errors()]},
+                            status_code=422)
+
+    @app.exception_handler(Exception)
+    async def crashed(request: Request, exc: Exception) -> JSONResponse:
+        return JSONResponse({"detail": "internal error"}, status_code=500, headers={"Cache-Control": "no-store"})
+
     @app.middleware("http")
     async def no_store(request: Request, call_next):
+        if request.method == "POST":
+            length = request.headers.get("content-length")
+            if length is None or not length.isdigit() or int(length) > MAX_BODY:
+                return JSONResponse({"detail": "request body missing or too large"}, status_code=413,
+                                    headers={"Cache-Control": "no-store"})
         response = await call_next(request)
         if request.url.path.startswith("/v1/"):
             response.headers["Cache-Control"] = "no-store"
@@ -131,21 +186,28 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         if not sessions.valid(request.cookies.get(COOKIE_NAME)):
             raise HTTPException(401, "login required")
 
-    @app.post("/v1/login")
+    def same_origin(request: Request) -> None:
+        origin = request.headers.get("origin")
+        site = request.headers.get("sec-fetch-site")
+        if (origin is not None and origin != f"{request.url.scheme}://{request.url.netloc}") or \
+                (site is not None and site not in ("same-origin", "none")):
+            raise HTTPException(403, "cross-origin request refused")
+
+    @app.post("/v1/login", dependencies=[Depends(same_origin)])
     def login(body: Login, request: Request) -> JSONResponse:
-        client = request.client.host if request.client else "unknown"
-        if not limiter.allowed(client):
+        client = client_address(request)
+        ticket = limiter.reserve(client)
+        if ticket is None:
             raise HTTPException(429, "too many failed logins; try again later")
         if not verify_password(body.password, password_hash):
-            limiter.failed(client)
             raise HTTPException(401, "invalid password")
-        limiter.succeeded(client)
+        limiter.succeeded(client, ticket)
         response = JSONResponse({"ok": True})
         response.set_cookie(COOKIE_NAME, sessions.issue(), max_age=SESSION_SECONDS, httponly=True, secure=True,
                             samesite="strict", path="/")
         return response
 
-    @app.post("/v1/logout")
+    @app.post("/v1/logout", dependencies=[Depends(same_origin), Depends(user)])
     def logout() -> JSONResponse:
         response = JSONResponse({"ok": True})
         response.delete_cookie(COOKIE_NAME, path="/", secure=True, httponly=True, samesite="strict")
@@ -167,47 +229,54 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         a, b, step = _range(start, end, resolution)
         rows = _bucketed(conn, a, b, step, revision)
         gaps = [dict(r) for r in conn.execute(
-            "SELECT from_minute, to_minute, reason FROM collection_gaps WHERE to_minute >= ? AND from_minute < ?",
-            (iso(a), iso(b)))]
-        points = [{"as_of": r["minute"], "revision": r["revision"], "quality": r["nav_quality"],
-                   "completeness": r["completeness"], **{f: r[f] for f in ("nav_krw", "gross", "net", "long", "short")}}
-                  for r in rows]
-        return {"from": iso(a), "to": iso(b), "resolution": resolution, "revision": revision, "points": points,
-                "gaps": gaps}
+            """SELECT from_minute, to_minute, reason FROM collection_gaps WHERE to_minute >= ? AND from_minute < ?
+               ORDER BY from_minute LIMIT 1000""", (iso(a), iso(b)))]
+        points = [{"as_of": r["minute"], "retrieved_at": r["computed_at"], "revision": r["revision"],
+                   "revision_kind": r["kind"], "quality": r["nav_quality"], "completeness": r["completeness"],
+                   "missing_accounts": json.loads(r["missing_accounts"]),
+                   "stale_sources": json.loads(r["stale_sources"]),
+                   **{f: r[f] for f in ("nav_krw", "gross", "net", "long", "short")}} for r in rows]
+        return {**_common(conn), "from": iso(a), "to": iso(b), "resolution": resolution, "revision": revision,
+                "points": points, "gaps": gaps}
 
     @app.get("/v1/exposures", dependencies=[Depends(user)])
     def exposures(level: str = Query("sector", pattern=LEVEL), account: str = Query("*", pattern=ACCOUNT_KEY),
-                  at: str | None = None, revision: Literal["latest", "timely"] = "latest", conn=Depends(db)) -> dict:
+                  at: str | None = None, revision: Literal["latest", "timely"] = "latest",
+                  measure: Literal["long", "short", "net", "gross"] = "gross", conn=Depends(db)) -> dict:
         row = _snapshot_row(conn, revision, _time(at, "at"))
         payload = _payload(conn, row["snapshot_id"], account)
-        return jsonable({**_envelope(row), "account": account, "level": level, "status": payload.get("status"),
-                         "totals": payload.get("totals"), "coverage": payload.get("coverage"),
-                         "ratios_defined": payload.get("ratios_defined"),
-                         "buckets": payload.get("dimensions", {}).get(level, {})})
+        buckets = payload.get("dimensions", {}).get(level, {})
+        ordered = sorted(buckets.items(), key=lambda kv: abs(Decimal(str(kv[1][measure]))), reverse=True)
+        return jsonable({**_envelope(row), "account": account, "level": level, "measure": measure,
+                         "status": payload.get("status"), "totals": payload.get("totals"),
+                         "coverage": payload.get("coverage"), "ratios_defined": payload.get("ratios_defined"),
+                         "buckets": [{"key": k, "value": v[measure], **v} for k, v in ordered]})
 
     @app.get("/v1/exposures/history", dependencies=[Depends(user)])
     def exposure_history(entity: str = Query(min_length=1, max_length=300), level: str = Query("sector", pattern=LEVEL),
                          account: str = Query("*", pattern=ACCOUNT_KEY), start: str = Query(alias="from"),
                          end: str = Query(alias="to"), resolution: Literal["1m", "5m", "15m", "1h", "1d"] = "1h",
                          revision: Literal["latest", "timely"] = "latest", conn=Depends(db)) -> dict:
-        a, b, step = _range(start, end, resolution)
+        a, b, step = _range(start, end, resolution, MAX_EXPOSURE_POINTS)
+        budget = [MAX_REQUEST_DECOMPRESSED]
         points = []
         for row in _bucketed(conn, a, b, step, revision):
             stored = conn.execute("SELECT payload FROM exposure_snapshots WHERE snapshot_id = ? AND account_key = ?",
                                   (row["snapshot_id"], account)).fetchone()
-            bucket = unpack(stored["payload"]).get("dimensions", {}).get(level, {}).get(entity) if stored else None
-            points.append({"as_of": row["minute"], "revision": row["revision"], "quality": row["nav_quality"],
-                           "bucket": bucket})
-        return {"entity": entity, "level": level, "account": account, "resolution": resolution, "points": points}
+            bucket = unpack_limited(stored["payload"], budget).get("dimensions", {}).get(level, {}).get(entity) \
+                if stored else None
+            points.append({"as_of": row["minute"], "revision": row["revision"], "revision_kind": row["kind"],
+                           "quality": row["nav_quality"], "completeness": row["completeness"], "bucket": bucket})
+        return jsonable({**_common(conn), "entity": entity, "level": level, "account": account,
+                         "resolution": resolution, "points": points})
 
     @app.get("/v1/accounts", dependencies=[Depends(user)])
     def accounts(conn=Depends(db)) -> dict:
+        envelope = _common(conn)
         try:
-            row = _snapshot_row(conn, "latest", None)
-            states = _payload(conn, row["snapshot_id"], "*").get("accounts", {})
-            envelope = _envelope(row)
+            states = _payload(conn, _snapshot_row(conn, "latest", None)["snapshot_id"], "*").get("accounts", {})
         except HTTPException:
-            states, envelope = {}, {}
+            states = {}
         out = []
         for acc in conn.execute("SELECT account_id, provider, account_type, label, ref_mask, enabled FROM accounts"):
             last = conn.execute("""SELECT status, error_code, requested_at FROM collection_runs WHERE account_id = ?
@@ -219,7 +288,8 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         return jsonable({**envelope, "accounts": out})
 
     @app.get("/v1/accounts/{account_id}/positions", dependencies=[Depends(user)])
-    def positions(account_id: str, conn=Depends(db)) -> dict:
+    def positions(account_id: str, limit: int = Query(1000, ge=1, le=5000), offset: int = Query(0, ge=0, le=10 ** 6),
+                  conn=Depends(db)) -> dict:
         try:
             uuid.UUID(account_id)
         except ValueError:
@@ -231,22 +301,25 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         snap = conn.execute("SELECT * FROM account_snapshots WHERE run_id = ?", (run["run_id"],)).fetchone()
         rows = conn.execute("""SELECT p.position_key, i.kind, i.venue, i.symbol, i.name, p.quantity, p.currency,
                                  p.price, p.market_value, p.notional FROM position_snapshots p
-                               JOIN instruments i USING (instrument_id) WHERE p.run_id = ? ORDER BY p.position_key""",
-                            (run["run_id"],)).fetchall()
-        return {"account_id": account_id, "as_of": run["observed_at"], "nav_quality": snap["nav_quality"],
-                "cash": json.loads(snap["cash"]), "cash_quality": snap["cash_quality"],
-                "liabilities": json.loads(snap["liabilities"]), "positions": [dict(r) for r in rows]}
+                               JOIN instruments i USING (instrument_id) WHERE p.run_id = ? ORDER BY p.position_key
+                               LIMIT ? OFFSET ?""", (run["run_id"], limit, offset)).fetchall()
+        return {**_common(conn), "account_id": account_id, "positions_as_of": run["observed_at"],
+                "nav_quality": snap["nav_quality"], "cash": json.loads(snap["cash"]),
+                "cash_quality": snap["cash_quality"], "liabilities": json.loads(snap["liabilities"]),
+                "positions": [dict(r) for r in rows], "limit": limit, "offset": offset}
 
     @app.get("/v1/etfs", dependencies=[Depends(user)])
-    def etfs(conn=Depends(db)) -> dict:
+    def etfs(limit: int = Query(500, ge=1, le=2000), offset: int = Query(0, ge=0, le=10 ** 6),
+             conn=Depends(db)) -> dict:
         rows = conn.execute("""SELECT i.instrument_id, i.kind, i.venue, i.symbol, i.name, m.issuer, m.index_id,
                                  m.leverage, m.source_kind, m.rebalance_rule FROM etf_metadata m
-                               JOIN instruments i USING (instrument_id) ORDER BY i.symbol""").fetchall()
-        return {"etfs": [dict(r) for r in rows]}
+                               JOIN instruments i USING (instrument_id) ORDER BY i.symbol LIMIT ? OFFSET ?""",
+                            (limit, offset)).fetchall()
+        return {**_common(conn), "etfs": [dict(r) for r in rows], "limit": limit, "offset": offset}
 
     @app.get("/v1/etfs/{etf_id}/holdings", dependencies=[Depends(user)])
-    def holdings(etf_id: int, limit: int = Query(500, ge=1, le=5000), offset: int = Query(0, ge=0),
-                 conn=Depends(db)) -> dict:
+    def holdings(etf_id: int = PathParam(ge=1, le=2 ** 62), limit: int = Query(500, ge=1, le=5000),
+                 offset: int = Query(0, ge=0, le=10 ** 6), conn=Depends(db)) -> dict:
         version = conn.execute("""SELECT * FROM etf_versions WHERE etf_id = ? AND completeness != 'failed'
                                   ORDER BY effective_at DESC, recorded_at DESC LIMIT 1""", (etf_id,)).fetchone()
         if version is None:
@@ -254,7 +327,8 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         rows = conn.execute("""SELECT component_key, kind, quantity, weight, market_value, notional, raw_name
                                FROM etf_holdings WHERE version_id = ? ORDER BY component_key LIMIT ? OFFSET ?""",
                             (version["version_id"], limit, offset)).fetchall()
-        return {"version": dict(version), "holdings": [dict(r) for r in rows], "limit": limit, "offset": offset}
+        return {**_common(conn), "version": dict(version), "holdings": [dict(r) for r in rows], "limit": limit,
+                "offset": offset}
 
     @app.get("/v1/rebalance-events", dependencies=[Depends(user)])
     def rebalance_events(limit: int = Query(200, ge=1, le=2000), conn=Depends(db)) -> dict:
@@ -263,18 +337,21 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         out = []
         for e in events:
             obs = conn.execute("""SELECT observed_at, recorded_at, kind, announced_at, effective_at, source_url
-                                  FROM rebalance_observations WHERE event_id = ? ORDER BY recorded_at""",
+                                  FROM rebalance_observations WHERE event_id = ? ORDER BY recorded_at DESC LIMIT 100""",
                                (e["event_id"],)).fetchall()
             out.append({**dict(e), "observations": [dict(o) for o in obs]})
-        return {"events": out}
+        return {**_common(conn), "events": out}
 
     @app.get("/v1/health", dependencies=[Depends(user)])
     def health(conn=Depends(db)) -> dict:
         now = utc_now()
         beat = conn.execute("SELECT at FROM heartbeats WHERE component = 'collector'").fetchone()
         last = conn.execute("SELECT MAX(minute) AS m FROM portfolio_snapshots").fetchone()["m"]
-        streaks = {}
+        streaks, successes = {}, {}
         for acc in conn.execute("SELECT account_id FROM accounts WHERE enabled = 1"):
+            ok = conn.execute("""SELECT MAX(observed_at) AS t FROM collection_runs WHERE account_id = ?
+                                 AND status = 'ok'""", (acc["account_id"],)).fetchone()
+            successes[acc["account_id"]] = ok["t"]
             streak = 0
             for run in conn.execute("""SELECT status FROM collection_runs WHERE account_id = ?
                                        ORDER BY requested_at DESC LIMIT 100""", (acc["account_id"],)):
@@ -283,10 +360,12 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                 streak += 1
             streaks[acc["account_id"]] = streak
         alerts = [dict(r) for r in conn.execute(
-            "SELECT alert_key, severity, message, first_at, last_at, count FROM alerts WHERE resolved_at IS NULL")]
+            """SELECT alert_key, severity, message, first_at, last_at, count FROM alerts WHERE resolved_at IS NULL
+               ORDER BY last_at DESC LIMIT 200""")]
         disk = shutil.disk_usage(Path(db_path).parent)
         backups = sorted(Path(db_path).parent.glob("backups/*.enc"))
-        return {"now": iso(now), "heartbeat_age_seconds": None if beat is None else
+        return {**_common(conn), "now": iso(now), "last_success": successes,
+                "heartbeat_age_seconds": None if beat is None else
                 int((now - parse_iso(beat["at"])).total_seconds()),
                 "last_snapshot": last, "error_streaks": streaks, "open_alerts": alerts,
                 "db_bytes": os.path.getsize(db_path), "disk_free_bytes": disk.free,

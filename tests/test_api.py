@@ -52,7 +52,7 @@ def client(tmp_path):
     populate(conn)
     conn.close()
     app = create_app(db, HASH, KEY)
-    return TestClient(app, base_url="https://testserver")
+    return TestClient(app, base_url="https://testserver", client=("127.0.0.1", 50000))
 
 
 def login(client):
@@ -92,9 +92,10 @@ def test_login_cookie_flags_and_logout(client):
     cookie = r.headers["set-cookie"]
     assert "HttpOnly" in cookie and "Secure" in cookie and "SameSite=strict" in cookie and "Path=/" in cookie
     assert client.get("/v1/portfolio/latest").status_code == 200
-    client.post("/v1/logout")
-    client.cookies.clear()
+    out = client.post("/v1/logout")
+    assert out.status_code == 200 and 'pem_session=""' in out.headers["set-cookie"]
     assert client.get("/v1/portfolio/latest").status_code == 401
+    assert client.post("/v1/logout").status_code == 401
 
 
 def test_rate_limited_login(client):
@@ -159,9 +160,9 @@ def test_accounts_positions_and_health(client):
     assert client.get("/v1/accounts/not-a-uuid/positions").status_code == 400
     health = client.get("/v1/health").json()
     assert health["last_snapshot"] == "2026-12-01T00:02:00.000000Z" and health["error_streaks"][A2.id] == 0
-    assert client.get("/v1/etfs").json() == {"etfs": []}
+    assert client.get("/v1/etfs").json()["etfs"] == []
     assert client.get("/v1/etfs/1/holdings").status_code == 404
-    assert client.get("/v1/rebalance-events").json() == {"events": []}
+    assert client.get("/v1/rebalance-events").json()["events"] == []
 
 
 def test_no_write_endpoints(client):
@@ -169,3 +170,64 @@ def test_no_write_endpoints(client):
     for method in ("put", "patch", "delete"):
         assert getattr(client, method)("/v1/portfolio/latest").status_code == 405
     assert client.post("/v1/accounts").status_code == 405
+
+
+def test_forwarded_clients_get_separate_buckets_and_global_limit(client):
+    for i in range(auth.MAX_FAILURES):
+        client.post("/v1/login", json={"password": "x"}, headers={"x-forwarded-for": "100.64.0.1"})
+    assert client.post("/v1/login", json={"password": PASSWORD},
+                       headers={"x-forwarded-for": "100.64.0.1"}).status_code == 429
+    assert client.post("/v1/login", json={"password": PASSWORD},
+                       headers={"x-forwarded-for": "100.64.0.2"}).status_code == 200
+
+
+def test_limiter_reserves_atomically_under_concurrency():
+    import threading
+    limiter = auth.LoginLimiter()
+    granted = []
+
+    def attempt():
+        if limiter.reserve("c") is not None:
+            granted.append(1)
+
+    threads = [threading.Thread(target=attempt) for _ in range(50)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert len(granted) == auth.MAX_FAILURES
+
+
+def test_body_and_input_limits(client):
+    r = client.post("/v1/login", content=b'{"password": "' + b"x" * 5000 + b'"}',
+                    headers={"content-type": "application/json"})
+    assert r.status_code == 413 and r.headers["cache-control"] == "no-store"
+    r = client.post("/v1/login", json={"password": "y" * 300})
+    assert r.status_code == 422 and "yyy" not in r.text
+    login(client)
+    assert client.get("/v1/exposures", params={"at": "9999-12-31T23:59:59Z"}).status_code == 400
+    assert client.get("/v1/etfs/99999999999999999999/holdings").status_code == 422
+
+
+def test_cross_origin_login_refused(client):
+    r = client.post("/v1/login", json={"password": PASSWORD}, headers={"origin": "https://evil.example"})
+    assert r.status_code == 403
+
+
+def test_malformed_cookie_is_401(client):
+    assert not Sessions(KEY).valid("abc.\u00e9\u00e9")
+    client.cookies.set(COOKIE_NAME, "abc.%C3%A9")
+    assert client.get("/v1/portfolio/latest").status_code == 401
+
+
+def test_envelopes_measure_and_revision_kind(client):
+    login(client)
+    pos = client.get(f"/v1/accounts/{A1.id}/positions").json()
+    assert pos["as_of"] == "2026-12-01T00:02:00.000000Z" and "missing_accounts" in pos
+    health = client.get("/v1/health").json()
+    assert health["revision"] == 0 and health["last_success"][A1.id].startswith("2026-12-01T00:02")
+    exp = client.get("/v1/exposures", params={"measure": "long"}).json()
+    assert exp["measure"] == "long" and exp["buckets"][0]["value"] == "500"
+    hist = client.get("/v1/portfolio/history", params={"from": "2026-12-01T00:00:00Z",
+                                                        "to": "2026-12-01T00:03:00Z"}).json()
+    assert hist["points"][0]["revision_kind"] == "timely" and hist["as_of"] is not None

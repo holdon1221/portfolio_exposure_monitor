@@ -8,6 +8,7 @@ import hmac
 import json
 import secrets
 import sys
+import threading
 import time
 from collections import deque
 
@@ -61,8 +62,11 @@ class Sessions:
         if not token or token.count(".") != 1:
             return False
         payload, signature = token.split(".")
-        expected = _b64(hmac.new(self._key, payload.encode(), hashlib.sha256).digest())
-        if not hmac.compare_digest(signature, expected):
+        try:
+            expected = _b64(hmac.new(self._key, payload.encode("ascii"), hashlib.sha256).digest())
+            if not hmac.compare_digest(signature.encode("ascii"), expected.encode("ascii")):
+                return False
+        except UnicodeEncodeError:
             return False
         try:
             data = json.loads(_unb64(payload))
@@ -74,24 +78,30 @@ class Sessions:
 class LoginLimiter:
     def __init__(self, clock=time.monotonic):
         self.clock = clock
-        self._failures: dict[str, deque] = {}
+        self._attempts: dict[str, deque] = {}
         self._global: deque = deque()
+        self._lock = threading.Lock()
 
     def _prune(self, q: deque) -> deque:
-        while q and self.clock() - q[0] > FAILURE_WINDOW:
+        while q and self.clock() - q[0][0] > FAILURE_WINDOW:
             q.popleft()
         return q
 
-    def allowed(self, client: str) -> bool:
-        return len(self._prune(self._failures.setdefault(client, deque()))) < MAX_FAILURES and \
-            len(self._prune(self._global)) < GLOBAL_FAILURES
+    def reserve(self, client: str) -> object | None:
+        with self._lock:
+            mine = self._prune(self._attempts.setdefault(client, deque()))
+            if len(mine) >= MAX_FAILURES or len(self._prune(self._global)) >= GLOBAL_FAILURES:
+                return None
+            ticket = (self.clock(), object())
+            mine.append(ticket)
+            self._global.append(ticket)
+            return ticket
 
-    def failed(self, client: str) -> None:
-        self._failures.setdefault(client, deque()).append(self.clock())
-        self._global.append(self.clock())
-
-    def succeeded(self, client: str) -> None:
-        self._failures.pop(client, None)
+    def succeeded(self, client: str, ticket: object) -> None:
+        with self._lock:
+            self._attempts.pop(client, None)
+            if ticket in self._global:
+                self._global.remove(ticket)
 
 
 def main(argv: list[str] | None = None) -> int:
