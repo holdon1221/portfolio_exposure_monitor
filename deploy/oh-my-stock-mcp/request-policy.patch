@@ -363,13 +363,12 @@ index 0000000..26a80b2
 +});
 diff --git a/tests/request-policy.test.mjs b/tests/request-policy.test.mjs
 new file mode 100644
-index 0000000..7ec4e31
+index 0000000..9998bc2
 --- /dev/null
 +++ b/tests/request-policy.test.mjs
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,108 @@
 +import assert from "node:assert/strict";
-+import { execFileSync } from "node:child_process";
-+import { mkdtempSync, readFileSync } from "node:fs";
++import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 +import { tmpdir } from "node:os";
 +import { join } from "node:path";
 +import test from "node:test";
@@ -449,19 +448,28 @@ index 0000000..7ec4e31
 +  }
 +});
 +
++const TEST_CA = `-----BEGIN CERTIFICATE-----
++MIIBhTCCASugAwIBAgIUTbNwb2k1cXJZrlhlSrTQRPHAq5kwCgYIKoZIzj0EAwIw
++GDEWMBQGA1UEAwwNdGVzdC1wcm94eS1jYTAeFw0yNjEyMTkwNjA4MTBaFw0zNjEy
++MTYwNjA4MTBaMBgxFjAUBgNVBAMMDXRlc3QtcHJveHktY2EwWTATBgcqhkjOPQIB
++BggqhkjOPQMBBwNCAATqj/lJUlLqeACgLswsXtbcl70XWnQ8yjEpyNfwnMFPDTIt
++lSJOGiUJLyY5fRiY7JeMlUkeZpJVd4w4kJHbwGxpo1MwUTAdBgNVHQ4EFgQUJaKC
++3da5MoPAQ4mBHTsZHTELEt8wHwYDVR0jBBgwFoAUJaKC3da5MoPAQ4mBHTsZHTEL
++Et8wDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNIADBFAiAotGvIaJUUsHWG
++VnTy7pY9N6Nsk26Su3tMA+O5L5r+uQIhAP7mY6hRZ6C8Mq1r9KSasR5t9gHpXRSd
++gWktaOsZGb9I
++-----END CERTIFICATE-----`;
++const TEST_CA_SPKI_SHA256 = "RFNqdloREFBPEAkzJ+SR6HYLpoonFzO4v3JKvVKD/ks=";
++
 +test("proxy SPKI pin is derived from the configured CA", () => {
 +  const saved = process.env.STOCK_MCP_PROXY_CA;
 +  const dir = mkdtempSync(join(tmpdir(), "proxy-ca-"));
-+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=ca",
-+    "-keyout", join(dir, "k.pem"), "-out", join(dir, "c.pem"), "-days", "1"], { stdio: "ignore" });
-+  execFileSync("openssl", ["x509", "-in", join(dir, "c.pem"), "-pubkey", "-noout", "-out", join(dir, "pub.pem")]);
-+  execFileSync("openssl", ["pkey", "-pubin", "-in", join(dir, "pub.pem"), "-outform", "der", "-out", join(dir, "pub.der")]);
-+  const expected = execFileSync("openssl", ["dgst", "-sha256", "-binary", join(dir, "pub.der")]).toString("base64");
++  writeFileSync(join(dir, "c.pem"), TEST_CA);
 +  try {
 +    delete process.env.STOCK_MCP_PROXY_CA;
 +    assert.throws(() => proxySpkiHash());
 +    process.env.STOCK_MCP_PROXY_CA = join(dir, "c.pem");
-+    assert.equal(proxySpkiHash(), expected);
++    assert.equal(proxySpkiHash(), TEST_CA_SPKI_SHA256);
 +  } finally {
 +    if (saved === undefined) delete process.env.STOCK_MCP_PROXY_CA;
 +    else process.env.STOCK_MCP_PROXY_CA = saved;
