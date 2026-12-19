@@ -22,6 +22,7 @@ from portfolio_monitor.adapters.toss import TossAdapter
 from portfolio_monitor.classification.resolver import load_overrides, sync_overrides
 from portfolio_monitor.classification.taxonomy import load_taxonomy
 from portfolio_monitor.etf.rebalance import load_rules, maintain as maintain_rebalance
+from portfolio_monitor.storage.backup import publish_replica
 from portfolio_monitor.etf.sec import USER_AGENT_ENV, SecClient, SecError, collect, user_agent
 from portfolio_monitor.etf.versions import component_keys, load_registry, sync_registry
 from portfolio_monitor.config import AccountConfig, ConfigError, Settings, load_secrets, load_settings
@@ -237,6 +238,17 @@ class Collector:
                 repo.resolve_alert(self.conn, f"residual:{account_id}", self.clock())
         return True
 
+    async def publish(self, now: datetime) -> None:
+        if self.settings.replica_dir is None:
+            return
+        try:
+            await asyncio.to_thread(publish_replica, self.settings.db_path, self.settings.replica_dir)
+            repo.resolve_alert(self.conn, "replica", now)
+        except (OSError, sqlite3.Error) as exc:
+            log.warning("replica publish failed (%s)", type(exc).__name__)
+            repo.raise_alert(self.conn, "replica", "warning", "read-only replica for the API could not be published",
+                             now)
+
     def check_disk(self, now: datetime) -> None:
         usage = shutil.disk_usage(self.settings.data_dir)
         if usage.free < usage.total * DISK_FREE_FRACTION:
@@ -277,6 +289,7 @@ class Collector:
             self.book.trim(now - BOOK_WINDOW)
             self.check_disk(now)
             repo.heartbeat(self.conn, "collector", now, {"inflight": sum(not t.done() for t in self.inflight.values())})
+            await self.publish(now)
         next_minute = minute + timedelta(minutes=1)
         targets = [t for t in (boundary, next_minute, now + LATE_INTERVAL) if t > now]
         return max(0.05, (min(targets) - now).total_seconds())
