@@ -22,10 +22,10 @@ ACCOUNT_RE = re.compile(r"[0-9-]{6,24}")
 PASSTHROUGH_ENV = ("PATH", "LANG", "PLAYWRIGHT_BROWSERS_PATH")
 ERROR_CODES = {"bad_request", "tool_not_allowed", "mcp_error", "tool_error", "timeout", "unavailable", "bad_result",
                "auth_failed"}
-AUTH_HINTS = ("인증", "로그인", "비밀번호", "보안", "login", "auth", "credential", "captcha", "otp", "mfa", "2fa",
-              "two-factor", "verification", "verify")
+AUTH_HINTS = ("인증", "로그인", "비밀번호", "보안", "본인", "세션", "login", "log in", "sign in", "signin", "auth",
+              "credential", "password", "captcha", "otp", "mfa", "2fa", "factor", "challenge", "verif", "session")
 SAFE_STDERR_RE = re.compile(r"\[request-policy\] denied ([A-Z]{3,7}) (https://[A-Za-z0-9.-]{1,253}(?::[0-9]{1,5})?)"
-                            r"(/\S{0,300}) ([a-z-]{1,30})")
+                            r"(/[A-Za-z0-9._~/-]{0,300}) ([a-z-]{1,30})")
 DIGITS_RE = re.compile(r"[0-9]{4,}")
 ACCOUNT_FIELDS = ("brokerId", "accountNumber", "accountType", "totalAssetRaw")
 HOLDING_FIELDS = ("brokerId", "accountNumber", "category", "productCode", "productName", "currency", "quantityRaw",
@@ -145,7 +145,8 @@ def project(tool: str, content: dict) -> dict:
     if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
         raise BridgeError("bad_result")
     scalar = (str, int, float, bool, type(None))
-    return {"brokerId": content.get("brokerId"),
+    broker = content.get("brokerId")
+    return {"brokerId": broker if isinstance(broker, str) else None,
             key: [{f: r[f] for f in fields if f in r and isinstance(r[f], scalar)} for r in rows]}
 
 

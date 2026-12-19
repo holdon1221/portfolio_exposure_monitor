@@ -211,3 +211,11 @@ def test_native_amount_mistaken_for_krw_is_flagged():
     fetch = run(make(fake_call(holdings=holdings)))
     assert fetch.detail["reconciliation"]["foreign_values_in_krw"] is False
     assert fetch.nav_quality is NavQuality.INDETERMINATE
+
+
+def test_cash_without_currency_but_fx_fields_is_flagged():
+    holdings = json.loads(json.dumps(HOLDINGS))
+    holdings["holdings"][3].update(nativeEvaluationAmountRaw="1,428.57", fxRateRaw="1,400")
+    fetch = run(make(fake_call(holdings=holdings)))
+    assert fetch.detail["reconciliation"]["foreign_values_in_krw"] is False
+    assert fetch.nav_quality is NavQuality.INDETERMINATE

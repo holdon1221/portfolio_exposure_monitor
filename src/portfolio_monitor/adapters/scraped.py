@@ -133,7 +133,8 @@ class ScrapedAdapter:
             itemized += value
             currency = str(holding.get("currency") or "KRW").strip().upper()
             native = value if currency == "KRW" else self._native(holding, value, currency)
-            if native is None:
+            fx_fields = any(holding.get(f) not in (None, "") for f in ("nativeEvaluationAmountRaw", "fxRateRaw"))
+            if native is None or (not holding.get("currency") and fx_fields):
                 foreign_ok = False
             if category == "cash":
                 if native is not None:
