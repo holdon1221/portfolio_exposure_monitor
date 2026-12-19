@@ -20,11 +20,11 @@ CREDS = {"app_key": "test-app-key", "secret_key": "test-secret-key"}
 OK = {"return_code": 0, "return_msg": "정상적으로 처리되었습니다"}
 
 KT00018_P1 = dict(OK, tot_evlt_amt="000000895000", prsm_dpst_aset_amt="000001000000", tot_loan_amt="0",
-                  tot_crd_loan_amt="000000000000", acnt_evlt_remn_indv_tot=[
+                  tot_crd_loan_amt="000000000000", tot_crd_ls_amt="0", acnt_evlt_remn_indv_tot=[
                       {"stk_cd": "A005930", "stk_nm": "x", "rmnd_qty": "000000000010", "cur_prc": "-00072000",
                        "evlt_amt": "000000720000"}])
 KT00018_P2 = dict(OK, tot_evlt_amt="000000895000", prsm_dpst_aset_amt="000001000000", tot_loan_amt="0",
-                  tot_crd_loan_amt="0", acnt_evlt_remn_indv_tot=[
+                  tot_crd_loan_amt="0", tot_crd_ls_amt="0", acnt_evlt_remn_indv_tot=[
                       {"stk_cd": "A069500", "stk_nm": "y", "rmnd_qty": "000000000005", "cur_prc": "+00035000",
                        "evlt_amt": "000000175000"},
                       {"stk_cd": "A000660", "stk_nm": "z", "rmnd_qty": "000000000000", "cur_prc": "+1",
@@ -33,7 +33,7 @@ KT00001 = dict(OK, entr="000000100000", d2_entra="000000105000", ch_uncla_tot="0
                etc_loan_tot="0", stk_entr_prst=[])
 UST21070 = dict(OK, tot_evlt_amt_krw="2387000", result_list=[
     {"stk_cd": "AAPL", "crnc_code": "USD", "poss_qty": "10", "now_pric": "+170.50", "evlt_amt": "1705.00",
-     "evlt_amt_krw": "2387000", "frgn_stk_nm": "APPLE"}])
+     "evlt_amt_krw": "2387000", "exch_rate": "1400.00", "frgn_stk_nm": "APPLE", "stex_nm": "NASDAQ"}])
 UST21120 = dict(OK, won_entr="100000", aset_evlt_amt="2627000", result_list=[
     {"crnc_code": "USD", "fx_entr": "100.00", "crnc_rt": "1400.00"},
     {"crnc_code": "JPY", "fx_entr": "0", "crnc_rt": "9.1"}])
@@ -90,16 +90,15 @@ def test_domestic_and_us_holdings_with_paging():
     fetch = run(make(Fake()))
     assert fetch.status is FetchStatus.OK
     by_key = {p.position_key: p for p in fetch.positions}
-    assert set(by_key) == {"KR:005930", "KR:069500", "US:AAPL"}
+    assert set(by_key) == {"KR:005930", "KR:069500", "US:AAPL:USD"}
     assert by_key["KR:005930"].quantity == Decimal("10")
     assert by_key["KR:005930"].price == Decimal("72000")
     assert by_key["KR:069500"].market_value == Decimal("175000")
-    assert by_key["US:AAPL"].currency == "USD" and by_key["US:AAPL"].price == Decimal("170.50")
+    assert by_key["US:AAPL:USD"].currency == "USD" and by_key["US:AAPL:USD"].price == Decimal("170.50")
     assert fetch.cash == {"KRW": Decimal("105000"), "USD": Decimal("100.00")}
     assert fetch.liabilities == {"KRW": Decimal("0")}
     assert fetch.unsettled == {"KRW": Decimal("5000")}
-    assert fetch.detail["reconciliation"] == {"domestic_total": True, "krw_deposit_overlap": True,
-                                              "us_total": True, "us_holdings_total": True}
+    assert all(fetch.detail["reconciliation"].values()) and len(fetch.detail["reconciliation"]) == 7
     assert fetch.nav_quality is NavQuality.EXACT
 
 
@@ -133,7 +132,8 @@ def test_domestic_only_account():
     assert fetch.status is FetchStatus.OK
     assert {p.position_key for p in fetch.positions} == {"KR:005930", "KR:069500"}
     assert not any(r.url.path == "/api/us/acnt" for r in fake.requests)
-    assert fetch.detail["reconciliation"] == {"domestic_total": True}
+    assert set(fetch.detail["reconciliation"]) == {"domestic_holdings_total", "domestic_total",
+                                                   "no_unresolved_liabilities"}
 
 
 def test_token_reused_and_kst_expiry():
@@ -216,6 +216,20 @@ def test_liabilities_are_explicit_and_reconciled():
     fetch = run(make(fake, creds=dict(CREDS, include_us=False)))
     assert fetch.liabilities == {"KRW": Decimal("50000")}
     assert fetch.detail["reconciliation"]["domestic_total"] is True
+    assert fetch.detail["reconciliation"]["no_unresolved_liabilities"] is False
+    assert fetch.nav_quality is NavQuality.INDETERMINATE
+
+
+def test_overlapping_liability_fields_are_not_double_counted():
+    fake = Fake()
+    p1 = dict(KT00018_P1, tot_loan_amt="50000", tot_crd_loan_amt="50000", prsm_dpst_aset_amt="950000")
+    pages = iter([p1, KT00018_P2])
+    fake.overrides["kt00018"] = lambda r: httpx.Response(
+        200, json=next(pages), headers={"cont-yn": "Y" if r.headers.get("cont-yn") != "Y" else "N",
+                                        "next-key": "page2"})
+    fetch = run(make(fake, creds=dict(CREDS, include_us=False)))
+    assert fetch.liabilities == {"KRW": Decimal("50000")}
+    assert fetch.nav_quality is NavQuality.INDETERMINATE
 
 
 @pytest.mark.parametrize("row", [
@@ -239,16 +253,77 @@ def test_paging_requires_next_key():
 
 def test_endless_paging_is_bounded():
     fake = Fake()
+    counter = iter(range(1000))
     fake.overrides["kt00018"] = lambda r: httpx.Response(200, json=KT00018_P1,
-                                                         headers={"cont-yn": "Y", "next-key": "page2"})
+                                                         headers={"cont-yn": "Y", "next-key": f"k{next(counter)}"})
     assert run(make(fake)).error_code == "too_many_pages"
+
+
+def test_repeated_cursor_and_bad_flag_rejected():
+    fake = Fake()
+    fake.overrides["kt00018"] = lambda r: httpx.Response(200, json=KT00018_P1,
+                                                         headers={"cont-yn": "Y", "next-key": "same"})
+    assert run(make(fake)).error_code == "repeated_cursor"
+    fake.overrides["kt00018"] = lambda r: httpx.Response(200, json=KT00018_P1, headers={"cont-yn": "maybe"})
+    assert run(make(fake)).error_code == "bad_continuation"
+
+
+def test_missing_holdings_list_is_parse_failure():
+    fake = Fake()
+    body = {k: v for k, v in KT00018_P1.items() if k != "acnt_evlt_remn_indv_tot"}
+    fake.overrides["kt00018"] = lambda r: httpx.Response(200, json=body)
+    assert run(make(fake)).status is FetchStatus.PARSE_FAILED
+
+
+def test_domestic_holdings_must_match_summary():
+    fake = Fake()
+    fake.overrides["kt00018"] = lambda r: httpx.Response(200, json=dict(KT00018_P1, acnt_evlt_remn_indv_tot=[]))
+    fetch = run(make(fake))
+    assert fetch.nav_quality is NavQuality.INDETERMINATE
+    assert fetch.detail["reconciliation"]["domestic_holdings_total"] is False
+
+
+def test_us_rows_must_be_self_consistent():
+    fake = Fake()
+    bad = copy.deepcopy(UST21070)
+    bad["result_list"][0]["evlt_amt"] = "170500.00"
+    fake.overrides["ust21070"] = lambda r: httpx.Response(200, json=bad)
+    fetch = run(make(fake))
+    assert fetch.nav_quality is NavQuality.INDETERMINATE
+    assert fetch.detail["reconciliation"]["us_rows_consistent"] is False
+
+
+@pytest.mark.parametrize("rows", [
+    [{"crnc_code": "USD", "fx_entr": "100", "crnc_rt": "0"}],
+    [{"crnc_code": "USD", "fx_entr": "100", "crnc_rt": "1400"}, {"crnc_code": "USD", "fx_entr": "100",
+                                                                  "crnc_rt": "1400"}],
+])
+def test_us_cash_rows_validated(rows):
+    fake = Fake()
+    fake.overrides["ust21120"] = lambda r: httpx.Response(200, json=dict(UST21120, result_list=rows))
+    assert run(make(fake)).status is FetchStatus.PARSE_FAILED
+
+
+def test_http_429_is_rate_limited_and_retry_codes_documented():
+    fake = Fake()
+    fake.overrides["kt00001"] = lambda r: httpx.Response(429, json={"return_code": 1999, "return_msg": "x"})
+    assert run(make(fake)).status is FetchStatus.RATE_LIMITED
+    fake.overrides["kt00001"] = lambda r: httpx.Response(429, json=[1])
+    assert run(make(fake)).status is FetchStatus.RATE_LIMITED
+    fake.overrides["kt00001"] = lambda r: httpx.Response(500, json=[1])
+    assert run(make(fake)).error_code == "http_500"
+    fake.overrides["kt00001"] = lambda r: httpx.Response(200, json={"return_code": 8003, "return_msg": "x"})
+    fake.tokens = 0
+    common_module._STATES.clear()
+    fetch = run(make(fake))
+    assert fetch.status is FetchStatus.AUTH_FAILED and fake.tokens == 1
 
 
 def test_raw_is_canonical_and_sanitized():
     fetch = run(make(Fake()))
     text = json.dumps([r.payload for r in fetch.raw], ensure_ascii=False)
     assert '"rmnd_qty": "10"' in text and '"cur_prc": "-72000"' in text
-    assert "stk_nm" not in text and "APPLE" not in text and "tok1" not in text and "test-secret-key" not in text
+    assert "stk_nm" not in text and "APPLE" not in text and "NASDAQ" not in text and "tok1" not in text and "test-secret-key" not in text
     assert "return_msg" not in text
 
 

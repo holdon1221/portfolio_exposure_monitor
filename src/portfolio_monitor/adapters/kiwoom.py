@@ -46,14 +46,16 @@ MAX_PAGES = 20
 INTERVALS = {"AUTH": 0.25, "TR": 0.25}
 RATE_LIMIT_CODES = {1700, 1701, 1702}
 CREDENTIAL_CODES = {8001, 8002, 8011, 8012}
-TOKEN_CODES = {8003, 8005, 8006, 8009, 8015, 8016, 8031, 8103}
-DEVICE_CODES = {8010, 8030, 8040, 8050}
+TOKEN_CODES = {8003, 8005, 8006, 8009, 8015, 8016}
+TOKEN_RETRY_CODES = {8005, 8031, 8103}
+DEVICE_CODES = {8010, 8030, 8031, 8040, 8050, 8103}
 EMBEDDED_CODE_RE = re.compile(r"\[(\d{3,5}):")
 DOMESTIC_CODE_RE = re.compile(r"A?([0-9A-Z]{6})")
 US_SYMBOL_RE = re.compile(r"[A-Z0-9.\-]{1,12}")
 CURRENCY_RE = re.compile(r"[A-Z]{3}")
 TOLERANCE = Decimal("1")
-DOMESTIC_LIABILITIES = ("tot_loan_amt", "tot_crd_loan_amt")
+REL_TOLERANCE = Decimal("0.005")
+DOMESTIC_LIABILITIES = ("tot_loan_amt", "tot_crd_loan_amt", "tot_crd_ls_amt")
 DEPOSIT_LIABILITIES = ("ch_uncla_tot", "crd_int_npay", "etc_loan_tot")
 RAW_NUMERIC = frozenset({
     "rmnd_qty", "cur_prc", "evlt_amt", "pur_amt", "tot_evlt_amt", "tot_pur_amt", "prsm_dpst_aset_amt",
@@ -61,7 +63,7 @@ RAW_NUMERIC = frozenset({
     "etc_loan_tot", "poss_qty", "now_pric", "evlt_amt_krw", "exch_rate", "tot_evlt_amt_krw", "fx_entr",
     "crnc_rt", "won_entr", "aset_evlt_amt", "return_code",
 })
-RAW_KEEP = RAW_NUMERIC | {"acnt_evlt_remn_indv_tot", "result_list", "stk_cd", "crnc_code", "stex_nm"}
+RAW_KEEP = RAW_NUMERIC | {"acnt_evlt_remn_indv_tot", "result_list", "stk_cd", "crnc_code"}
 
 
 def _num(value, field: str) -> Decimal:
@@ -159,20 +161,22 @@ class KiwoomAdapter:
 
     @staticmethod
     def _json(response: httpx.Response) -> dict:
+        if response.status_code == 429:
+            raise_for_status(response)
         try:
             payload = response.json()
         except ValueError:
-            if response.status_code >= 400:
-                raise_for_status(response)
-            raise ParseError("invalid_json") from None
+            payload = None
         if not isinstance(payload, dict):
-            raise ParseError("unexpected_shape")
+            raise_for_status(response)
+            raise ParseError("invalid_json")
         return payload
 
     async def _tr(self, tr: str, body: dict, list_key: str) -> tuple[dict, list[dict], list[dict]]:
         path = TR_PATH[tr]
         first, rows, pages = None, [], []
         cont, next_key = None, None
+        cursors: set[str] = set()
         for _ in range(MAX_PAGES):
             for attempt in (0, 1):
                 token = await self._bearer()
@@ -184,7 +188,7 @@ class KiwoomAdapter:
                                                      headers=headers, api_id=tr, check_status=False)
                 payload = self._json(response)
                 code = _return_code(payload)
-                if code in TOKEN_CODES and attempt == 0:
+                if code in TOKEN_RETRY_CODES and attempt == 0:
                     if self.state.token == token:
                         self.state.token = None
                     continue
@@ -194,7 +198,7 @@ class KiwoomAdapter:
                     raise_for_status(response)
                     _raise_code(code)
                 break
-            page_rows = payload.get(list_key, [])
+            page_rows = payload.get(list_key)
             if not isinstance(page_rows, list) or not all(isinstance(r, dict) for r in page_rows):
                 raise ParseError("unexpected_shape")
             rows.extend(page_rows)
@@ -202,10 +206,15 @@ class KiwoomAdapter:
             first = first or payload
             cont = response.headers.get("cont-yn")
             next_key = response.headers.get("next-key")
-            if cont != "Y":
+            if cont in (None, "", "N"):
                 return first, rows, pages
+            if cont != "Y":
+                raise ParseError("bad_continuation")
             if not next_key:
                 raise ParseError("missing_next_key")
+            if next_key in cursors:
+                raise ParseError("repeated_cursor")
+            cursors.add(next_key)
         raise ParseError("too_many_pages")
 
     async def fetch(self, requested_at: datetime) -> AccountFetch:
@@ -242,14 +251,20 @@ class KiwoomAdapter:
             positions.append(Position(f"KR:{match.group(1)}", InstrumentKey("stock", "XKRX", match.group(1)), qty,
                                       "KRW", abs(_num(row.get("cur_prc"), "cur_prc")), value))
         cash = {"KRW": _num(deposit.get("d2_entra"), "d2_entra")}
-        liabilities = {"KRW": sum((_num(summary.get(f), f) for f in DOMESTIC_LIABILITIES), Decimal(0))
-                       + sum((_num(deposit.get(f), f) for f in DEPOSIT_LIABILITIES), Decimal(0))}
+        liability_fields = {f: _num(summary.get(f), f) for f in DOMESTIC_LIABILITIES}
+        liability_fields |= {f: _num(deposit.get(f), f) for f in DEPOSIT_LIABILITIES}
+        liabilities = {"KRW": max(liability_fields.values())}
         domestic_total = _num(summary.get("prsm_dpst_aset_amt"), "prsm_dpst_aset_amt")
-        checks = {"domestic_total": abs(domestic_value + cash["KRW"] - liabilities["KRW"] - domestic_total)
-                  <= TOLERANCE}
+        checks = {
+            "domestic_holdings_total": abs(domestic_value - _num(summary.get("tot_evlt_amt"), "tot_evlt_amt"))
+            <= TOLERANCE,
+            "domestic_total": abs(domestic_value + cash["KRW"] - liabilities["KRW"] - domestic_total) <= TOLERANCE,
+            "no_unresolved_liabilities": all(v == 0 for v in liability_fields.values()),
+        }
         totals = {"domestic_prsm_dpst_aset_amt": domestic_total}
         if us_summary is not None:
             us_value_krw = Decimal(0)
+            us_rows_consistent = True
             for row in us_rows:
                 symbol = str(row.get("stk_cd", "")).strip()
                 currency = str(row.get("crnc_code", "")).strip()
@@ -258,24 +273,34 @@ class KiwoomAdapter:
                 qty = _num(row.get("poss_qty"), "poss_qty")
                 if qty == 0:
                     continue
-                us_value_krw += _num(row.get("evlt_amt_krw"), "evlt_amt_krw")
-                positions.append(Position(f"US:{symbol}", InstrumentKey("stock", "US", symbol), qty, currency,
-                                          abs(_num(row.get("now_pric"), "now_pric")),
-                                          _num(row.get("evlt_amt"), "evlt_amt")))
+                value = _num(row.get("evlt_amt"), "evlt_amt")
+                value_krw = _num(row.get("evlt_amt_krw"), "evlt_amt_krw")
+                rate = _num(row.get("exch_rate"), "exch_rate")
+                if rate <= 0 or abs(value * rate - value_krw) > max(TOLERANCE, value_krw * REL_TOLERANCE):
+                    us_rows_consistent = False
+                us_value_krw += value_krw
+                positions.append(Position(f"US:{symbol}:{currency}", InstrumentKey("stock", "US", symbol), qty,
+                                          currency, abs(_num(row.get("now_pric"), "now_pric")), value))
             fx_cash_krw = Decimal(0)
+            seen_currencies: set[str] = set()
             for row in us_cash_rows:
                 currency = str(row.get("crnc_code", "")).strip()
-                if not CURRENCY_RE.fullmatch(currency):
+                if not CURRENCY_RE.fullmatch(currency) or currency in seen_currencies:
                     raise ParseError("unexpected_item")
+                seen_currencies.add(currency)
                 amount = _num(row.get("fx_entr"), "fx_entr")
                 if currency == "KRW" or amount == 0:
                     continue
-                cash[currency] = cash.get(currency, Decimal(0)) + amount
-                fx_cash_krw += amount * _num(row.get("crnc_rt"), "crnc_rt")
+                rate = _num(row.get("crnc_rt"), "crnc_rt")
+                if rate <= 0:
+                    raise ParseError("bad_rate")
+                cash[currency] = amount
+                fx_cash_krw += amount * rate
             won = _num(us_cash.get("won_entr"), "won_entr")
             us_total = _num(us_cash.get("aset_evlt_amt"), "aset_evlt_amt")
             checks["krw_deposit_overlap"] = won == _num(deposit.get("entr"), "entr")
             checks["us_total"] = abs(won + fx_cash_krw + us_value_krw - us_total) <= TOLERANCE
+            checks["us_rows_consistent"] = us_rows_consistent
             checks["us_holdings_total"] = abs(
                 us_value_krw - _num(us_summary.get("tot_evlt_amt_krw"), "tot_evlt_amt_krw")) <= TOLERANCE
             totals["us_aset_evlt_amt"] = us_total
@@ -300,6 +325,7 @@ class KiwoomAdapter:
             detail={
                 "reconciliation": checks,
                 "reported_totals_krw": totals,
+                "liability_fields": liability_fields,
                 "nav_rule_confirmed": self.nav_confirmed,
                 "include_us": self.include_us,
                 "nav_rule": "domestic kt00018 holdings + kt00001 d+2 deposit - explicit liabilities reconciled with "
