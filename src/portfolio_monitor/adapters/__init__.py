@@ -11,6 +11,11 @@ def _identity(account: AccountConfig, section: dict) -> tuple | None:
         if not key or not section.get("secret_key"):
             raise ConfigError(f"missing app_key or secret_key for {account.label}")
         return (key,)
+    if account.provider in ("shinhan", "mirae"):
+        number = "".join(c for c in str(section.get("account_number", "")) if c.isdigit())
+        if not section.get("socket") or len(number) < 6:
+            raise ConfigError(f"missing socket or account_number for {account.label}")
+        return (section["socket"], number)
     if account.provider == "toss":
         client = section.get("client_id")
         if not client or not section.get("client_secret"):
@@ -60,4 +65,8 @@ def build_adapter(account: AccountConfig, secrets: dict, transport=None):
         from portfolio_monitor.adapters.toss import TossAdapter
 
         return TossAdapter(account.id, creds, transport=transport, nav_confirmed=account.nav_confirmed)
+    if account.provider in ("shinhan", "mirae"):
+        from portfolio_monitor.adapters.scraped import ScrapedAdapter
+
+        return ScrapedAdapter(account.id, account.provider, creds, nav_confirmed=account.nav_confirmed)
     raise NotImplementedError(f"provider {account.provider} is not implemented yet")
