@@ -517,3 +517,25 @@ def test_offsetting_unexplained_totals_reject_and_cash_rows_do_not_count():
     parsed = parse_nport(small)[1]
     non_cash = sum(1 for h in parsed.holdings if h.kind != "cash")
     assert validate(parsed, non_cash)[0] == "complete"
+
+
+def swap_item(rec_rate="N/A", pay_rate="FEDL01", currency="USD", notional="1600", value="5"):
+    deriv = ('<derivativeInfo><swapDeriv derivCat="SWP"><descRefInstrmnt><indexBasketInfo>'
+             '<indexName>Synthetic Health Index</indexName><indexIdentifier>X</indexIdentifier></indexBasketInfo>'
+             f'</descRefInstrmnt><swapFlag>Y</swapFlag><floatingRecDesc curCd="USD" fixedOrFloating="Floating" '
+             f'floatingRtIndex="{rec_rate}"/><floatingPmntDesc curCd="USD" fixedOrFloating="Floating" '
+             f'floatingRtIndex="{pay_rate}"/><notionalAmt>{notional}</notionalAmt><curCd>{currency}</curCd>'
+             f'<unrealizedAppr>{value}</unrealizedAppr></swapDeriv></derivativeInfo>')
+    return item("TRS", "DE", value, "0.5", None, None, None, "N/A", deriv=deriv)
+
+
+def test_index_total_return_swaps_are_parsed_with_direction():
+    for rec, pay, sign in (("N/A", "FEDL01", 1), ("FEDL01", "N/A", -1)):
+        doc = DOC.replace(b"</invstOrSecs>", swap_item(rec, pay).encode() + b"</invstOrSecs>")
+        swap = next(h for h in parse_nport(doc)[1].holdings if h.raw_name.startswith("[index swap] "))
+        assert (swap.kind, swap.notional, swap.market_value) == ("derivative", D(1600) * sign, D(5))
+        assert swap.raw_name.startswith("[index swap] Synthetic Health Index")
+    for bad in (swap_item("N/A", "N/A"), swap_item("A", "B"), swap_item(currency="EUR"), swap_item(notional="-5")):
+        doc = DOC.replace(b"</invstOrSecs>", bad.encode() + b"</invstOrSecs>")
+        swap = next(h for h in parse_nport(doc)[1].holdings if "TRS" in (h.raw_name or ""))
+        assert swap.notional is None and swap.raw_name.startswith("[notional not mapped] ")

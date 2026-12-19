@@ -488,3 +488,20 @@ def test_unmarked_holdings_keep_their_previous_digest():
             _text(parsed.shares_outstanding), _text(parsed.fund_close), parsed.currency, _text(parsed.multiple),
             iso(parsed.effective_at) if parsed.effective_at else None]
     assert _digest(parsed) == hashlib.sha256(dumps([head, rows]).encode()).hexdigest()
+
+
+def test_index_swap_spreads_over_physical_basket_without_double_leverage(conn):
+    parsed = Parsed(DAY, "issuer_full", [Holding("AAA", "security", A, market_value=D(300)),
+                                         Holding("BBB", "security", B, market_value=D(100)),
+                                         Holding("USD", "cash", None, market_value=D(600)),
+                                         Holding("TRS", "derivative", None, market_value=D(0), notional=D(1600),
+                                                 raw_name="[index swap] Synthetic | TRS")],
+                    fund_net_assets=D(1000), currency="USD")
+    store(conn, parsed, T0)
+    out = expand("acct", FUND, D(1000), "exact", lambda k: EQ, composer(conn, {}, OPEN))
+    values = {leaf.path[-1]: leaf.exposure for leaf in out.leaves if leaf.path[-1] != "cash:USD"}
+    totals = {}
+    for k, v in ((leaf.path[-1], leaf.exposure) for leaf in out.leaves):
+        totals[k] = totals.get(k, D(0)) + v
+    assert totals["stock:US:AAA"] == D(1500) and totals["stock:US:BBB"] == D(500)
+    assert "unresolved:ETF:TRS" not in values and out.unvalued == [] and out.residuals == []

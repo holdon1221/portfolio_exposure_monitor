@@ -26,6 +26,7 @@ COUNT_DROP_LIMIT = Decimal("0.2")
 JUMP_LOW, JUMP_HIGH = Decimal("0.5"), Decimal(2)
 MAX_DEPTH = 5
 UNMAPPED = "[notional not mapped] "
+INDEX_SWAP = "[index swap] "
 DEFAULT_REGISTRY = Path(__file__).with_name("registry.toml")
 ONE = Decimal(1)
 ZERO = Decimal(0)
@@ -337,7 +338,7 @@ class Composer:
                LEFT JOIN instruments i ON i.instrument_id = h.component_instrument_id WHERE h.version_id = ?
                ORDER BY h.component_key""", (version["version_id"],)).fetchall()
         net_assets, currency = _dec(version["fund_net_assets"]), version["currency"]
-        components = []
+        components, swaps = [], []
         for r in rows:
             instrument = InstrumentKey(r["ikind"], r["venue"], r["symbol"]) if r["ikind"] else None
             mapped = self._isins.get(r["component_key"]) if instrument is None and r["kind"] != "cash" else None
@@ -366,8 +367,13 @@ class Composer:
             if marker:
                 exposure = None
             weight = exposure if derivative else exposure or ZERO
-            components.append(Component(instrument, r["kind"], weight, price_return, jump,
-                                        physical if derivative else None, quantity, price_krw))
+            component = Component(instrument, r["kind"], weight, price_return, jump,
+                                  physical if derivative else None, quantity, price_krw)
+            if derivative and weight is not None and (r["raw_name"] or "").startswith(INDEX_SWAP):
+                swaps.append(component)
+            else:
+                components.append(component)
+        components = _spread_index_swaps(components, swaps)
         fund_quote = self.market.prices.get(key)
         close = _dec(version["fund_close"])
         fund_return = fund_quote.price / close if fund_quote is not None and close and currency \
@@ -378,8 +384,22 @@ class Composer:
         carried = self.carried_forward(version)
         if carried:
             self.flags.add(f"holdings_carried_forward:{_key_text(key)}")
-        return Composition(version["source_kind"], tuple(components), coverage, fund_return, multiple,
+        return Composition(version["source_kind"], components, coverage, fund_return, multiple,
                            _dec(version["shares_outstanding"]), "estimated" if carried else None)
+
+
+def _spread_index_swaps(components: list[Component], swaps: list[Component]) -> tuple[Component, ...]:
+    basket = [c for c in components if c.kind == "security" and c.weight and c.weight > 0]
+    total = sum((c.weight for c in basket), ZERO)
+    out = list(components)
+    for swap in swaps:
+        if not total:
+            out.append(swap)
+            continue
+        out.append(Component(swap.key, "derivative", ZERO, None, False, swap.mtm_weight, None, None))
+        out.extend(Component(c.key, "derivative", swap.weight * c.weight / total, c.price_return, c.corporate_action,
+                             None, None, None) for c in basket)
+    return tuple(out)
 
 
 def _dec(value) -> Decimal | None:
