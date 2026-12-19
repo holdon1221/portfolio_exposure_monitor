@@ -246,8 +246,10 @@ def test_eur_future_without_notional_currency_is_unmapped_and_gaps_are_not_cover
     assert [h.notional for h in rows if h.raw_name.endswith("EUR FUT")] == [D(0)]
     sep1 = datetime(2026, 9, 1, 13, 30, tzinfo=timezone.utc)
     oct20 = datetime(2026, 10, 20, 13, 30, tzinfo=timezone.utc)
-    sessions = [Session(sep1, sep1), Session(oct20, oct20)]
-    assert effective_for(date(2026, 9, 30), sessions) == (datetime(2026, 10, 1, 4, 0, tzinfo=timezone.utc), "rule")
+    assert effective_for(date(2026, 9, 30), [[Session(sep1, sep1)], [Session(oct20, oct20)]]) == \
+        (datetime(2026, 10, 1, 4, 0, tzinfo=timezone.utc), "rule")
+    oct1 = datetime(2026, 10, 1, 13, 30, tzinfo=timezone.utc)
+    assert effective_for(date(2026, 9, 30), [[Session(sep1, sep1), Session(oct1, oct1)]]) == (oct1, "rule")
 
 
 def test_ticker_map_with_wrong_shape_is_not_cached():
@@ -270,3 +272,17 @@ def test_compressed_bodies_are_rejected():
         lambda r: httpx.Response(200, content=b"x", headers={"Content-Encoding": "gzip"})))
     with pytest.raises(Exception, match="compressed|encoding"):
         asyncio.run(client.series_for("IVV"))
+
+
+def test_ticker_map_without_valid_series_is_not_cached():
+    bad = json.dumps({"fields": ["cik", "seriesId", "classId", "symbol"], "data": [[1, "X1", "C1", "IVV"]]}).encode()
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(200, content=bad if len(calls) == 1 else TICKERS)
+
+    client = SecClient(AGENT, transport=httpx.MockTransport(handler))
+    with pytest.raises(SecError):
+        asyncio.run(client.series_for("IVV"))
+    assert asyncio.run(client.series_for("IVV")) == "S000004310"
