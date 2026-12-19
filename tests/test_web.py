@@ -1,0 +1,68 @@
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from portfolio_monitor.api import create_app
+from portfolio_monitor.auth import hash_password
+from portfolio_monitor.storage.db import connect, migrate
+
+WEB = Path(__file__).resolve().parents[1] / "src/portfolio_monitor/web"
+
+
+@pytest.fixture
+def client(tmp_path):
+    db = tmp_path / "m.db"
+    migrate(connect(db))
+    return TestClient(create_app(db, hash_password("long enough password"), "k" * 48, WEB),
+                      base_url="https://testserver", client=("127.0.0.1", 1))
+
+
+def test_static_files_served_with_security_headers(client):
+    for path, kind in (("/", "text/html"), ("/app.js", "javascript"), ("/sw.js", "javascript"),
+                       ("/manifest.webmanifest", ""), ("/vendor/echarts.min.js", "javascript")):
+        r = client.get(path)
+        assert r.status_code == 200 and kind in r.headers["content-type"]
+        csp = r.headers["content-security-policy"]
+        assert "script-src 'self'" in csp and "frame-ancestors 'none'" in csp and "unsafe-eval" not in csp
+
+
+def test_html_has_no_inline_scripts_or_handlers():
+    html = (WEB / "index.html").read_text()
+    assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html)
+    assert not re.search(r"\son[a-z]+=", html)
+
+
+def test_manifest_is_valid():
+    manifest = json.loads((WEB / "manifest.webmanifest").read_text())
+    assert manifest["display"] == "standalone" and manifest["start_url"] == "/" and manifest["icons"]
+
+
+def test_service_worker_never_caches_api():
+    sw = (WEB / "sw.js").read_text()
+    assert 'url.pathname.startsWith("/v1/")' in sw
+    assets = re.search(r"const ASSETS = \[(.*?)\];", sw, re.S).group(1)
+    assert "/v1/" not in assets
+    assert 'event.request.method !== "GET"' in sw
+
+
+def test_app_uses_no_storage_or_innerhtml():
+    js = (WEB / "app.js").read_text()
+    for forbidden in ("localStorage", "sessionStorage", "indexedDB", "innerHTML", "eval(", "new Function"):
+        assert forbidden not in js
+    assert 'cache: "no-store"' in js and "setInterval(refresh, 10000)" in js
+
+
+def test_vendor_license_present():
+    assert "Apache License" in (WEB / "vendor/ECHARTS_LICENSE").read_text()
+    assert "Apache" in (WEB / "vendor/ECHARTS_NOTICE").read_text()
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_scripts_parse():
+    for name in ("app.js", "sw.js"):
+        subprocess.run(["node", "--check", str(WEB / name)], check=True)
