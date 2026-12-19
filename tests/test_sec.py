@@ -467,3 +467,16 @@ def test_malformed_ticker_map_also_backs_off(monkeypatch):
         with pytest.raises(SecError):
             asyncio.run(client.series_for("IVV"))
     assert len(calls) == 1
+
+
+def test_fund_level_assets_and_liabilities_balance_holdings():
+    levered = DOC.replace(b"<totAssets>1010</totAssets><netAssets>1000</netAssets>",
+                          b"<totAssets>1150</totAssets><totLiabs>150</totLiabs><netAssets>1000</netAssets>")
+    levered = levered.replace(b"<valUSD>600</valUSD>", b"<valUSD>725</valUSD>")
+    series, parsed = parse_nport(levered)
+    rows = {h.component_key: h for h in parsed.holdings}
+    assert rows["other-liabilities"].kind == "cash" and rows["other-liabilities"].market_value == D(-150)
+    assert rows["other-assets"].market_value == D(1150) - D(725 + 300 + 50 + 10 + 40)
+    assert validate(parsed, None)[:2] == ("complete", D(1))
+    unbalanced = DOC.replace(b"<valUSD>600</valUSD>", b"<valUSD>725</valUSD>")
+    assert validate(parse_nport(unbalanced)[1], None)[0] == "failed"

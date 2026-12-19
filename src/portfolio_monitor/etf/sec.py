@@ -266,6 +266,15 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
     if cash:
         merged[("cash-not-reported", "cash", None, False)] = {"value": cash, "notional": None, "quantity": None,
                                                          "name": "Cash not reported in parts C or D"}
+    total_assets, total_liabilities = _number(_text(fund, "totAssets")), _number(_text(fund, "totLiabs"))
+    if total_assets is not None and total_liabilities is not None:
+        positive = sum((r["value"] for r in merged.values() if r["value"] > 0), Decimal(0))
+        negative = sum((-r["value"] for r in merged.values() if r["value"] < 0), Decimal(0))
+        for key, amount, name in (("other-assets", total_assets - positive, "Receivables and other assets"),
+                                  ("other-liabilities", negative - total_liabilities, "Payables and other liabilities")):
+            if amount:
+                merged[(key, "cash", None, False)] = {"value": amount, "notional": None, "quantity": None,
+                                                      "name": f"{name} not itemized (fund totals)"}
     holdings = []
     used: set[str] = set()
     for (identity, kind, instrument, _), row in sorted(merged.items(), key=lambda kv: str(kv[0])):
