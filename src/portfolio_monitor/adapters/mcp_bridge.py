@@ -22,8 +22,11 @@ ACCOUNT_RE = re.compile(r"[0-9-]{6,24}")
 PASSTHROUGH_ENV = ("PATH", "LANG", "PLAYWRIGHT_BROWSERS_PATH")
 ERROR_CODES = {"bad_request", "tool_not_allowed", "mcp_error", "tool_error", "timeout", "unavailable", "bad_result",
                "auth_failed"}
-AUTH_HINTS = ("인증", "로그인", "비밀번호", "login", "auth", "credential", "captcha", "otp")
-SAFE_STDERR_RE = re.compile(r"\[request-policy\] denied [A-Z]{3,7} \S{1,300} [a-z-]{1,30}")
+AUTH_HINTS = ("인증", "로그인", "비밀번호", "보안", "login", "auth", "credential", "captcha", "otp", "mfa", "2fa",
+              "two-factor", "verification", "verify")
+SAFE_STDERR_RE = re.compile(r"\[request-policy\] denied ([A-Z]{3,7}) (https://[A-Za-z0-9.-]{1,253}(?::[0-9]{1,5})?)"
+                            r"(/\S{0,300}) ([a-z-]{1,30})")
+DIGITS_RE = re.compile(r"[0-9]{4,}")
 ACCOUNT_FIELDS = ("brokerId", "accountNumber", "accountType", "totalAssetRaw")
 HOLDING_FIELDS = ("brokerId", "accountNumber", "category", "productCode", "productName", "currency", "quantityRaw",
                   "currentPriceRaw", "evaluationAmountRaw", "nativeEvaluationAmountRaw", "fxRateRaw")
@@ -65,9 +68,10 @@ class McpStdio:
                 continue
             if not line:
                 return
-            text = line.decode("utf-8", "replace").strip()
-            if SAFE_STDERR_RE.fullmatch(text):
-                log.warning("%s", text)
+            match = SAFE_STDERR_RE.fullmatch(line.decode("utf-8", "replace").strip())
+            if match:
+                method, origin, path, kind = match.groups()
+                log.warning("[request-policy] denied %s %s%s %s", method, origin, DIGITS_RE.sub("####", path), kind)
 
     async def _send(self, message: dict) -> None:
         self.proc.stdin.write(json.dumps(message).encode() + b"\n")
@@ -115,11 +119,10 @@ class McpStdio:
             return
         if proc.stdin is not None:
             proc.stdin.close()
-        if proc.returncode is None:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
         try:
             await asyncio.wait_for(proc.wait(), 5)
         except TimeoutError:
@@ -141,7 +144,9 @@ def project(tool: str, content: dict) -> dict:
     rows = content.get(key)
     if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
         raise BridgeError("bad_result")
-    return {"brokerId": content.get("brokerId"), key: [{f: r[f] for f in fields if f in r} for r in rows]}
+    scalar = (str, int, float, bool, type(None))
+    return {"brokerId": content.get("brokerId"),
+            key: [{f: r[f] for f in fields if f in r and isinstance(r[f], scalar)} for r in rows]}
 
 
 def validate_request(broker: str, request) -> tuple[str, dict]:

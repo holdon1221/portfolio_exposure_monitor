@@ -23,7 +23,8 @@ FAKE_SERVER = textwrap.dedent("""
     import json, os, subprocess, sys, time
     mode = sys.argv[1]
     print("password=hunter2 secret", file=sys.stderr, flush=True)
-    print("[request-policy] denied POST https://broker.example/order.do fetch", file=sys.stderr, flush=True)
+    print("[request-policy] denied POST https://broker.example/acct/12345678/order.do fetch", file=sys.stderr,
+          flush=True)
     if mode == "child":
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         open(sys.argv[2], "w").write(str(child.pid))
@@ -42,10 +43,13 @@ FAKE_SERVER = textwrap.dedent("""
             out = {"isError": True, "content": [{"type": "text", "text": "boom"}]}
         elif mode == "auth":
             out = {"isError": True, "content": [{"type": "text", "text": "미래에셋증권 인증에 실패했습니다."}]}
+        elif mode == "mfa":
+            out = {"isError": True, "content": [{"type": "text", "text": "MFA required"}]}
         else:
             args = msg["params"]["arguments"]
             row = {"brokerId": args["brokerId"], "accountNumber": args.get("accountNumber", "1234567"),
-                   "ownerName": "Hong", "raw": {"secret": "x"}, "totalAssetRaw": "1,000"}
+                   "ownerName": "Hong", "raw": {"secret": "x"}, "totalAssetRaw": "1,000",
+                   "accountType": {"nested": "secret"}}
             key = "accounts" if msg["params"]["name"] == "get_normalized_accounts" else "holdings"
             out = {"content": [], "structuredContent": {"brokerId": args["brokerId"], key: [row],
                                                         "debugPaths": ["/tmp/x"]}}
@@ -107,7 +111,7 @@ def test_stdio_round_trip_and_brokerid_injection(tmp_path):
 
 
 @pytest.mark.parametrize("mode,code", [("crash", "unavailable"), ("error", "tool_error"), ("slow", "timeout"),
-                                       ("auth", "auth_failed")])
+                                       ("auth", "auth_failed"), ("mfa", "auth_failed")])
 def test_stdio_failures(tmp_path, mode, code):
     async def scenario():
         mcp = stdio(tmp_path, mode, timeout=1.0)
@@ -226,7 +230,8 @@ def test_stderr_is_filtered(tmp_path, caplog):
     with caplog.at_level(logging.WARNING):
         asyncio.run(scenario())
     assert "hunter2" not in caplog.text
-    assert "[request-policy] denied POST https://broker.example/order.do fetch" in caplog.text
+    assert "[request-policy] denied POST https://broker.example/acct/####/order.do fetch" in caplog.text
+    assert "12345678" not in caplog.text
 
 
 def test_close_kills_process_group(tmp_path):
@@ -243,3 +248,25 @@ def test_close_kills_process_group(tmp_path):
     child = asyncio.run(scenario())
     with pytest.raises(ProcessLookupError):
         os.kill(child, 0)
+
+
+def test_group_killed_even_after_parent_exit(tmp_path, monkeypatch):
+    import signal
+
+    import portfolio_monitor.adapters.mcp_bridge as mod
+
+    calls = []
+
+    class Proc:
+        pid = 4242
+        returncode = 0
+        stdin = None
+
+        async def wait(self):
+            return 0
+
+    monkeypatch.setattr(mod.os, "killpg", lambda pid, sig: calls.append((pid, sig)))
+    mcp = stdio(tmp_path)
+    mcp.proc = Proc()
+    asyncio.run(mcp.close())
+    assert calls == [(4242, signal.SIGKILL)]

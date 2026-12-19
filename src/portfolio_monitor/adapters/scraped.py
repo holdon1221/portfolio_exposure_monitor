@@ -36,12 +36,13 @@ BRIDGE_TIMEOUT = 150.0
 def parse_amount(raw, field: str, units: tuple[str, ...] = ()) -> Decimal:
     if isinstance(raw, bool) or raw is None:
         raise ParseError("bad_number", field)
-    text = str(raw).strip().replace(" ", "")
-    if units and text.startswith("₩") and "원" in units:
+    text = str(raw).strip()
+    prefixed = bool(units) and "원" in units and text.startswith("₩")
+    if prefixed:
         text = text[1:]
     for unit in units:
-        if text.endswith(unit):
-            text = text[: -len(unit)]
+        if text.endswith(unit) and not prefixed:
+            text = text[: -len(unit)].rstrip()
             break
     negative = text.startswith("(") and text.endswith(")")
     if negative:
@@ -130,9 +131,14 @@ class ScrapedAdapter:
                 raise ParseError("unexpected_item")
             value = parse_amount(holding.get("evaluationAmountRaw"), "evaluationAmountRaw", KRW_UNITS)
             itemized += value
+            currency = str(holding.get("currency") or "KRW").strip().upper()
+            native = value if currency == "KRW" else self._native(holding, value, currency)
+            if native is None:
+                foreign_ok = False
             if category == "cash":
-                cash["KRW"] = cash.get("KRW", Decimal(0)) + value
-                raw_items.append({"category": category, "value": str(value)})
+                if native is not None:
+                    cash[currency] = cash.get(currency, Decimal(0)) + native
+                raw_items.append({"category": category, "currency": currency, "value_krw": str(value)})
                 continue
             instrument, currency = _instrument(holding)
             quantity = (parse_amount(holding["quantityRaw"], "quantityRaw", QUANTITY_UNITS)
@@ -142,8 +148,6 @@ class ScrapedAdapter:
             price_units = KRW_UNITS if currency == "KRW" else (currency,)
             price = (parse_amount(holding["currentPriceRaw"], "currentPriceRaw", price_units)
                      if holding.get("currentPriceRaw") not in (None, "") else None)
-            if currency != "KRW":
-                foreign_ok = foreign_ok and self._krw_consistent(holding, value, currency)
             key = f"{category}:{instrument.symbol}:{currency}"
             positions.append(Position(
                 position_key=key,
@@ -151,13 +155,12 @@ class ScrapedAdapter:
                 quantity=quantity if quantity is not None else Decimal(0),
                 currency=currency,
                 price=price,
-                market_value=value,
-                extra={"category": category, "quantity_reported": quantity is not None,
-                       "value_currency": "KRW", "resolution": "unresolved" if instrument.kind == "unresolved"
-                       else "resolved"},
+                market_value=native,
+                extra={"category": category, "quantity_reported": quantity is not None, "value_krw": value,
+                       "resolution": "unresolved" if instrument.kind == "unresolved" else "resolved"},
             ))
             raw_items.append({"category": category, "key": key, "quantity": None if quantity is None else str(quantity),
-                              "value": str(value)})
+                              "value_krw": str(value), "value_native": None if native is None else str(native)})
         keys = [p.position_key for p in positions]
         if len(keys) != len(set(keys)):
             raise ParseError("duplicate_item")
@@ -191,13 +194,17 @@ class ScrapedAdapter:
         )
 
     @staticmethod
-    def _krw_consistent(holding: dict, value_krw: Decimal, currency: str) -> bool:
+    def _native(holding: dict, value_krw: Decimal, currency: str) -> Decimal | None:
+        if not CURRENCY_RE.fullmatch(currency):
+            raise ParseError("unexpected_item")
         native_raw, fx_raw = holding.get("nativeEvaluationAmountRaw"), holding.get("fxRateRaw")
         if native_raw in (None, "") or fx_raw in (None, ""):
-            return False
+            return None
         native = parse_amount(native_raw, "nativeEvaluationAmountRaw", (currency,))
         fx = parse_amount(fx_raw, "fxRateRaw", KRW_UNITS)
-        return fx > 0 and abs(native * fx - value_krw) <= max(TOLERANCE, abs(value_krw) * REL_TOLERANCE)
+        if fx <= 1 or abs(native * fx - value_krw) > max(TOLERANCE, abs(value_krw) * REL_TOLERANCE):
+            return None
+        return native
 
     async def aclose(self) -> None:
         return None
