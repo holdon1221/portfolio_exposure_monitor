@@ -1,0 +1,75 @@
+import asyncio
+import json
+from datetime import datetime, timezone
+
+import httpx
+
+from portfolio_monitor.adapters.toss import TossAdapter
+from portfolio_monitor.classification.resolver import toss_rows, sync_toss
+from portfolio_monitor.classification.taxonomy import load_taxonomy
+from portfolio_monitor.market.feeds import sector_path, toss_sectors
+from portfolio_monitor.models import InstrumentKey as K
+from portfolio_monitor.storage import repo
+from portfolio_monitor.storage.db import connect, migrate
+
+NOW = datetime(2026, 12, 19, tzinfo=timezone.utc)
+SECTORS = [{"sectorId": "1", "name": "Tech", "depth": 0, "parentSectorId": None},
+           {"sectorId": "2", "name": "Chips", "depth": 1, "parentSectorId": "1"},
+           {"sectorId": "3", "name": "Memory", "depth": 2, "parentSectorId": "2"},
+           {"sectorId": "4", "name": "Banks", "depth": 0, "parentSectorId": None}]
+STOCKS = {("3", "KR"): ["005930", "000660"], ("3", "US"): ["MU"], ("4", "KR"): ["105560", "000660"], ("4", "US"): []}
+
+
+def transport(calls):
+    def handler(request):
+        calls.append((request.method, request.url.path, request.url.params.get("marketCountry")))
+        if request.url.path == "/oauth2/token":
+            return httpx.Response(200, json={"access_token": "t", "token_type": "Bearer", "expires_in": 86400})
+        if request.url.path == "/api/v1/sectors":
+            return httpx.Response(200, json={"result": {"sectors": SECTORS}})
+        sid = request.url.path.split("/")[4]
+        symbols = STOCKS[(sid, request.url.params["marketCountry"])]
+        return httpx.Response(200, json={"result": {"stocks": [{"symbol": s, "name": s} for s in symbols]}})
+    return httpx.MockTransport(handler)
+
+
+def adapter(calls):
+    return TossAdapter("acct", {"client_id": "synthetic-id", "client_secret": "synthetic-secret"},
+                       transport=transport(calls))
+
+
+def test_sector_fetch_queries_leaf_sectors_only():
+    calls = []
+    sectors, members = asyncio.run(toss_sectors(adapter(calls)))
+    stock_paths = sorted({p for m, p, _ in calls if p.endswith("/stocks")})
+    assert stock_paths == ["/api/v1/sectors/3/stocks", "/api/v1/sectors/4/stocks"]
+    assert all(m in ("GET", "POST") for m, _, _ in calls)
+    assert members[("KR", "000660")] == {"3", "4"} and members[("US", "MU")] == {"3"}
+    assert sector_path(sectors, "3") == "Tech/Chips/Memory"
+
+
+def test_mapping_conflicts_and_unknowns(tmp_path):
+    taxonomy = load_taxonomy()
+    sectors = {s["sectorId"]: (s["name"], s["parentSectorId"]) for s in SECTORS}
+    members = {("KR", "005930"): {"3"}, ("KR", "000660"): {"3", "4"}, ("KR", "105560"): {"4"}, ("US", "MU"): {"3"},
+               ("US", "XOM"): {"9"}}
+    mapping = {"Tech/Chips/Memory": "Memory", "Banks": "Commercial Banks"}
+    held = [K("stock", "XKRX", "005930"), K("stock", "XKRX", "000660"), K("stock", "XKRX", "105560"),
+            K("stock", "US", "MU"), K("stock", "US", "NOPE"), K("asset", "CRYPTO", "BTC")]
+    rows, problems = toss_rows(taxonomy, sectors, members, mapping, held, NOW)
+    assert {k.symbol: r["sub_industry"] for k, r in rows.items()} == {"005930": "Memory", "105560": "Commercial Banks",
+                                                                       "MU": "Memory"}
+    assert problems == {K("stock", "XKRX", "000660"): "conflicting_toss_sectors",
+                        K("stock", "US", "NOPE"): "not_in_toss_sectors"}
+    rows2, problems2 = toss_rows(taxonomy, sectors, members, {"Tech/Chips/Memory": None}, held[:1], NOW)
+    assert rows2 == {} and problems2 == {K("stock", "XKRX", "005930"): "toss_sector_outside_taxonomy"}
+    rows3, problems3 = toss_rows(taxonomy, sectors, members, {}, held[:1], NOW)
+    assert problems3 == {K("stock", "XKRX", "005930"): "unmapped_toss_sector"}
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+    assert sync_toss(conn, rows, problems, NOW) == 3
+    assert sync_toss(conn, rows, problems, NOW) == 0
+    queued = {r[0] for r in conn.execute("SELECT reason FROM reclassification_queue")}
+    assert queued == {"conflicting_toss_sectors", "not_in_toss_sectors"}
+    current = repo.latest_by_source(conn, "toss")
+    assert json.loads(current[("stock", "XKRX", "005930")]["evidence"]) == {"toss_sectors": ["Tech/Chips/Memory"]}
