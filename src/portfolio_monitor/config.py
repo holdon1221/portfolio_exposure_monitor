@@ -55,9 +55,11 @@ def _account(raw: dict) -> AccountConfig:
     except TypeError as exc:
         raise ConfigError(f"invalid account entry: {exc}") from None
     try:
-        uuid.UUID(account.id)
+        canonical = str(uuid.UUID(account.id))
     except ValueError:
         raise ConfigError(f"account id must be a UUID: {account.label}") from None
+    if canonical != account.id:
+        raise ConfigError(f"account id must be a lowercase hyphenated UUID: {account.label}")
     if account.provider not in PROVIDERS:
         raise ConfigError(f"unknown provider {account.provider!r} for {account.label}")
     if account.poll_seconds < 60 or account.poll_seconds % 60:
@@ -97,12 +99,14 @@ def load_settings(path: Path) -> Settings:
 
 
 def load_secrets(path: Path) -> dict:
-    info = path.stat()
-    if info.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
-        raise ConfigError(f"secrets file must not be accessible by group or others: {path}")
-    if info.st_uid != os.getuid():
-        raise ConfigError(f"secrets file must be owned by the service user: {path}")
     with path.open("rb") as fh:
+        info = os.fstat(fh.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ConfigError(f"secrets file must be a regular file: {path}")
+        if info.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+            raise ConfigError(f"secrets file must not be accessible by group or others: {path}")
+        if info.st_uid != os.getuid():
+            raise ConfigError(f"secrets file must be owned by the service user: {path}")
         secrets = tomllib.load(fh)
     if not isinstance(secrets.get("app", {}).get("hash_key"), str) or len(secrets["app"]["hash_key"]) < 32:
         raise ConfigError("secrets [app].hash_key must be a string of at least 32 characters")

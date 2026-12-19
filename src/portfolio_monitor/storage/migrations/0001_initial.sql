@@ -125,9 +125,9 @@ CREATE TABLE etf_versions (
     fund_net_assets TEXT,
     shares_outstanding TEXT,
     supersedes_version_id INTEGER REFERENCES etf_versions (version_id),
-    is_correction INTEGER NOT NULL DEFAULT 0 CHECK (is_correction IN (0, 1)),
-    UNIQUE (etf_id, as_of_date, sha256)
+    is_correction INTEGER NOT NULL DEFAULT 0 CHECK (is_correction IN (0, 1))
 );
+CREATE INDEX ix_etf_versions_asof ON etf_versions (etf_id, as_of_date, version_id);
 CREATE INDEX ix_etf_versions_effective ON etf_versions (etf_id, effective_at, recorded_at);
 
 CREATE TABLE etf_holdings (
@@ -260,11 +260,10 @@ CREATE TABLE transfer_legs (
 CREATE INDEX ix_transfer_group ON transfer_legs (transfer_group);
 
 CREATE TABLE collection_gaps (
-    from_minute TEXT NOT NULL,
+    from_minute TEXT PRIMARY KEY,
     to_minute TEXT NOT NULL,
     reason TEXT NOT NULL,
     recorded_at TEXT NOT NULL,
-    PRIMARY KEY (from_minute, to_minute),
     CHECK (to_minute >= from_minute)
 );
 
@@ -284,6 +283,16 @@ CREATE TABLE heartbeats (
     detail TEXT
 );
 
+CREATE TRIGGER account_snapshot_matches_run BEFORE INSERT ON account_snapshots
+WHEN NOT EXISTS (SELECT 1 FROM collection_runs r WHERE r.run_id = NEW.run_id AND r.account_id = NEW.account_id AND r.status = 'ok')
+BEGIN SELECT RAISE(ABORT, 'account snapshot requires a successful run of the same account'); END;
+CREATE TRIGGER position_matches_snapshot BEFORE INSERT ON position_snapshots
+WHEN NOT EXISTS (SELECT 1 FROM account_snapshots s WHERE s.run_id = NEW.run_id AND s.account_id = NEW.account_id)
+BEGIN SELECT RAISE(ABORT, 'position requires an account snapshot of the same account'); END;
+CREATE TRIGGER no_update_raw_responses BEFORE UPDATE ON raw_responses BEGIN SELECT RAISE(ABORT, 'append-only table raw_responses'); END;
+CREATE TRIGGER raw_retention_only BEFORE DELETE ON raw_responses
+WHEN OLD.recorded_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-90 days')
+BEGIN SELECT RAISE(ABORT, 'raw responses can only be deleted after 90 days'); END;
 CREATE TRIGGER no_update_collection_runs BEFORE UPDATE ON collection_runs BEGIN SELECT RAISE(ABORT, 'append-only table collection_runs'); END;
 CREATE TRIGGER no_delete_collection_runs BEFORE DELETE ON collection_runs BEGIN SELECT RAISE(ABORT, 'append-only table collection_runs'); END;
 CREATE TRIGGER no_update_account_snapshots BEFORE UPDATE ON account_snapshots BEGIN SELECT RAISE(ABORT, 'append-only table account_snapshots'); END;
