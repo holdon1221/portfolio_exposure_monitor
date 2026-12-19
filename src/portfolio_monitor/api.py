@@ -358,9 +358,12 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
     def holdings(etf_id: int = PathParam(ge=1, le=2 ** 62), limit: int = Query(500, ge=1, le=5000),
                  offset: int = Query(0, ge=0, le=10 ** 6), conn=Depends(db)) -> dict:
         etf = conn.execute("SELECT kind, venue, symbol FROM instruments WHERE instrument_id = ?", (etf_id,)).fetchone()
-        now = utc_now()
+        snap = conn.execute("""SELECT valuation_at, knowledge_at FROM portfolio_snapshots
+                               ORDER BY minute DESC, revision DESC LIMIT 1""").fetchone()
+        boundary, knowledge = (parse_iso(snap["valuation_at"]), parse_iso(snap["knowledge_at"])) if snap \
+            else (utc_now(), utc_now())
         key = InstrumentKey(etf["kind"], etf["venue"], etf["symbol"]) if etf else None
-        version = version_at(conn, key, now, now) if key else None
+        version = version_at(conn, key, boundary, knowledge) if key else None
         if version is None:
             raise HTTPException(404, "no holdings version for this ETF")
         rows = conn.execute("""SELECT component_key, kind, quantity, weight, market_value, notional, raw_name, price,

@@ -190,13 +190,15 @@ def store_version(conn: sqlite3.Connection, etf: InstrumentKey, parsed: Parsed, 
     etf_id = repo.instrument_id(conn, etf, now)
     digest = _digest(parsed)
     with write_tx(conn):
-        same_day = conn.execute("""SELECT version_id, sha256, effective_at, effective_basis FROM etf_versions
+        same_day = conn.execute("""SELECT version_id, sha256, effective_at, effective_basis, completeness
+                                   FROM etf_versions
                                    WHERE etf_id = ? AND source_kind = ? AND as_of_date = ?
                                    ORDER BY recorded_at DESC, version_id DESC LIMIT 1""",
                                 (etf_id, parsed.source_kind, parsed.as_of_date.isoformat())).fetchone()
         if same_day is not None and same_day["sha256"] == digest:
-            _retrieval(conn, etf_id, retrieved_at, parsed, digest, same_day["version_id"], "unchanged")
-            return same_day["version_id"], "unchanged"
+            status = "failed: unchanged" if same_day["completeness"] == "failed" else "unchanged"
+            _retrieval(conn, etf_id, retrieved_at, parsed, digest, same_day["version_id"], status)
+            return same_day["version_id"], status
         if same_day is not None and parsed.effective_at is None:
             timing = parse_iso(same_day["effective_at"]), same_day["effective_basis"]
         else:
