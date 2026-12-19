@@ -445,8 +445,8 @@ def committed_minutes(conn: sqlite3.Connection, since: datetime) -> list[datetim
 def record_gap_range(conn: sqlite3.Connection, start: datetime, end: datetime, reason: str, now: datetime) -> None:
     with write_tx(conn):
         start = minute_floor(start)
-        covered = conn.execute("SELECT MAX(to_minute) AS m FROM collection_gaps WHERE to_minute >= ?",
-                               (iso(start),)).fetchone()["m"]
+        covered = conn.execute("SELECT MAX(to_minute) AS m FROM collection_gaps WHERE from_minute <= ? AND to_minute >= ?",
+                               (iso(start), iso(start))).fetchone()["m"]
         if covered is not None:
             start = max(start, parse_iso(covered) + timedelta(minutes=1))
         if start > minute_floor(end):
