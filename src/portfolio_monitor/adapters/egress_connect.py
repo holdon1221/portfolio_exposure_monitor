@@ -22,43 +22,53 @@ MAX_CLIENTS = 64
 class ConnectProxy:
     def __init__(self, hosts, port: int = 443, connector=asyncio.open_connection):
         hosts = tuple(hosts)
-        if not hosts or any(not HOST_RE.fullmatch(h) for h in hosts):
+        if not hosts or any(not HOST_RE.fullmatch(h) or h.rsplit(".", 1)[-1].isdigit() for h in hosts):
             raise ValueError("allowed hosts must be lowercase DNS names")
         self.allowed = frozenset((h, port) for h in hosts)
         self.connector = connector
-        self.slots = asyncio.Semaphore(MAX_CLIENTS)
+        self.active = 0
 
     async def _reply(self, writer: asyncio.StreamWriter, status: str) -> None:
         writer.write(f"HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode())
-        await writer.drain()
+        await asyncio.wait_for(writer.drain(), CONNECT_TIMEOUT)
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         upstream = None
+        if self.active >= MAX_CLIENTS:
+            try:
+                await self._reply(writer, "503 Service Unavailable")
+            except (OSError, TimeoutError):
+                pass
+            writer.close()
+            return
+        self.active += 1
         try:
-            async with self.slots:
-                try:
-                    head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), CONNECT_TIMEOUT)
-                except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, TimeoutError):
-                    await self._reply(writer, "400 Bad Request")
-                    return
-                match = REQUEST_RE.fullmatch(head.split(b"\r\n", 1)[0])
-                if match is None:
-                    await self._reply(writer, "405 Method Not Allowed")
-                    return
-                target = (match.group(1).decode(), int(match.group(2)))
-                if target not in self.allowed:
-                    log.warning("egress denied: %s:%s", *target)
-                    await self._reply(writer, "403 Forbidden")
-                    return
-                try:
-                    upstream = await asyncio.wait_for(self.connector(*target), CONNECT_TIMEOUT)
-                except (OSError, TimeoutError):
-                    await self._reply(writer, "502 Bad Gateway")
-                    return
-                writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                await writer.drain()
-                await asyncio.gather(self._pipe(reader, upstream[1]), self._pipe(upstream[0], writer))
+            try:
+                head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), CONNECT_TIMEOUT)
+            except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, TimeoutError):
+                await self._reply(writer, "400 Bad Request")
+                return
+            match = REQUEST_RE.fullmatch(head.split(b"\r\n", 1)[0])
+            if match is None:
+                await self._reply(writer, "405 Method Not Allowed")
+                return
+            target = (match.group(1).decode(), int(match.group(2)))
+            if target not in self.allowed:
+                log.warning("egress denied: %s:%s", *target)
+                await self._reply(writer, "403 Forbidden")
+                return
+            try:
+                upstream = await asyncio.wait_for(self.connector(*target), CONNECT_TIMEOUT)
+            except (OSError, TimeoutError):
+                await self._reply(writer, "502 Bad Gateway")
+                return
+            writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            await asyncio.wait_for(writer.drain(), CONNECT_TIMEOUT)
+            await asyncio.gather(self._pipe(reader, upstream[1]), self._pipe(upstream[0], writer))
+        except (OSError, TimeoutError):
+            pass
         finally:
+            self.active -= 1
             for w in ([writer] + ([upstream[1]] if upstream else [])):
                 w.close()
 
@@ -69,7 +79,7 @@ class ConnectProxy:
                 if not chunk:
                     break
                 writer.write(chunk)
-                await writer.drain()
+                await asyncio.wait_for(writer.drain(), IDLE_TIMEOUT)
         except (OSError, TimeoutError):
             pass
         finally:

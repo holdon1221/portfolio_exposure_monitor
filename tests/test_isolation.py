@@ -120,3 +120,70 @@ def test_units_separate_credentials_and_egress():
     assert "User=pem-egress" in proxy and "--listen 127.0.0.1:3128" in proxy
     for directive in ("NoNewPrivileges=yes", "ProtectSystem=strict", "CapabilityBoundingSet=", "PrivateTmp=yes"):
         assert directive in proxy
+
+
+def test_admission_limit_and_numeric_hosts(monkeypatch):
+    import portfolio_monitor.adapters.egress_connect as module
+    with pytest.raises(ValueError):
+        ConnectProxy(["10.0.0.1"])
+    proxy = ConnectProxy(["openapi.tossinvest.com"])
+    proxy.active = module.MAX_CLIENTS
+
+    async def run():
+        server = await asyncio.start_server(proxy.handle, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        async with server:
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            data = await asyncio.wait_for(reader.read(), 5)
+            writer.close()
+        return data
+
+    assert asyncio.run(run()).split(b" ")[1] == b"503" and proxy.active == module.MAX_CLIENTS
+
+
+def test_complete_header_over_production_limit_is_rejected():
+    import portfolio_monitor.adapters.egress_connect as module
+
+    async def run():
+        proxy = ConnectProxy(["openapi.tossinvest.com"])
+        server = await asyncio.start_server(proxy.handle, "127.0.0.1", 0, limit=module.MAX_HEAD)
+        port = server.sockets[0].getsockname()[1]
+        async with server:
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.write(b"CONNECT openapi.tossinvest.com:443 HTTP/1.1\r\nX: " + b"a" * (module.MAX_HEAD + 10)
+                         + b"\r\n\r\n")
+            await writer.drain()
+            data = await asyncio.wait_for(reader.read(), 5)
+            writer.close()
+        return data
+
+    assert asyncio.run(run()).split(b" ")[1] == b"400"
+
+
+def test_permission_repair_refuses_links(tmp_path):
+    target = tmp_path / "secret"
+    target.write_text("x")
+    os.chmod(target, 0o600)
+    (tmp_path / "m.db").symlink_to(target)
+    with pytest.raises(OSError):
+        connect(tmp_path / "m.db")
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    other = tmp_path / "n.db"
+    connect(other).close()
+    os.link(other, tmp_path / "hard")
+    with pytest.raises(PermissionError):
+        connect(other)
+
+
+def test_collector_start_check_matches_name_or_uid():
+    import re
+    line = next(l for l in (UNITS / "pem-collector.service").read_text().splitlines()
+                if l.startswith("ExecStartPre="))
+    script = line.split("-c '", 1)[1].rsplit("'", 1)[0].replace("$$", "$")
+    pattern = re.search(r'grep -Eq "(.*)"', script).group(1).replace('\\"', '"').replace("$u", "998")
+    for listing in ('meta skuid "pem" drop', "meta skuid pem drop", "meta skuid 998 drop"):
+        assert re.search(pattern, listing)
+    for listing in ('meta skuid "pem-api" drop', "meta skuid 99 drop"):
+        assert not re.search(pattern, listing)
+    api = (UNITS / "pem-api.service").read_text()
+    assert "UMask=0007" in api
