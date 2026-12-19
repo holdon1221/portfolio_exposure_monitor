@@ -20,7 +20,8 @@ from portfolio_monitor.adapters import build_adapter, check_distinct_credentials
 from portfolio_monitor.adapters.common import ProviderError, guarded_fetch
 from portfolio_monitor.adapters.toss import TossAdapter
 from portfolio_monitor.classification.resolver import load_overrides, load_toss_mapping, sync_overrides, sync_toss, \
-    toss_rows
+    toss_rows, toss_targets
+from portfolio_monitor.classification.sic import CONFLICT, load_sic_mapping, sic_rows
 from portfolio_monitor.classification.taxonomy import load_taxonomy
 from portfolio_monitor.etf.rebalance import load_rules, maintain as maintain_rebalance
 from portfolio_monitor.storage.backup import BackupError, publish_replica
@@ -208,9 +209,38 @@ class Collector:
             rows, problems = toss_rows(self.taxonomy, sectors, members, mapping, targets, now)
             sync_toss(self.conn, rows, problems, now, self.taxonomy.version)
             repo.resolve_alert(self.conn, "classification:toss", now)
+            await self.refresh_sic({k: r for k, r in problems.items() if k.kind == "stock" and k.venue == "US"},
+                                   {k: toss_targets(sectors, members, mapping, k)[2] for k, r in problems.items()
+                                    if r == CONFLICT}, now)
         except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError, sqlite3.Error) as exc:
             repo.raise_alert(self.conn, "classification:toss", "warning",
                              f"Toss sector classification failed ({getattr(exc, 'code', type(exc).__name__)})",
+                             self.clock())
+
+    async def refresh_sic(self, scope: dict, candidates: dict, now: datetime) -> None:
+        try:
+            agent = user_agent()
+        except SecError:
+            return
+        if agent is None or not scope:
+            return
+        if self.sec is None:
+            self.sec = SecClient(agent)
+        try:
+            codes = {}
+            for key in sorted(scope, key=lambda k: k.symbol):
+                cik = await self.sec.cik_for(key.symbol)
+                code = await self.sec.sic_for(cik) if cik else None
+                if code:
+                    codes[key] = code
+            rows = sic_rows(self.taxonomy, scope, candidates, codes, load_sic_mapping(self.taxonomy), now)
+            sync_toss(self.conn, rows, {k: "no_sic_classification" for k in scope if k not in rows}, now,
+                      self.taxonomy.version, source="sec_sic", enqueue=False)
+            repo.resolve_alert(self.conn, "classification:sec_sic", now)
+        except (SecError, ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError,
+                sqlite3.Error) as exc:
+            repo.raise_alert(self.conn, "classification:sec_sic", "warning",
+                             f"SEC SIC classification failed ({getattr(exc, 'code', type(exc).__name__)})",
                              self.clock())
 
     async def refresh_sec(self, now: datetime) -> None:

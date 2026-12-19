@@ -27,6 +27,11 @@ class Taxonomy:
         except KeyError:
             raise TaxonomyError(f"unknown sub-industry {sub_industry!r} in {self.version}") from None
 
+    def prefix(self, levels: tuple[str, ...]) -> tuple[str | None, ...]:
+        if not 1 <= len(levels) <= 3 or not any(p[:len(levels)] == levels for p in self.paths.values()):
+            raise TaxonomyError(f"unknown taxonomy prefix {levels!r} in {self.version}")
+        return levels + (None,) * (4 - len(levels))
+
 
 def load_taxonomy(path: Path = DEFAULT_PATH) -> Taxonomy:
     data = json.loads(path.read_text(encoding="utf-8"))

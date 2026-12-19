@@ -23,6 +23,9 @@ from portfolio_monitor.models import InstrumentKey, iso, parse_iso
 USER_AGENT_ENV = "PEM_SEC_USER_AGENT"
 WWW = "https://www.sec.gov"
 TICKERS_PATH = "/files/company_tickers_mf.json"
+COMPANIES_PATH = "/files/company_tickers.json"
+SIC_RE = re.compile(r"\d{4}")
+CIK_RE = re.compile(r"\d{10}")
 BROWSE_PATH = "/cgi-bin/browse-edgar"
 ARCHIVE_RE = re.compile(r"/Archives/edgar/data/\d{1,10}/\d{18}/primary_doc\.xml")
 USER_AGENT_RE = re.compile(r"[ -~]{3,150}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}[ -~]{0,50}")
@@ -66,7 +69,11 @@ class SecClient:
     def __init__(self, agent: str, transport: httpx.AsyncBaseTransport | None = None):
         self.agent = agent
         self.http = ReadOnlyClient(WWW, {("GET", TICKERS_PATH, None), ("GET", BROWSE_PATH, None),
-                                         ("GET", ARCHIVE_RE, None)}, (WWW,), timeout=60, transport=transport)
+                                         ("GET", ARCHIVE_RE, None), ("GET", COMPANIES_PATH, None)}, (WWW,),
+                                   timeout=60, transport=transport)
+        self._companies: dict[str, str] | None = None
+        self._companies_at = 0.0
+        self._companies_failed_at = -FAILURE_BACKOFF
         self.spacing = Spacing(MIN_INTERVAL)
         self._series: dict[str, str] | None = None
         self._series_at = 0.0
@@ -99,6 +106,33 @@ class SecClient:
             self._failed_at = -FAILURE_BACKOFF
         return self._series.get(ticker.upper())
 
+    async def cik_for(self, ticker: str) -> str | None:
+        if self._companies is None or monotonic() - self._companies_at > TICKER_MAP_AGE:
+            if monotonic() - self._companies_failed_at < FAILURE_BACKOFF:
+                raise SecError("company map recently unavailable")
+            self._companies_failed_at = monotonic()
+            try:
+                rows = json.loads(await self._get(COMPANIES_PATH)).values()
+                pairs = [(str(r["ticker"]).upper(), r["cik_str"]) for r in rows]
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise SecError("unexpected company map format") from None
+            mapping = {t: f"{c:010d}" for t, c in pairs if isinstance(c, int) and not isinstance(c, bool)
+                       and 0 < c < 10 ** 10 and TICKER_RE.fullmatch(t)}
+            if not mapping:
+                raise SecError("company map has no valid entries")
+            self._companies = mapping
+            self._companies_at = monotonic()
+            self._companies_failed_at = -FAILURE_BACKOFF
+        symbol = ticker.upper()
+        return self._companies.get(symbol) or self._companies.get(symbol.replace(".", "-"))
+
+    async def sic_for(self, cik: str) -> str | None:
+        if not CIK_RE.fullmatch(cik):
+            raise SecError("invalid CIK")
+        body = await self._get(BROWSE_PATH, {"action": "getcompany", "CIK": cik, "type": "10-K", "dateb": "",
+                                             "owner": "include", "count": "10", "output": "atom"})
+        return parse_company_sic(body, cik)
+
     async def latest_filing(self, series: str) -> Filing | None:
         if not SERIES_RE.fullmatch(series):
             raise SecError("invalid series id")
@@ -128,6 +162,17 @@ def _safe_xml(body: bytes) -> ET.Element:
         return ET.fromstring(body)
     except (expat.ExpatError, ET.ParseError) as exc:
         raise SecError(f"malformed XML: {exc}") from None
+
+
+def parse_company_sic(body: bytes, cik: str) -> str | None:
+    info = _safe_xml(body).find(f"{ATOM}company-info")
+    if info is None:
+        return None
+    found = (info.findtext(f"{ATOM}cik") or "").strip()
+    if found != cik:
+        raise SecError("company feed belongs to a different CIK")
+    code = (info.findtext(f"{ATOM}assigned-sic") or "").strip()
+    return code if SIC_RE.fullmatch(code) else None
 
 
 def parse_filing_feed(body: bytes) -> Filing | None:

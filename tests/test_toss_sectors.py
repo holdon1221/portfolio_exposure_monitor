@@ -165,7 +165,10 @@ def test_market_symbols_empty_catalog_and_mapping_shape(tmp_path):
 def test_shipped_mapping_targets_exist_in_taxonomy():
     from portfolio_monitor.classification.resolver import load_toss_mapping
     mapping = load_toss_mapping(load_taxonomy())
-    assert len(mapping) >= 20 and all(v is not None for v in mapping.values())
+    assert len(mapping) >= 20
+    assert {k for k, v in mapping.items() if v is None} == {
+        "IT/양자컴퓨터", "IT/인공지능", "기계/로봇", "반도체/반도체부품소재/반도체 전공정 소재", "반도체/종합반도체",
+        "의료/제약/일반의약품", "전력에너지/신재생에너지/태양광에너지"}
 
 
 def test_listings_build_isin_map_and_constituents_resolve(tmp_path):
