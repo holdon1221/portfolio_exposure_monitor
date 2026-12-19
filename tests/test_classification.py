@@ -9,7 +9,7 @@ from portfolio_monitor.classification.resolver import (
     classification_row,
     classifier_at,
     load_overrides,
-    queue_unclassified,
+    refresh_queue,
     rule_classification,
     sync_overrides,
 )
@@ -82,13 +82,13 @@ def test_classification_row_validation():
 
 def test_overrides_sync_is_idempotent_and_point_in_time(conn):
     overrides = load_overrides(TAX, T0)
-    assert sync_overrides(conn, overrides, T0) == 2
-    assert sync_overrides(conn, overrides, T0 + timedelta(hours=1)) == 0
-    classify, refs = classifier_at(conn, T0, T0)
+    assert sync_overrides(conn, overrides, T0, TAX.version) == 2
+    assert sync_overrides(conn, overrides, T0 + timedelta(hours=1), TAX.version) == 0
+    classify = classifier_at(conn, T0, T0)
     cls = classify(SAMSUNG)
     assert (cls.sub_industry, cls.entity, cls.fund) == ("Memory", "Samsung Electronics", False)
-    assert len(refs) == 2
-    assert classifier_at(conn, T0 - timedelta(seconds=1), T0)[0](SAMSUNG) is None
+    assert len(classify.used) == 1
+    assert classifier_at(conn, T0 - timedelta(seconds=1), T0)(SAMSUNG) is None
 
 
 def test_precedence_and_recency(conn):
@@ -97,16 +97,16 @@ def test_precedence_and_recency(conn):
                                                               "Consumer Software", "Apple"), T0)
     repo.insert_classification(conn, iid, classification_row(TAX, "Equity", "sec", T0 - timedelta(days=1), D("0.9"),
                                                               "Computers & Storage", "Apple"), T0)
-    classify, _ = classifier_at(conn, T0, T0)
+    classify = classifier_at(conn, T0, T0)
     assert classify(AAPL).sub_industry == "Computers & Storage"
     later = T0 + timedelta(days=1)
     repo.insert_classification(conn, iid, classification_row(TAX, "Equity", "sec", later, D("0.9"),
                                                               "Home Appliances & Consumer Electronics", "Apple"), later)
-    assert classifier_at(conn, later, later)[0](AAPL).sub_industry == "Home Appliances & Consumer Electronics"
-    assert classifier_at(conn, later, T0)[0](AAPL).sub_industry == "Computers & Storage"
+    assert classifier_at(conn, later, later)(AAPL).sub_industry == "Home Appliances & Consumer Electronics"
+    assert classifier_at(conn, later, T0)(AAPL).sub_industry == "Computers & Storage"
     repo.insert_classification(conn, iid, classification_row(TAX, "Equity", "override", T0 - timedelta(days=9),
                                                               D(1), "Computers & Storage", "Apple Inc."), later)
-    assert classifier_at(conn, later, later)[0](AAPL).entity == "Apple Inc."
+    assert classifier_at(conn, later, later)(AAPL).entity == "Apple Inc."
 
 
 def test_unknown_source_rejected(conn):
@@ -116,17 +116,51 @@ def test_unknown_source_rejected(conn):
         repo.insert_classification(conn, iid, row, T0)
 
 
-def test_queue_unclassified_and_clear_on_insert(conn):
-    classify, _ = classifier_at(conn, T0, T0)
+def test_queue_tracks_effective_resolution_and_attempts(conn):
     btc = K("asset", "CRYPTO", "BTC")
-    missing = queue_unclassified(conn, [AAPL, btc], classify, T0)
-    assert missing == [AAPL]
-    queue_unclassified(conn, [AAPL], classify, T0 + timedelta(days=1))
-    row = conn.execute("SELECT attempts, first_at FROM reclassification_queue").fetchone()
-    assert row["attempts"] == 2 and row["first_at"].startswith("2026-12-01")
-    repo.insert_classification(conn, repo.instrument_id(conn, AAPL, T0),
-                               classification_row(TAX, "Equity", "sec", T0, D(1), "Computers & Storage"), T0)
+    assert refresh_queue(conn, [AAPL, btc], classifier_at(conn, T0, T0), T0) == [AAPL]
+    refresh_queue(conn, [AAPL], classifier_at(conn, T0, T0), T0 + timedelta(hours=1))
+    row = conn.execute("SELECT attempts, last_attempt_at FROM reclassification_queue").fetchone()
+    assert row["attempts"] == 0 and row["last_attempt_at"] is None
+    assert [k for k, _ in repo.due_reclassifications(conn, T0, timedelta(days=1))] == [("stock", "US", "AAPL")]
+    iid = repo.instrument_id(conn, AAPL, T0)
+    repo.record_reclassification_attempt(conn, iid, T0)
+    assert repo.due_reclassifications(conn, T0 + timedelta(hours=1), timedelta(days=1)) == []
+    assert len(repo.due_reclassifications(conn, T0 + timedelta(days=1), timedelta(days=1))) == 1
+    future = T0 + timedelta(days=3)
+    repo.insert_classification(conn, iid, classification_row(TAX, "Equity", "sec", future, D(1),
+                                                              "Computers & Storage"), T0)
+    assert refresh_queue(conn, [AAPL], classifier_at(conn, T0, T0), T0) == [AAPL]
+    assert refresh_queue(conn, [AAPL], classifier_at(conn, future, future), future) == []
     assert conn.execute("SELECT COUNT(*) FROM reclassification_queue").fetchone()[0] == 0
+
+
+def test_override_removal_is_revoked_and_replayable(conn):
+    overrides = load_overrides(TAX, T0)
+    sync_overrides(conn, overrides, T0, TAX.version)
+    iid = repo.instrument_id(conn, SAMSUNG, T0)
+    repo.insert_classification(conn, iid, classification_row(TAX, "Equity", "krx", T0, D("0.8"),
+                                                              "Consumer Software", "Samsung"), T0)
+    later = T0 + timedelta(days=1)
+    remaining = {k: v for k, v in overrides.items() if k != SAMSUNG}
+    assert sync_overrides(conn, remaining, later, TAX.version) == 1
+    assert classifier_at(conn, later, later)(SAMSUNG).sub_industry == "Consumer Software"
+    assert classifier_at(conn, T0, T0)(SAMSUNG).sub_industry == "Memory"
+    assert sync_overrides(conn, remaining, later + timedelta(hours=1), TAX.version) == 0
+    readded = later + timedelta(hours=2)
+    assert sync_overrides(conn, load_overrides(TAX, readded), readded, TAX.version) == 1
+    assert classifier_at(conn, later + timedelta(hours=2), later + timedelta(hours=2))(SAMSUNG).sub_industry == "Memory"
+
+
+def test_pending_override_sync_is_idempotent_and_version_aware(conn):
+    future = T0 + timedelta(days=5)
+    overrides = load_overrides(TAX, future)
+    assert sync_overrides(conn, overrides, T0, TAX.version) == 2
+    assert sync_overrides(conn, load_overrides(TAX, future + timedelta(days=1)), T0, TAX.version) == 0
+    changed = {k: dict(v, taxonomy_version="pem-2027.1") for k, v in overrides.items()}
+    assert sync_overrides(conn, changed, T0, "pem-2027.1") == 2
+    themed = {k: dict(v, themes=("semiconductors", "ai")) for k, v in changed.items()}
+    assert sync_overrides(conn, themed, T0, "pem-2027.1") == 2
 
 
 def test_classification_rows_are_append_only(conn):
