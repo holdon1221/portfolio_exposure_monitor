@@ -131,10 +131,10 @@ async function overview() {
     card("Gross", amount(t.gross), `${pct(latest.totals_pct.gross)} ${exposureNote}`),
     card("Net", amount(t.net), `${pct(latest.totals_pct.net)} ${exposureNote}`),
     card("계좌 커버리지", `${fresh}/${states.length}`, "최신 수집 계좌"),
-    card("분류 커버리지", latest.coverage.ratio === null ? "—"
-      : `${unvalued ? "≤ " : ""}${pct(Number(latest.coverage.ratio) * 100)}`,
+    card(unvalued ? "분류 커버리지 (평가분 기준)" : "분류 커버리지", latest.coverage.ratio === null ? "—"
+      : pct(Number(latest.coverage.ratio) * 100),
       `분모: 평가된 리스크 Gross · 미확인 ${amount(latest.coverage.unknown_abs)} · 미평가 ${unvalued}건`
-        + (unvalued ? " (미평가분이 분모에서 빠져 상한값)" : "")));
+        + (unvalued ? " — 미평가분이 빠져 전체 기준 분류율은 산출 불가" : "")));
   $("overview-meta").replaceChildren("품질 ", badge(latest.quality), " ", badge(latest.completeness),
     ` 기준 ${latest.as_of} · 계산 ${latest.retrieved_at} · rev ${latest.revision} (${latest.revision_kind})`);
   const end = new Date();

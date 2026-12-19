@@ -290,3 +290,14 @@ def test_exposure_shares_and_denominators(client):
         assert d["nav_ratios_defined"] is True and D(d["nav"]) > 0
         for b in data["buckets"]:
             assert D(b["share_of_gross_pct"]) == D(b["gross"]) / D(d["gross"]) * 100
+
+
+def test_share_denominators_require_positive_nav():
+    from portfolio_monitor.api import _shares
+    buckets = {"a": {"gross": "60"}, "b": {"gross": "40"}}
+    shares, d = _shares({"nav": "-1", "ratios_defined": True, "totals": {"gross": "100"}}, buckets)
+    assert d["nav_ratios_defined"] is False and shares == {"a": D(60), "b": D(40)} and d["share_sum_pct"] == 100
+    shares, d = _shares({"nav": "50", "ratios_defined": True, "totals": {"gross": "0"}}, {})
+    assert d["nav_ratios_defined"] is True and d["share_sum_pct"] is None and d["gross"] == 0
+    shares, d = _shares({}, {})
+    assert d["nav"] is None and d["gross"] is None and d["nav_ratios_defined"] is False
