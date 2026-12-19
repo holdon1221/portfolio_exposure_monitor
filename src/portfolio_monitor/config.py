@@ -50,6 +50,7 @@ class Settings:
     base_currency: str = "KRW"
     scheduler: SchedulerSettings = field(default_factory=SchedulerSettings)
     accounts: tuple[AccountConfig, ...] = ()
+    replica_dir: Path | None = None
 
     @property
     def db_path(self) -> Path:
@@ -113,12 +114,17 @@ def load_settings(path: Path) -> Settings:
         raise ConfigError(f"base_currency must be one of {sorted(BASE_CURRENCIES)}")
     if "data_dir" not in service or "secrets_file" not in service:
         raise ConfigError("service.data_dir and service.secrets_file are required")
+    replica = service.get("replica_dir")
+    live = {os.path.realpath(service["data_dir"]), os.path.realpath(Path(service["data_dir"]) / "monitor.db")}
+    if replica and {os.path.realpath(replica), os.path.realpath(Path(replica) / "monitor.db")} & live:
+        raise ConfigError("service.replica_dir must not alias service.data_dir or its database")
     return Settings(
         data_dir=Path(service["data_dir"]),
         secrets_file=Path(service["secrets_file"]),
         base_currency=base,
         scheduler=scheduler,
         accounts=accounts,
+        replica_dir=Path(service["replica_dir"]) if service.get("replica_dir") else None,
     )
 
 
