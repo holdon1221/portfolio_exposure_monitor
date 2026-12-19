@@ -51,6 +51,7 @@ class Composition:
     fund_return: Decimal | None = None
     multiple: Decimal | None = None
     shares_outstanding: Decimal | None = None
+    quality: str | None = None
 
 
 @dataclass(frozen=True)
@@ -129,7 +130,7 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
     for component in composition.components:
         exact_value = None if approximated else _per_share(composition, component, shares)
         if exact_value is not None and not component.corporate_action:
-            child, child_quality = exact_value, quality
+            child, child_quality = exact_value, worst(quality, composition.quality or quality)
             child_shares = shares * component.quantity / composition.shares_outstanding
         else:
             drift = ONE
