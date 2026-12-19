@@ -63,7 +63,7 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
     classified_abs = total_abs - unknown_abs - unclassified_equity
     return {
         "nav": nav,
-        "nav_complete": nav_complete,
+        "ratios_defined": nav_complete,
         "totals": {
             "long": long,
             "short": short,

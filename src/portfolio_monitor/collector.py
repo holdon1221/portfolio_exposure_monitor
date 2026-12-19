@@ -21,7 +21,7 @@ from portfolio_monitor.classification.taxonomy import load_taxonomy
 from portfolio_monitor.config import AccountConfig, ConfigError, Settings, load_secrets, load_settings
 from portfolio_monitor.market.book import QuoteBook, ReplayRequired
 from portfolio_monitor.market.feeds import PublicFeeds, toss_prices, toss_sessions, toss_usd_krw
-from portfolio_monitor.models import AccountFetch, FetchStatus, iso, minute_floor, utc_now
+from portfolio_monitor.models import AccountFetch, FetchStatus, iso, minute_floor, parse_iso, utc_now
 from portfolio_monitor.snapshot import compute_snapshot, describe, write_snapshot
 from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.db import connect, migrate
@@ -29,6 +29,8 @@ from portfolio_monitor.storage.db import connect, migrate
 MAX_ATTEMPTS = 3
 LATE_INTERVAL = timedelta(seconds=10)
 BOOK_WINDOW = timedelta(minutes=15)
+WARM_WINDOW = timedelta(days=8)
+EPSILON = timedelta(microseconds=1)
 CALENDAR_INTERVAL = timedelta(hours=1)
 log = logging.getLogger("portfolio_monitor.collector")
 
@@ -135,7 +137,8 @@ class Collector:
         if self.toss_market is not None and (self.calendars_at is None or now - self.calendars_at >= CALENDAR_INTERVAL):
             try:
                 for market in ("KR", "US"):
-                    self.book.record_calendar(self.conn, market, await toss_sessions(self.toss_market, market), now)
+                    sessions = await toss_sessions(self.toss_market, market)
+                    self.book.record_calendar(self.conn, market, sessions, self.clock())
                 self.calendars_at = now
             except (ProviderError, httpx.HTTPError, ValueError, KeyError) as exc:
                 repo.raise_alert(self.conn, "market:calendar", "warning",
@@ -153,13 +156,14 @@ class Collector:
             return False
         except Exception:
             log.exception("snapshot %s for %s failed", kind, minute)
-            repo.raise_alert(self.conn, "snapshot", "critical", "snapshot computation failed", self.clock())
+            if kind == "timely":
+                repo.raise_alert(self.conn, "snapshot", "critical", "snapshot computation failed", self.clock())
             return False
-        repo.resolve_alert(self.conn, "snapshot", self.clock())
         if written is not None:
             log.info("snapshot %s rev %s %s", kind, written[1], describe(snap))
         if kind != "timely":
             return True
+        repo.resolve_alert(self.conn, "snapshot", self.clock())
         for account_id in snap.totals["missing_accounts"]:
             repo.raise_alert(self.conn, f"missing:{account_id}", "warning", f"account {account_id} missing or "
                              "indeterminate in NAV", self.clock())
@@ -183,6 +187,8 @@ class Collector:
             if self.committed(minute):
                 self.snapshotted.add(minute)
             else:
+                if repo.latest_committed_minute(self.conn) is None and state.get("first") and state["first"] < minute:
+                    repo.record_gap_range(self.conn, state["first"], minute - timedelta(minutes=1), "skipped", now)
                 repo.record_gap(self.conn, minute, "skipped", now)
                 if self.snapshot(minute, "timely", boundary):
                     self.snapshotted.add(minute)
@@ -193,7 +199,7 @@ class Collector:
                 if now - m < window:
                     self.snapshot(m, "late", now)
                 else:
-                    self.snapshot(m, "late", m + window)
+                    self.snapshot(m, "late", m + window - EPSILON)
                     self.snapshotted.discard(m)
             self.book.trim(now - BOOK_WINDOW)
             repo.heartbeat(self.conn, "collector", now, {"inflight": sum(not t.done() for t in self.inflight.values())})
@@ -205,8 +211,10 @@ class Collector:
         now = self.clock()
         repo.record_gap(self.conn, minute_floor(now), "restart", now)
         window = timedelta(seconds=self.settings.scheduler.late_window_seconds)
-        self.snapshotted = set(repo.committed_minutes(self.conn, minute_floor(now) - window))
-        state: dict = {}
+        beat = self.conn.execute("SELECT at FROM heartbeats WHERE component = 'collector'").fetchone()
+        since = min(minute_floor(now), parse_iso(beat["at"]) if beat else minute_floor(now)) - window - LATE_INTERVAL
+        self.snapshotted = set(repo.committed_minutes(self.conn, since))
+        state: dict = {"first": minute_floor(now)}
         try:
             while not self.stopping:
                 try:
@@ -240,7 +248,8 @@ async def serve(config: Path) -> None:
     toss = next((a for a in accounts if a.provider == "toss"), None)
     toss_market = adapters[toss.id] if toss else None
     book = QuoteBook()
-    book.warm(conn, now - BOOK_WINDOW)
+    book.warm(conn, now - WARM_WINDOW)
+    book.trim(now - BOOK_WINDOW)
     collector = Collector(settings, conn, adapters, toss_market, PublicFeeds(), book)
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -260,6 +269,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", type=Path, required=True)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    for noisy in ("httpx", "httpcore"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
     try:
         asyncio.run(serve(args.config))
     except (ConfigError, AlreadyRunning, OSError) as exc:
