@@ -359,7 +359,8 @@ async def collect_one(conn: sqlite3.Connection, client: SecClient, key: Instrume
                             JOIN instruments i ON i.instrument_id = v.etf_id
                             WHERE i.kind = ? AND i.venue = ? AND i.symbol = ? AND v.source_url = ?
                               AND v.origin = 'sec'
-                            ORDER BY v.recorded_at DESC LIMIT 1""", (key.kind, key.venue, key.symbol, url)).fetchone()
+                            ORDER BY v.recorded_at DESC, v.version_id DESC LIMIT 1""",
+                         (key.kind, key.venue, key.symbol, url)).fetchone()
     if known is not None and known["parser_revision"] == PARSER_REVISION:
         if known["completeness"] == "failed":
             return "failed: unchanged"

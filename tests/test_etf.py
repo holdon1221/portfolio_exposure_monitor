@@ -490,21 +490,19 @@ def test_unmarked_holdings_keep_their_previous_digest():
     assert _digest(parsed) == hashlib.sha256(dumps([head, rows]).encode()).hexdigest()
 
 
-def test_index_swap_spreads_over_physical_basket_without_double_leverage(conn):
+def test_index_swap_notional_counts_as_unknown_exposure_named_by_index(conn):
     parsed = Parsed(DAY, "issuer_full", [Holding("AAA", "security", A, market_value=D(300)),
-                                         Holding("BBB", "security", B, market_value=D(100)),
-                                         Holding("USD", "cash", None, market_value=D(600)),
-                                         Holding("TRS", "derivative", None, market_value=D(0), notional=D(1600),
-                                                 raw_name="[index swap] Synthetic | TRS")],
+                                         Holding("USD", "cash", None, market_value=D(690)),
+                                         Holding("TRS", "derivative", None, market_value=D(10), notional=D(1600),
+                                                 raw_name="[index swap] Synthetic Index | TRS")],
                     fund_net_assets=D(1000), currency="USD")
     store(conn, parsed, T0)
-    out = expand("acct", FUND, D(1000), "exact", lambda k: EQ, composer(conn, {}, OPEN))
-    values = {leaf.path[-1]: leaf.exposure for leaf in out.leaves if leaf.path[-1] != "cash:USD"}
-    totals = {}
-    for k, v in ((leaf.path[-1], leaf.exposure) for leaf in out.leaves):
-        totals[k] = totals.get(k, D(0)) + v
-    assert totals["stock:US:AAA"] == D(1500) and totals["stock:US:BBB"] == D(500)
-    assert "unresolved:ETF:TRS" not in values and out.unvalued == [] and out.residuals == []
+    out = expand("acct", FUND, D(1000), "exact", lambda k: EQ if k == A else None, composer(conn, {}, OPEN))
+    got = {(leaf.path[-1], leaf.classification.asset_class): leaf.exposure for leaf in out.leaves}
+    assert got[("stock:US:AAA", "Equity")] == D(300)
+    assert got[("index:SWAP:Synthetic Index", "Unknown data")] == D(1600)
+    assert out.unvalued == [] and out.residuals == []
+
 
 
 def test_index_swap_marker_changes_digest(conn):
