@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-import hashlib
 import re
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -15,7 +13,7 @@ from portfolio_monitor.adapters.common import (
     ParseError,
     ProviderError,
     ReadOnlyClient,
-    Spacing,
+    client_state,
     num,
     opt_num,
     prune,
@@ -61,24 +59,6 @@ RAW_NUMERIC = frozenset({
 })
 
 
-class _ClientState:
-    def __init__(self):
-        self.token: str | None = None
-        self.expires: datetime | None = None
-        self.spacing = {group: Spacing(interval) for group, interval in GROUP_INTERVALS.items()}
-        self._lock: asyncio.Lock | None = None
-        self._loop = None
-
-    def lock(self) -> asyncio.Lock:
-        loop = asyncio.get_running_loop()
-        if self._loop is not loop:
-            self._lock, self._loop = asyncio.Lock(), loop
-        return self._lock
-
-
-_STATES: dict[tuple[str, str], _ClientState] = {}
-
-
 def _error_code(response: httpx.Response) -> str | None:
     try:
         error = response.json().get("error")
@@ -113,8 +93,7 @@ class TossAdapter:
         self.client = ReadOnlyClient(ORIGINS[0], ALLOW, ORIGINS, transport=transport)
         self.clock = clock
         self.nav_confirmed = nav_confirmed
-        secret_digest = hashlib.sha256(self._client_secret.encode()).hexdigest()
-        self.state = _STATES.setdefault((self._client_id, secret_digest), _ClientState())
+        self.state = client_state("toss", self._client_id, self._client_secret, GROUP_INTERVALS)
 
     async def _issue_token(self) -> str:
         body = urlencode({"grant_type": "client_credentials", "client_id": self._client_id,

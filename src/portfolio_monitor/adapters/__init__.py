@@ -6,6 +6,11 @@ def _identity(account: AccountConfig, section: dict) -> tuple | None:
         if not key:
             raise ConfigError(f"missing api_key for {account.label}")
         return (key,)
+    if account.provider == "kiwoom":
+        key = section.get("app_key")
+        if not key or not section.get("secret_key"):
+            raise ConfigError(f"missing app_key or secret_key for {account.label}")
+        return (key,)
     if account.provider == "toss":
         client = section.get("client_id")
         if not client or not section.get("client_secret"):
@@ -47,6 +52,10 @@ def build_adapter(account: AccountConfig, secrets: dict, transport=None):
         from portfolio_monitor.adapters.okx import OkxAdapter
 
         return OkxAdapter(account.id, creds, transport=transport, nav_confirmed=account.nav_confirmed)
+    if account.provider == "kiwoom":
+        from portfolio_monitor.adapters.kiwoom import KiwoomAdapter
+
+        return KiwoomAdapter(account.id, creds, transport=transport, nav_confirmed=account.nav_confirmed)
     if account.provider == "toss":
         from portfolio_monitor.adapters.toss import TossAdapter
 
