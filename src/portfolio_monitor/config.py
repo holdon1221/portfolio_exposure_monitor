@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 import argparse
-import json
+import fcntl
 import os
 import re
 import secrets
 import stat
 import sys
-import tempfile
 import tomllib
 import uuid
 from dataclasses import dataclass, field
@@ -149,25 +148,32 @@ def load_secrets(path: Path) -> dict:
 ENV_FIELDS = ("api_key", "secret_key", "passphrase", "client_id", "client_secret", "app_key", "app_secret")
 ENV_NAME_RE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 SECTION_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+BARE_KEY_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+SECRETS_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
 
 def parse_env(path: Path) -> dict[str, str]:
-    values = {}
-    with path.open(encoding="utf-8") as fh:
-        for number, raw in enumerate(fh, 1):
-            line = raw.strip()
-            if not line or line.startswith("#"):
-                continue
-            name, sep, value = line.removeprefix("export ").partition("=")
-            name, value = name.strip(), value.strip()
-            if not sep or not ENV_NAME_RE.fullmatch(name):
-                raise ConfigError(f"{path}:{number}: expected NAME=value")
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-                value = value[1:-1]
-            if not value or any(ord(c) < 32 for c in value):
-                raise ConfigError(f"{path}:{number}: {name} is empty or contains control characters")
-            values[name] = value
-    return values
+    values: dict[str, tuple[int, str]] = {}
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        raise ConfigError(f"{path} is not valid UTF-8") from None
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, sep, value = line.removeprefix("export ").partition("=")
+        name, value = name.strip(), value.strip()
+        if not sep or not ENV_NAME_RE.fullmatch(name):
+            raise ConfigError(f"{path}:{number}: expected NAME=value")
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        if not value or any(ord(c) < 32 or ord(c) == 127 for c in value):
+            raise ConfigError(f"{path}:{number}: {name} is empty or contains control characters")
+        if name in values:
+            raise ConfigError(f"{path}: {name} is assigned on lines {values[name][0]} and {number}")
+        values[name] = (number, value)
+    return {name: value for name, (_, value) in values.items()}
 
 
 def env_sections(values: dict[str, str]) -> dict[str, dict[str, str]]:
@@ -182,41 +188,98 @@ def env_sections(values: dict[str, str]) -> dict[str, dict[str, str]]:
     return sections
 
 
-def write_private_toml(path: Path, data: dict[str, dict[str, str]]) -> None:
+def _toml_value(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if not isinstance(value, str):
+        raise ConfigError("secrets values must be strings, integers or booleans")
+    out = []
+    for ch in value:
+        code = ord(ch)
+        if ch in "\\\"":
+            out.append("\\" + ch)
+        elif code < 32 or code == 127:
+            out.append(f"\\u{code:04x}")
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
+
+
+def _toml_document(data: dict) -> str:
     lines = []
     for section in sorted(data):
-        if not SECTION_RE.fullmatch(section) or not all(isinstance(v, str) for v in data[section].values()):
-            raise ConfigError(f"section [{section}] must have a simple name and string values")
+        if not BARE_KEY_RE.fullmatch(section) or not isinstance(data[section], dict):
+            raise ConfigError(f"section [{section}] must be a simple table")
         lines.append(f"[{section}]")
         for key in sorted(data[section]):
-            if not SECTION_RE.fullmatch(key):
+            if not BARE_KEY_RE.fullmatch(key):
                 raise ConfigError(f"key {key!r} in [{section}] is not a simple name")
-            lines.append(f"{key} = {json.dumps(data[section][key])}")
+            lines.append(f"{key} = {_toml_value(data[section][key])}")
         lines.append("")
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    info = os.lstat(path.parent)
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise ConfigError(f"{path.parent} must be a directory owned by this user with mode 0700")
-    fd, tmp = tempfile.mkstemp(prefix=".secrets.", dir=path.parent)
+    text = "\n".join(lines)
+    if tomllib.loads(text) != data:
+        raise ConfigError("generated secrets document does not round-trip")
+    return text
+
+
+def _private_dir(path: Path) -> int:
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if os.path.realpath(path) != os.path.abspath(path):
+        raise ConfigError(f"{path} must not contain symbolic links")
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    info = os.fstat(fd)
+    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+        os.close(fd)
+        raise ConfigError(f"{path} must be a directory owned by this user with mode 0700")
+    return fd
+
+
+def _read_existing(dir_fd: int, name: str) -> dict:
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(lines))
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return {}
+    with os.fdopen(fd, "rb") as fh:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
+            raise ConfigError("existing secrets file must be a regular owner-only file")
+        return tomllib.load(fh)
 
 
 def import_env(env_path: Path, secrets_path: Path) -> dict[str, list[str]]:
     incoming = env_sections(parse_env(env_path))
-    current = read_private_toml(secrets_path) if secrets_path.exists() else {}
-    app = dict(current.get("app", {}))
-    app.setdefault("hash_key", secrets.token_urlsafe(48))
-    app.setdefault("session_key", secrets.token_urlsafe(48))
-    merged = {**current, "app": app}
-    for section, values in incoming.items():
-        merged[section] = {**merged.get(section, {}), **values}
-    write_private_toml(secrets_path, merged)
+    name = secrets_path.name
+    if not SECRETS_NAME_RE.fullmatch(name):
+        raise ConfigError("secrets file name must be simple")
+    dir_fd = _private_dir(secrets_path.parent)
+    tmp = None
+    try:
+        fcntl.flock(dir_fd, fcntl.LOCK_EX)
+        current = _read_existing(dir_fd, name)
+        app = dict(current.get("app", {}))
+        app.setdefault("hash_key", secrets.token_urlsafe(48))
+        app.setdefault("session_key", secrets.token_urlsafe(48))
+        merged = {**current, "app": app}
+        for section, values in incoming.items():
+            merged[section] = {**merged.get(section, {}), **values}
+        document = _toml_document(merged)
+        tmp = f".{name}.{secrets.token_hex(8)}"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(document)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        tmp = None
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp, dir_fd=dir_fd)
+            except FileNotFoundError:
+                pass
+        os.close(dir_fd)
     return {section: sorted(values) for section, values in incoming.items()}
 
 
@@ -229,8 +292,9 @@ def secrets_main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         imported = import_env(args.env, args.secrets)
-    except (ConfigError, OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        print(f"import error: {exc}", file=sys.stderr)
+    except (ConfigError, OSError, tomllib.TOMLDecodeError) as exc:
+        message = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
+        print(f"import error: {message}", file=sys.stderr)
         return 2
     for section, fields in sorted(imported.items()):
         print(f"[{section}] {', '.join(fields)}")

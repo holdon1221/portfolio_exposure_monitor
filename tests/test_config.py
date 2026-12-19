@@ -155,3 +155,33 @@ def test_import_env_requires_private_directory(tmp_path):
     os.chmod(shared, 0o755)
     with pytest.raises(ConfigError):
         import_env(env, shared / "secrets.toml")
+
+
+def test_import_env_handles_unicode_duplicates_types_and_links(tmp_path, capsys):
+    import os
+
+    from portfolio_monitor.config import ConfigError, import_env, read_private_toml, secrets_main
+    private = tmp_path / "p"
+    env = tmp_path / "e.env"
+    env.write_text("TOSS_CLIENT_SECRET=sec\U0001F511ret\\\"x\n", encoding="utf-8")
+    import_env(env, private / "secrets.toml")
+    assert read_private_toml(private / "secrets.toml")["toss"]["client_secret"] == "sec\U0001F511ret\\\"x"
+    env.write_text("TOSS_CLIENT_ID=first-v4l\nTOSS_CLIENT_ID=second-v4l\n")
+    with pytest.raises(ConfigError, match="lines 1 and 2"):
+        import_env(env, private / "secrets.toml")
+    (private / "secrets.toml").write_text('[app]\nhash_key = "' + "h" * 40 + '"\nretries = 3\n[feature]\non = true\n')
+    os.chmod(private / "secrets.toml", 0o600)
+    env.write_text("TOSS_CLIENT_ID=synthetic\n")
+    import_env(env, private / "secrets.toml")
+    data = read_private_toml(private / "secrets.toml")
+    assert data["feature"] == {"on": True} and data["app"]["retries"] == 3
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    (tmp_path / "link").symlink_to(real)
+    with pytest.raises(ConfigError, match="symbolic"):
+        import_env(env, tmp_path / "link" / "secrets.toml")
+    env.write_bytes(b"TOSS_CLIENT_ID=\xff\xfe-byte\n")
+    assert secrets_main(["import-env", "--env", str(env), "--secrets", str(private / "secrets.toml")]) == 2
+    err = capsys.readouterr().err
+    assert "valid UTF-8" in err and "xff" not in err and "byte" not in err
+    assert not [p for p in private.iterdir() if p.name.startswith(".")]
