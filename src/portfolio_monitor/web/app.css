@@ -1,0 +1,31 @@
+:root { color-scheme: dark; --bg: #0f172a; --card: #1e293b; --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8;
+        --warn: #f59e0b; --bad: #ef4444; --good: #22c55e; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, sans-serif;
+       padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+header { position: sticky; top: 0; background: var(--bg); padding: 8px; z-index: 2; }
+nav { display: flex; gap: 4px; overflow-x: auto; }
+nav button, .toolbar button, select, input, form button { background: var(--card); color: var(--text); border: 1px solid #334155;
+       border-radius: 8px; padding: 8px 10px; font-size: 14px; }
+nav button.active { border-color: var(--accent); color: var(--accent); }
+.toolbar { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }
+.view { padding: 8px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.card { background: var(--card); border-radius: 10px; padding: 10px; }
+.card .label { color: var(--muted); font-size: 12px; }
+.card .value { font-size: 20px; font-weight: 600; word-break: break-all; }
+.chart { height: 320px; margin-top: 8px; }
+.filters { display: flex; flex-wrap: wrap; gap: 6px; }
+table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+th, td { text-align: right; padding: 6px 4px; border-bottom: 1px solid #334155; }
+th:first-child, td:first-child { text-align: left; }
+.banner { padding: 8px 12px; font-size: 13px; }
+.banner.warn { background: #78350f; } .banner.bad { background: #7f1d1d; } .banner.info { background: #1e3a8a; }
+.badge { display: inline-block; padding: 1px 6px; border-radius: 6px; font-size: 12px; background: #334155; }
+.badge.exact, .badge.fresh { background: #14532d; } .badge.stale, .badge.proxy, .badge.estimated { background: #78350f; }
+.badge.partial, .badge.missing, .badge.indeterminate { background: #7f1d1d; }
+#login { max-width: 320px; margin: 20vh auto; display: flex; flex-direction: column; gap: 10px; padding: 16px; }
+.error { color: var(--bad); }
+.muted { color: var(--muted); font-size: 12px; }
+.link { background: none; border: none; color: var(--accent); padding: 0; font: inherit; cursor: pointer; text-align: left; }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); }
