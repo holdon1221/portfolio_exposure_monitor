@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from portfolio_monitor.adapters.common import ProviderError, ReadOnlyClient, Spacing
-from portfolio_monitor.etf.versions import Holding, Parsed, RegistryEntry, store_version
+from portfolio_monitor.etf.versions import UNMAPPED, Holding, Parsed, RegistryEntry, store_version
 from portfolio_monitor.market.feeds import Session
 from portfolio_monitor.models import InstrumentKey, iso, parse_iso
 
@@ -37,7 +37,6 @@ ATOM = "{http://www.w3.org/2005/Atom}"
 CASH_CATEGORIES = ("STIV",)
 DERIVATIVE_CATEGORIES = ("DCO", "DCR", "DE", "DFE", "DIR", "DO")
 NEW_YORK = ZoneInfo("America/New_York")
-UNMAPPED = "[notional not mapped] "
 
 
 class SecError(ValueError):
@@ -241,14 +240,14 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
         if derivative:
             kind = "derivative"
             if notional is None:
-                notional = Decimal(0)
                 name_prefix = UNMAPPED
         else:
             kind = "cash" if category in CASH_CATEGORIES else \
                 "security" if instrument is not None or category in ("EC", "EP", "DBT", "ABS-O", "ABS-MBS") else "other"
-        name = ((name_prefix if derivative and notional == 0 and name_prefix else "")
+        name = ((name_prefix if derivative and notional is None and name_prefix else "")
                 + (_text(item, "name") or "unnamed"))[:200]
-        key = (identity, kind, instrument) if identity else (f"{name[:40]}#{index}", kind, instrument)
+        known = notional is not None
+        key = (identity, kind, instrument, known) if identity else (f"{name[:40]}#{index}", kind, instrument, known)
         shares = instrument is not None and _text(item, "units") == "NS"
         row = merged.setdefault(key, {"value": Decimal(0), "notional": None, "name": name,
                                       "quantity": Decimal(0) if shares else None})
@@ -259,11 +258,11 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
             row["quantity"] += -abs(balance) if short else balance
     cash = _number(_text(fund, "cshNotRptdInCorD"))
     if cash:
-        merged[("cash-not-reported", "cash", None)] = {"value": cash, "notional": None, "quantity": None,
+        merged[("cash-not-reported", "cash", None, False)] = {"value": cash, "notional": None, "quantity": None,
                                                          "name": "Cash not reported in parts C or D"}
     holdings = []
     used: set[str] = set()
-    for (identity, kind, instrument), row in sorted(merged.items(), key=lambda kv: str(kv[0])):
+    for (identity, kind, instrument, _), row in sorted(merged.items(), key=lambda kv: str(kv[0])):
         base = component = str(identity)[:56]
         number = 1
         while component in used:

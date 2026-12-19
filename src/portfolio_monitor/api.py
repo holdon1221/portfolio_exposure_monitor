@@ -163,7 +163,7 @@ def _backup_time(path: Path) -> datetime | None:
 
 
 def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: Path | None = None,
-               sessions: Sessions | None = None) -> FastAPI:
+               sessions: Sessions | None = None, snapshot: bool = False) -> FastAPI:
     app = FastAPI(title="Portfolio Exposure Monitor", docs_url=None, redoc_url=None, openapi_url=None)
     sessions = sessions or Sessions(session_key)
     limiter = LoginLimiter()
@@ -195,7 +195,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         return response
 
     def db():
-        conn = connect(db_path, readonly=True)
+        conn = connect(db_path, readonly=True, snapshot=snapshot)
         try:
             yield conn
         finally:
@@ -423,14 +423,17 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(prog="pem-api")
     parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--replica", action="store_true")
     parser.add_argument("--port", type=int, default=8787)
     args = parser.parse_args(argv)
     try:
         settings = load_settings(args.config)
         app_secrets = load_secrets(settings.secrets_file)["app"]
         web = Path(__file__).with_name("web")
+        if args.replica and Path(f"{settings.db_path}-wal").exists():
+            raise ConfigError(f"{settings.db_path} has a live WAL; --replica needs the published replica")
         app = create_app(settings.db_path, app_secrets["password_hash"], app_secrets["session_key"],
-                         web if web.is_dir() else None)
+                         web if web.is_dir() else None, snapshot=args.replica)
     except (ConfigError, KeyError, OSError, ValueError) as exc:
         print(f"api error: {exc}", file=sys.stderr)
         return 2
