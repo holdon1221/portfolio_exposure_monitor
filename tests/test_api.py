@@ -278,3 +278,15 @@ def test_exposure_rate_and_flow_metric_eligibility(client):
                                                         "to": "2026-12-01T00:03:00Z"}).json()
     assert hist["cash_flows_complete"] is False and "cash-flow" in hist["metrics_reason"]
     assert "usd_krw" in hist["points"][0]
+
+
+def test_exposure_shares_and_denominators(client):
+    login(client)
+    for level in ("sector", "sub_industry", "entity"):
+        data = client.get("/v1/exposures", params={"level": level}).json()
+        d = data["denominators"]
+        assert D(d["bucket_gross_sum"]) == D(d["gross"]) == D(data["totals"]["gross"])
+        assert abs(D(d["share_sum_pct"]) - 100) < D("1e-20")
+        assert d["nav_ratios_defined"] is True and D(d["nav"]) > 0
+        for b in data["buckets"]:
+            assert D(b["share_of_gross_pct"]) == D(b["gross"]) / D(d["gross"]) * 100
