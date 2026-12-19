@@ -38,6 +38,8 @@ ATOM = "{http://www.w3.org/2005/Atom}"
 CASH_CATEGORIES = ("STIV",)
 DERIVATIVE_CATEGORIES = ("DCO", "DCR", "DE", "DFE", "DIR", "DO")
 NEW_YORK = ZoneInfo("America/New_York")
+MAX_OTHER_ASSETS = Decimal("0.05")
+TOTALS_TOLERANCE = Decimal("0.02")
 
 
 class SecError(ValueError):
@@ -222,6 +224,7 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
     except ValueError:
         raise SecError("invalid reporting period date") from None
     merged: dict[tuple, dict] = {}
+    gross_assets = gross_liabilities = Decimal(0)
     items = [n for n in root.iter() if _local(n.tag) == "invstOrSec"]
     if len(items) > MAX_HOLDINGS:
         raise SecError("too many holdings")
@@ -258,6 +261,10 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
         row = merged.setdefault(key, {"value": Decimal(0), "notional": None, "name": name,
                                       "quantity": Decimal(0) if shares else None})
         row["value"] += value
+        if value > 0:
+            gross_assets += value
+        else:
+            gross_liabilities -= value
         if notional is not None:
             row["notional"] = (row["notional"] or Decimal(0)) + notional
         if row["quantity"] is not None and balance is not None:
@@ -266,6 +273,20 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
     if cash:
         merged[("cash-not-reported", "cash", None, False)] = {"value": cash, "notional": None, "quantity": None,
                                                          "name": "Cash not reported in parts C or D"}
+    total_assets, total_liabilities = _number(_text(fund, "totAssets")), _number(_text(fund, "totLiabs"))
+    if total_assets is not None and total_liabilities is not None:
+        other_assets = total_assets - gross_assets - (cash if cash and cash > 0 else Decimal(0))
+        other_liabilities = total_liabilities - gross_liabilities
+        if min(other_assets, other_liabilities) < -net_assets * TOTALS_TOLERANCE:
+            raise SecError("fund totals are inconsistent with itemized holdings")
+        if other_assets > net_assets * MAX_OTHER_ASSETS:
+            raise SecError("fund totals show unitemized assets above the receivables limit")
+        if Decimal(0) <= other_assets and other_liabilities >= 0:
+            for key, amount, name in (("other-assets", other_assets, "Receivables and other assets"),
+                                      ("other-liabilities", -other_liabilities, "Payables and other liabilities")):
+                if amount:
+                    merged[(key, "cash", None, False)] = {"value": amount, "notional": None, "quantity": None,
+                                                          "name": f"{name} not itemized (fund totals)"}
     holdings = []
     used: set[str] = set()
     for (identity, kind, instrument, _), row in sorted(merged.items(), key=lambda kv: str(kv[0])):
@@ -310,8 +331,8 @@ async def collect_one(conn: sqlite3.Connection, client: SecClient, key: Instrume
                             WHERE i.kind = ? AND i.venue = ? AND i.symbol = ? AND v.source_url = ?
                               AND v.origin = 'sec'
                             ORDER BY v.recorded_at DESC LIMIT 1""", (key.kind, key.venue, key.symbol, url)).fetchone()
-    if known is not None:
-        status = "failed: unchanged" if known["completeness"] == "failed" else "unchanged"
+    if known is not None and known["completeness"] != "failed":
+        status = "unchanged"
         unmapped = conn.execute("""SELECT COUNT(*) AS n FROM etf_holdings h JOIN etf_versions v USING (version_id)
                                    WHERE v.source_url = ? AND h.raw_name LIKE ?""",
                                 (url, UNMAPPED + "%")).fetchone()["n"]
