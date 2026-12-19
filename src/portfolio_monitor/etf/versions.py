@@ -292,8 +292,11 @@ class Composer:
     flags: set[str] = field(default_factory=set)
     recorded: datetime | None = None
     _cache: dict = field(default_factory=dict)
+    _isins: dict | None = None
 
     def __call__(self, key: InstrumentKey) -> Composition | None:
+        if self._isins is None:
+            self._isins = repo.isin_keys(self.conn)
         if key not in self._cache:
             self._cache[key] = self._build(key)
         return self._cache[key]
@@ -334,7 +337,7 @@ class Composer:
         components = []
         for r in rows:
             instrument = InstrumentKey(r["ikind"], r["venue"], r["symbol"]) if r["ikind"] else \
-                InstrumentKey("unresolved", "ETF", r["component_key"])
+                self._isins.get(r["component_key"]) or InstrumentKey("unresolved", "ETF", r["component_key"])
             derivative = r["kind"] == "derivative"
             marker = derivative and (r["raw_name"] or "").startswith(UNMAPPED)
             exposure, physical = weights(r["kind"], _dec(r["weight"]), _dec(r["market_value"]), _dec(r["notional"]),
@@ -378,16 +381,19 @@ def component_keys(conn: sqlite3.Connection, held: set[InstrumentKey], boundary:
                    knowledge: datetime) -> set[InstrumentKey]:
     found: set[InstrumentKey] = set()
     frontier = set(held)
+    isins = repo.isin_keys(conn)
     for _ in range(MAX_DEPTH):
         nxt = set()
         for etf in frontier:
             version = version_at(conn, etf, boundary, knowledge)
             if version is None:
                 continue
-            for r in conn.execute("""SELECT i.kind, i.venue, i.symbol FROM etf_holdings h JOIN instruments i
-                                     ON i.instrument_id = h.component_instrument_id WHERE h.version_id = ?""",
-                                  (version["version_id"],)):
-                key = InstrumentKey(r["kind"], r["venue"], r["symbol"])
+            for r in conn.execute("""SELECT h.component_key, i.kind, i.venue, i.symbol FROM etf_holdings h
+                                     LEFT JOIN instruments i ON i.instrument_id = h.component_instrument_id
+                                     WHERE h.version_id = ? AND h.kind != 'cash'""", (version["version_id"],)):
+                key = InstrumentKey(r["kind"], r["venue"], r["symbol"]) if r["kind"] else isins.get(r["component_key"])
+                if key is None:
+                    continue
                 if key not in found and key not in held:
                     nxt.add(key)
         found |= nxt

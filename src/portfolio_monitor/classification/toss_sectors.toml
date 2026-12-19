@@ -1,0 +1,103 @@
+[[sector]]
+path = "IT/소프트웨어"
+sub_industry = "Enterprise Applications"
+
+[[sector]]
+path = "IT/양자컴퓨터"
+sub_industry = "Computers & Storage"
+
+[[sector]]
+path = "IT/인공지능"
+sub_industry = "Enterprise Applications"
+
+[[sector]]
+path = "가전제품/컴퓨터와 주변기기"
+sub_industry = "Computers & Storage"
+
+[[sector]]
+path = "금융/보험/생명보험"
+sub_industry = "Life & Health Insurance"
+
+[[sector]]
+path = "기계/로봇"
+sub_industry = "Industrial Machinery"
+
+[[sector]]
+path = "디스플레이/디스플레이부품소재/OLED부품소재"
+sub_industry = "Displays & Electronic Components"
+
+[[sector]]
+path = "바이오/바이오서비스/CMO"
+sub_industry = "Life Science Tools & Services"
+
+[[sector]]
+path = "바이오/바이오서비스/CRO"
+sub_industry = "Life Science Tools & Services"
+
+[[sector]]
+path = "바이오/바이오시밀러"
+sub_industry = "Biotechnology"
+
+[[sector]]
+path = "반도체/반도체부품소재/반도체 전공정 소재"
+sub_industry = "Wafer Fabrication Equipment"
+
+[[sector]]
+path = "반도체/반도체장비/반도체 전공정 장비"
+sub_industry = "Wafer Fabrication Equipment"
+
+[[sector]]
+path = "반도체/반도체장비/반도체 후공정 장비"
+sub_industry = "Semiconductor Test & Packaging"
+
+[[sector]]
+path = "반도체/반도체파운드리"
+sub_industry = "Foundry Services"
+
+[[sector]]
+path = "반도체/반도체패키징"
+sub_industry = "Semiconductor Test & Packaging"
+
+[[sector]]
+path = "반도체/반도체팹리스"
+sub_industry = "Logic & Processors"
+
+[[sector]]
+path = "반도체/종합반도체"
+sub_industry = "Logic & Processors"
+
+[[sector]]
+path = "의료/의료기기/안과의료기기"
+sub_industry = "Medical Devices"
+
+[[sector]]
+path = "의료/의료기기/정형외과의료기기"
+sub_industry = "Medical Devices"
+
+[[sector]]
+path = "의료/의료기기/진단기기"
+sub_industry = "Medical Devices"
+
+[[sector]]
+path = "의료/의료기기/치과의료기기"
+sub_industry = "Medical Devices"
+
+[[sector]]
+path = "의료/의료서비스"
+sub_industry = "Health Care Providers"
+
+[[sector]]
+path = "의료/제약/동물용의약품"
+sub_industry = "Branded Pharmaceuticals"
+
+[[sector]]
+path = "의료/제약/일반의약품"
+sub_industry = "Generic Pharmaceuticals"
+
+[[sector]]
+path = "의료/제약/전문의약품"
+sub_industry = "Branded Pharmaceuticals"
+
+[[sector]]
+path = "전력에너지/신재생에너지/태양광에너지"
+sub_industry = "Electrical Components & Equipment"

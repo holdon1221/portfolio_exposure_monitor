@@ -455,6 +455,19 @@ def record_gap_range(conn: sqlite3.Connection, start: datetime, end: datetime, r
                      (iso(start), iso(minute_floor(end)), reason, iso(now)))
 
 
+def save_isin_map(conn: sqlite3.Connection, mapping: dict[str, tuple[str, str]], now: datetime) -> None:
+    with write_tx(conn):
+        conn.executemany("""INSERT INTO isin_map (isin, kind, venue, symbol, updated_at) VALUES (?, 'stock', ?, ?, ?)
+                              ON CONFLICT (isin) DO UPDATE SET venue = excluded.venue, symbol = excluded.symbol,
+                                updated_at = excluded.updated_at""",
+                         [(isin, venue, symbol, iso(now)) for isin, (venue, symbol) in mapping.items()])
+
+
+def isin_keys(conn: sqlite3.Connection) -> dict[str, InstrumentKey]:
+    return {r["isin"]: InstrumentKey(r["kind"], r["venue"], r["symbol"])
+            for r in conn.execute("SELECT isin, kind, venue, symbol FROM isin_map")}
+
+
 def latest_classification_recorded(conn: sqlite3.Connection, knowledge: datetime) -> datetime | None:
     row = conn.execute("SELECT MAX(recorded_at) AS r FROM classifications WHERE recorded_at <= ?",
                        (iso(knowledge),)).fetchone()
