@@ -14,6 +14,7 @@ from portfolio_monitor.models import AccountFetch, FetchStatus, utc_now
 
 CODE_RE = re.compile(r"[0-9]{1,8}")
 VALUE_RE = re.compile(r"[A-Za-z0-9._:+-]{0,64}")
+NUMBER_RE = re.compile(r"-?[0-9]{1,30}(\.[0-9]{1,30})?([eE][-+]?[0-9]{1,3})?")
 DROPPED = "[dropped]"
 
 
@@ -113,13 +114,15 @@ class ReadOnlyClient:
         await self._client.aclose()
 
 
-def prune(value, keep: frozenset[str]):
+def prune(value, keep: frozenset[str], numeric: frozenset[str] = frozenset(), key: str | None = None):
     if isinstance(value, dict):
-        return {k: prune(v, keep) for k, v in value.items() if k in keep}
+        return {k: prune(v, keep, numeric, k) for k, v in value.items() if k in keep}
     if isinstance(value, list):
-        return [prune(v, keep) for v in value]
-    if isinstance(value, str) and not VALUE_RE.fullmatch(value):
-        return DROPPED
+        return [prune(v, keep, numeric, key) for v in value]
+    if isinstance(value, str):
+        pattern = NUMBER_RE if key in numeric else VALUE_RE
+        if value and not pattern.fullmatch(value):
+            return DROPPED
     return value
 
 
