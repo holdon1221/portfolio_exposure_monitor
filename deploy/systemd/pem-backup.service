@@ -1,0 +1,18 @@
+[Unit]
+Description=Portfolio Exposure Monitor encrypted backup
+
+[Service]
+Type=oneshot
+User=pem
+Group=pem
+ExecStart=/opt/pem/app/.venv/bin/pem-backup create --config /etc/portfolio-monitor/config.toml
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+IPAddressDeny=any
+ReadWritePaths=/var/lib/portfolio-monitor
+CapabilityBoundingSet=
