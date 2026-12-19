@@ -7,6 +7,7 @@ import logging
 import random
 import shutil
 import signal
+import sqlite3
 import sys
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -20,6 +21,7 @@ from portfolio_monitor.adapters.common import ProviderError, guarded_fetch
 from portfolio_monitor.adapters.toss import TossAdapter
 from portfolio_monitor.classification.resolver import load_overrides, sync_overrides
 from portfolio_monitor.classification.taxonomy import load_taxonomy
+from portfolio_monitor.etf.rebalance import load_rules, maintain as maintain_rebalance
 from portfolio_monitor.etf.versions import component_keys, load_registry, sync_registry
 from portfolio_monitor.config import AccountConfig, ConfigError, Settings, load_secrets, load_settings
 from portfolio_monitor.market.book import QuoteBook, ReplayRequired
@@ -70,6 +72,8 @@ class Collector:
         self.market_task: asyncio.Task | None = None
         self.snapshotted: set[datetime] = set()
         self.calendars_at: datetime | None = None
+        self.rebalance_at: datetime | None = None
+        self.rules = load_rules()
         self.stopping = False
 
     def cutoff(self, minute: datetime) -> datetime:
@@ -150,6 +154,14 @@ class Collector:
             except (ProviderError, httpx.HTTPError, ValueError, KeyError) as exc:
                 repo.raise_alert(self.conn, "market:calendar", "warning",
                                  f"market calendar failed ({getattr(exc, 'code', type(exc).__name__)})", now)
+        if self.rebalance_at is None or now - self.rebalance_at >= CALENDAR_INTERVAL:
+            try:
+                maintain_rebalance(self.conn, self.rules, self.clock())
+                self.rebalance_at = now
+                repo.resolve_alert(self.conn, "rebalance", now)
+            except (sqlite3.Error, ValueError, KeyError, ArithmeticError) as exc:
+                log.warning("rebalance maintenance failed (%s)", type(exc).__name__)
+                repo.raise_alert(self.conn, "rebalance", "warning", "rebalance maintenance failed", now)
 
     def snapshot(self, minute: datetime, kind: str, knowledge: datetime) -> bool:
         s = self.settings.scheduler
