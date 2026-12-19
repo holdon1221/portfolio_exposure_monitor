@@ -99,7 +99,7 @@ def load_settings(path: Path) -> Settings:
     )
 
 
-def load_secrets(path: Path) -> dict:
+def read_private_toml(path: Path) -> dict:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     except OSError as exc:
@@ -112,7 +112,11 @@ def load_secrets(path: Path) -> dict:
             raise ConfigError(f"secrets file must not be accessible by group or others: {path}")
         if info.st_uid != os.getuid():
             raise ConfigError(f"secrets file must be owned by the service user: {path}")
-        secrets = tomllib.load(fh)
+        return tomllib.load(fh)
+
+
+def load_secrets(path: Path) -> dict:
+    secrets = read_private_toml(path)
     if not isinstance(secrets.get("app", {}).get("hash_key"), str) or len(secrets["app"]["hash_key"]) < 32:
         raise ConfigError("secrets [app].hash_key must be a string of at least 32 characters")
     return secrets

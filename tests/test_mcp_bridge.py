@@ -1,0 +1,193 @@
+import asyncio
+import json
+import os
+import sys
+import textwrap
+
+import pytest
+
+from portfolio_monitor.adapters.common import ProviderError, ProviderTimeout
+from portfolio_monitor.adapters.mcp_bridge import (
+    Bridge,
+    BridgeError,
+    McpStdio,
+    bridge_call,
+    mcp_environment,
+    validate_request,
+)
+from portfolio_monitor.config import ConfigError
+
+FAKE_SERVER = textwrap.dedent("""
+    import json, sys, time
+    mode = sys.argv[1]
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if "id" not in msg:
+            continue
+        if msg["method"] == "initialize":
+            out = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "fake"}}
+        elif mode == "crash":
+            sys.exit(1)
+        elif mode == "slow":
+            time.sleep(5)
+            out = {}
+        elif mode == "error":
+            out = {"isError": True, "content": [{"type": "text", "text": "boom"}]}
+        else:
+            args = msg["params"]["arguments"]
+            out = {"content": [], "structuredContent": {"echo": msg["params"]["name"], "args": args}}
+        print(json.dumps({"jsonrpc": "2.0", "method": "notifications/message", "params": {}}), flush=True)
+        print("not json", flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": out}), flush=True)
+""")
+
+
+def stdio(tmp_path, mode="ok", timeout=5.0):
+    script = tmp_path / "fake_mcp.py"
+    script.write_text(FAKE_SERVER)
+    return McpStdio([sys.executable, str(script), mode], {"PATH": os.environ.get("PATH", "")}, str(tmp_path), timeout)
+
+
+@pytest.mark.parametrize("request_,error", [
+    ({"tool": "get_normalized_accounts", "args": {}}, None),
+    ({"tool": "get_normalized_holdings", "args": {"accountNumber": "123-45-678901"}}, None),
+    ({"tool": "setup_miraeasset_session", "args": {}}, "tool_not_allowed"),
+    ({"tool": "get_all_accounts", "args": {}}, "tool_not_allowed"),
+    ({"tool": "get_normalized_accounts", "args": {"brokerId": "kiwoom"}}, "bad_request"),
+    ({"tool": "get_normalized_holdings", "args": {"accountNumber": "12;rm"}}, "bad_request"),
+    ({"tool": "get_normalized_holdings", "args": {"accountNumber": 12345678}}, "bad_request"),
+    ({"tool": "get_normalized_holdings", "args": {"allAccounts": True}}, "bad_request"),
+    ({"tool": "get_normalized_accounts", "args": {}, "extra": 1}, "bad_request"),
+    (["get_normalized_accounts"], "bad_request"),
+])
+def test_request_validation(request_, error):
+    if error:
+        with pytest.raises(BridgeError) as exc:
+            validate_request("miraeasset", request_)
+        assert exc.value.code == error
+    else:
+        tool, args = validate_request("miraeasset", request_)
+        assert args["brokerId"] == "miraeasset"
+
+
+def test_stdio_round_trip_and_brokerid_injection(tmp_path):
+    async def scenario():
+        mcp = stdio(tmp_path)
+        bridge = Bridge("shinhansec", mcp)
+        out = await bridge.respond(b'{"tool": "get_normalized_holdings", "args": {"accountNumber": "1234567890"}}\n')
+        again = await bridge.respond(b'{"tool": "get_normalized_accounts", "args": {}}\n')
+        await mcp.close()
+        return out, again
+
+    out, again = asyncio.run(scenario())
+    assert out == {"ok": True, "result": {"echo": "get_normalized_holdings",
+                                          "args": {"brokerId": "shinhansec", "accountNumber": "1234567890"}}}
+    assert again["result"]["args"] == {"brokerId": "shinhansec"}
+
+
+@pytest.mark.parametrize("mode,code", [("crash", "unavailable"), ("error", "tool_error"), ("slow", "timeout")])
+def test_stdio_failures(tmp_path, mode, code):
+    async def scenario():
+        mcp = stdio(tmp_path, mode, timeout=1.0)
+        result = await Bridge("miraeasset", mcp).respond(b'{"tool": "get_normalized_accounts", "args": {}}\n')
+        await mcp.close()
+        return result
+
+    assert asyncio.run(scenario()) == {"ok": False, "error": code}
+
+
+def test_restart_after_crash(tmp_path):
+    async def scenario():
+        mcp = stdio(tmp_path, "crash", timeout=2.0)
+        bridge = Bridge("miraeasset", mcp)
+        first = await bridge.respond(b'{"tool": "get_normalized_accounts", "args": {}}\n')
+        mcp.command[-1] = "ok"
+        second = await bridge.respond(b'{"tool": "get_normalized_accounts", "args": {}}\n')
+        await mcp.close()
+        return first, second
+
+    first, second = asyncio.run(scenario())
+    assert first["ok"] is False and second["ok"] is True
+
+
+def test_unix_socket_end_to_end(tmp_path):
+    async def scenario():
+        mcp = stdio(tmp_path)
+        bridge = Bridge("miraeasset", mcp)
+        path = str(tmp_path / "b.sock")
+        server = await asyncio.start_unix_server(bridge.handle, path=path)
+        async with server:
+            good = await bridge_call(path, "get_normalized_accounts", {}, 5)
+            with pytest.raises(ProviderError) as exc:
+                await bridge_call(path, "setup_miraeasset_session", {}, 5)
+            await mcp.close()
+        return good, exc.value.code
+
+    good, code = asyncio.run(scenario())
+    assert good["echo"] == "get_normalized_accounts"
+    assert code == "bridge_tool_not_allowed"
+
+
+def test_bridge_call_errors(tmp_path):
+    async def responder(payload):
+        path = str(tmp_path / "r.sock")
+
+        async def handle(reader, writer):
+            await reader.readline()
+            writer.write(payload)
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_unix_server(handle, path=path)
+        async with server:
+            try:
+                await bridge_call(path, "get_normalized_accounts", {}, 2)
+            except Exception as exc:
+                return exc
+        return None
+
+    assert asyncio.run(responder(b'{"ok": false, "error": "timeout"}\n')).__class__ is ProviderTimeout
+    assert asyncio.run(responder(b'{"ok": false, "error": "secret 123"}\n')).code == "bridge_unexpected"
+    assert asyncio.run(responder(b'not json\n')).code == "bridge_bad_response"
+    assert asyncio.run(responder(b'{"ok": true, "result": []}\n')).code == "bridge_bad_response"
+    with pytest.raises(ProviderError):
+        asyncio.run(bridge_call(str(tmp_path / "missing.sock"), "get_normalized_accounts", {}, 1))
+
+
+def test_environment_contains_only_this_broker(monkeypatch):
+    monkeypatch.setenv("OKX_SECRET", "leak")
+    monkeypatch.setenv("PATH", "/usr/bin")
+    monkeypatch.delenv("LANG", raising=False)
+    monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
+    settings = {"bridge": {"mcp_dir": "/opt/m", "data_dir": "/var/lib/m", "policy": "/p.json",
+                           "proxy": "http://127.0.0.1:8899", "proxy_ca": "/ca.pem"},
+                "credentials": {"user_id": "u", "password": "p", "account_password": "1234"}}
+    env = mcp_environment("miraeasset", settings)
+    assert env["MIRAEASSET_USER_ID"] == "u" and env["MIRAEASSET_AUTH_MODE"] == "credentials"
+    assert "OKX_SECRET" not in env and "SHINHANSEC_ACCOUNT_PASSWORD" not in env
+    assert set(env) == {"PATH", "HOME", "STOCK_MCP_DATA_DIR", "BROWSER_HEADLESS", "STOCK_MCP_REQUEST_POLICY",
+                        "STOCK_MCP_EGRESS_PROXY", "STOCK_MCP_PROXY_CA", "MIRAEASSET_AUTH_MODE",
+                        "MIRAEASSET_USER_ID", "MIRAEASSET_USER_PASSWORD"}
+    assert mcp_environment("shinhansec", settings)["SHINHANSEC_ACCOUNT_PASSWORD"] == "1234"
+    with pytest.raises(ConfigError):
+        mcp_environment("miraeasset", {"bridge": settings["bridge"], "credentials": {"user_id": "u"}})
+    with pytest.raises(ConfigError):
+        mcp_environment("miraeasset", {"bridge": {**settings["bridge"], "proxy": ""}, "credentials": {}})
+
+
+def test_oversized_request_rejected(tmp_path):
+    async def scenario():
+        mcp = stdio(tmp_path)
+        bridge = Bridge("miraeasset", mcp)
+        path = str(tmp_path / "o.sock")
+        server = await asyncio.start_unix_server(bridge.handle, path=path, limit=1024)
+        async with server:
+            reader, writer = await asyncio.open_unix_connection(path)
+            writer.write(b'{"tool": "' + b"x" * 5000 + b'"}\n')
+            await writer.drain()
+            line = await reader.readline()
+            writer.close()
+        await mcp.close()
+        return json.loads(line)
+
+    assert asyncio.run(scenario()) == {"ok": False, "error": "bad_request"}
