@@ -259,3 +259,15 @@ def test_slot_released_after_cancellation():
 def test_nftables_file_replaces_table_atomically():
     text = (Path(__file__).resolve().parents[1] / "deploy/nftables/pem.nft").read_text()
     assert text.startswith("table inet pem\ndelete table inet pem\ntable inet pem {")
+
+
+def test_writer_refuses_foreign_sidecars_after_open(tmp_path, monkeypatch):
+    import portfolio_monitor.storage.db as db
+    path = tmp_path / "m.db"
+    connect(path).close()
+    monkeypatch.setattr(db, "drop_foreign_sidecars", lambda p: None)
+    real_uid = os.getuid()
+    monkeypatch.setattr(db, "share_with_group", lambda p: None)
+    monkeypatch.setattr(db.os, "getuid", lambda: real_uid + 1)
+    with pytest.raises(PermissionError, match="not owned"):
+        db.connect(path)
