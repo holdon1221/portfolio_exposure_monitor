@@ -163,14 +163,19 @@ ACCEPT = _rule(_match("skuid", 998), _match("oif", "lo"), _match("dport", 3128),
 DROP = _rule(_match("skuid", 998), {"drop": None})
 API_REPLY = _rule(_match("skuid", 998), _match("oif", "lo"),
                   {"match": {"op": "==", "left": {"payload": {"protocol": "tcp", "field": "sport"}}, "right": 8787}},
+                  {"match": {"op": "in", "left": {"ct": {"key": "state"}}, "right": "established"}},
                   {"accept": None})
+OPEN_REPLY = _rule(_match("skuid", 998), _match("oif", "lo"),
+                   {"match": {"op": "==", "left": {"payload": {"protocol": "tcp", "field": "sport"}}, "right": 8787}},
+                   {"accept": None})
 BRIDGE = _rule(_match("skuid", 997), _match("oif", "lo"), _match("dport", 8080), {"accept": None})
 
 
 @pytest.mark.parametrize("items, ok", [
-    ([CHAIN, ACCEPT, DROP], True),
-    ([CHAIN, BRIDGE, ACCEPT, DROP], True),
     ([CHAIN, ACCEPT, API_REPLY, DROP], True),
+    ([CHAIN, BRIDGE, ACCEPT, API_REPLY, DROP], True),
+    ([CHAIN, ACCEPT, DROP], False),
+    ([CHAIN, ACCEPT, OPEN_REPLY, DROP], False),
     ([CHAIN, DROP], False),
     ([CHAIN, _rule({"accept": None}), ACCEPT, DROP], False),
     ([CHAIN, _rule(_match("skuid", 998), {"accept": None}), DROP], False),
@@ -195,7 +200,7 @@ def test_collector_unit_runs_firewall_check():
 
 def test_return_before_drop_is_a_bypass():
     from portfolio_monitor.adapters.egress_connect import firewall_ok
-    items = [CHAIN, _rule({"return": None}), ACCEPT, DROP]
+    items = [CHAIN, _rule({"return": None}), ACCEPT, API_REPLY, DROP]
     assert firewall_ok({"nftables": items}, "pem", 998, 3128) is False
 
 

@@ -78,7 +78,7 @@ systemctl enable --now nftables && nft -f /etc/nftables.d/pem.nft
 /opt/pem/app/.venv/bin/pem-egress-connect --check-firewall pem --listen 127.0.0.1:3128 && echo firewall ok
 ```
 
-The check (also run before every collector start) requires an output-hook filter chain in which the `pem` accept rule for loopback port 3128 precedes the `pem` drop rule, allowing besides it only the API's replies from loopback port 8787, with no broader accept, jump, goto or return ahead of them. The rules persist across reboots through `nftables.service`; the file deletes and recreates `table inet pem` atomically, so reloading it replaces the rules instead of appending to them.
+The check (also run before every collector start) requires an output-hook filter chain in which the `pem` accept rule for loopback port 3128 precedes the `pem` drop rule, requiring besides it exactly one rule for the API's established-connection replies from loopback port 8787, with no broader accept, jump, goto or return ahead of them. The rules persist across reboots through `nftables.service`; the file deletes and recreates `table inet pem` atomically, so reloading it replaces the rules instead of appending to them.
 
 The proxy allows CONNECT to exact `host:443` pairs (OKX, Toss, Kiwoom, Upbit, SEC) and never decrypts traffic, so credentials never pass through it in clear text. Point the collector at it in `/etc/portfolio-monitor/collector.env` (create it with `install -o root -g pem -m 0640 /dev/null /etc/portfolio-monitor/collector.env`):
 
