@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -42,7 +43,7 @@ OAUTH_ERRORS = {"invalid_request", "invalid_client", "invalid_grant", "unauthori
                 "unsupported_grant_type", "access_denied"}
 SYMBOL_RE = re.compile(r"[A-Za-z0-9.\-]{1,20}")
 ERROR_CODE_RE = re.compile(r"[a-z][a-z-]{0,39}")
-ACCOUNT_TYPE_RE = re.compile(r"[A-Z_]{1,40}")
+ACCOUNT_TYPES = {"BROKERAGE", "OVERSEAS_DERIVATIVES", "PENSION_SAVINGS", "RESHORING_INVESTMENT"}
 TOKEN_RETRY_CODES = {"expired-token", "token-revoked", "invalid-token"}
 GROUP_INTERVALS = {"AUTH": 0.25, "ACCOUNT": 1.1, "ASSET": 0.25, "ORDER_INFO": 0.4}
 PATH_GROUP = {TOKEN: "AUTH", ACCOUNTS: "ACCOUNT", HOLDINGS: "ASSET", BUYING_POWER: "ORDER_INFO"}
@@ -75,7 +76,7 @@ class _ClientState:
         return self._lock
 
 
-_STATES: dict[str, _ClientState] = {}
+_STATES: dict[tuple[str, str], _ClientState] = {}
 
 
 def _error_code(response: httpx.Response) -> str | None:
@@ -112,7 +113,8 @@ class TossAdapter:
         self.client = ReadOnlyClient(ORIGINS[0], ALLOW, ORIGINS, transport=transport)
         self.clock = clock
         self.nav_confirmed = nav_confirmed
-        self.state = _STATES.setdefault(self._client_id, _ClientState())
+        secret_digest = hashlib.sha256(self._client_secret.encode()).hexdigest()
+        self.state = _STATES.setdefault((self._client_id, secret_digest), _ClientState())
 
     async def _issue_token(self) -> str:
         body = urlencode({"grant_type": "client_credentials", "client_id": self._client_id,
@@ -128,7 +130,7 @@ class TossAdapter:
         error = payload.get("error") if isinstance(payload, dict) else None
         if response.status_code in (400, 401, 403) or (response.status_code == 200 and error is not None):
             raise AuthError(f"toss_{error}" if error in OAUTH_ERRORS else "toss_token_rejected")
-        raise_for_status(response)
+        _raise(response)
         if not isinstance(payload, dict):
             raise ParseError("unexpected_shape")
         token = payload.get("access_token")
@@ -170,31 +172,29 @@ class TossAdapter:
             raise ParseError("unexpected_shape")
         return body
 
-    def _select(self, accounts) -> int:
+    def _select(self, accounts) -> tuple[int, str]:
         if not isinstance(accounts, list) or not all(isinstance(a, dict) for a in accounts):
             raise ParseError("unexpected_shape")
         seqs = {}
         for a in accounts:
             seq, kind = a.get("accountSeq"), a.get("accountType")
-            if isinstance(seq, bool) or not isinstance(seq, int) or not isinstance(kind, str) \
-                    or not ACCOUNT_TYPE_RE.fullmatch(kind):
+            if isinstance(seq, bool) or not isinstance(seq, int):
                 raise ParseError("unexpected_account")
             if seq in seqs:
                 raise ParseError("duplicate_account")
-            seqs[seq] = kind
+            seqs[seq] = kind if isinstance(kind, str) and kind in ACCOUNT_TYPES else "OTHER"
         if self._account_seq is not None:
             if self._account_seq not in seqs:
                 raise ProviderError("account_not_found")
-            return self._account_seq
+            return self._account_seq, seqs[self._account_seq]
         brokerage = [s for s, t in seqs.items() if t == "BROKERAGE"]
         if len(brokerage) != 1:
             raise ProviderError("account_ambiguous")
-        return brokerage[0]
+        return brokerage[0], "BROKERAGE"
 
     async def fetch(self, requested_at: datetime) -> AccountFetch:
         accounts = await self._get(ACCOUNTS)
-        seq = self._select(accounts["result"])
-        account_type = next(a["accountType"] for a in accounts["result"] if a["accountSeq"] == seq)
+        seq, account_type = self._select(accounts["result"])
         holdings = await self._get(HOLDINGS, account_seq=seq)
         bp_krw = await self._get(BUYING_POWER, {"currency": "KRW"}, account_seq=seq)
         bp_usd = await self._get(BUYING_POWER, {"currency": "USD"}, account_seq=seq)

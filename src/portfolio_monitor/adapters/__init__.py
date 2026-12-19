@@ -8,8 +8,8 @@ def _identity(account: AccountConfig, section: dict) -> tuple | None:
         return (key,)
     if account.provider == "toss":
         client = section.get("client_id")
-        if not client:
-            raise ConfigError(f"missing client_id for {account.label}")
+        if not client or not section.get("client_secret"):
+            raise ConfigError(f"missing client_id or client_secret for {account.label}")
         seq = section.get("account_seq")
         try:
             return (client, None if seq is None else int(seq))
@@ -21,10 +21,13 @@ def _identity(account: AccountConfig, section: dict) -> tuple | None:
 def check_distinct_credentials(accounts: list[AccountConfig] | tuple[AccountConfig, ...], secrets: dict) -> None:
     seen: dict[tuple, AccountConfig] = {}
     per_client: dict[tuple, list[tuple]] = {}
+    client_secrets: dict[str, str] = {}
     for account in accounts:
-        if not account.enabled:
-            continue
-        identity = _identity(account, secrets.get(account.secret) or {})
+        section = secrets.get(account.secret) or {}
+        identity = _identity(account, section)
+        if account.provider == "toss" and client_secrets.setdefault(identity[0], section["client_secret"]) \
+                != section["client_secret"]:
+            raise ConfigError(f"conflicting client_secret for Toss client used by {account.label}")
         if identity is None:
             continue
         owner = seen.setdefault((account.provider, identity), account)
