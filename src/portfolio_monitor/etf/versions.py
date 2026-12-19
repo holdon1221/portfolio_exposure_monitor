@@ -341,11 +341,11 @@ class Composer:
         full = version["source_kind"] in FULL_SOURCES
         coverage = ONE if full else _dec(version["coverage"]) or ZERO
         multiple = _dec(version["multiple"]) if version["source_kind"] == "index_proxy" else None
-        shares = _dec(version["shares_outstanding"])
-        if self.carried_forward(version["etf_id"]):
+        carried = self.carried_forward(version["etf_id"])
+        if carried:
             self.flags.add(f"holdings_carried_forward:{_key_text(key)}")
-            shares = None
-        return Composition(version["source_kind"], tuple(components), coverage, fund_return, multiple, shares)
+        return Composition(version["source_kind"], tuple(components), coverage, fund_return, multiple,
+                           _dec(version["shares_outstanding"]), "estimated" if carried else None)
 
 
 def _dec(value) -> Decimal | None:
