@@ -8,7 +8,7 @@ from portfolio_monitor.adapters.toss import TossAdapter
 from portfolio_monitor.classification.resolver import toss_rows, sync_toss
 from portfolio_monitor.classification.taxonomy import load_taxonomy
 from portfolio_monitor.market.feeds import sector_path, toss_sectors
-from portfolio_monitor.models import InstrumentKey as K
+from portfolio_monitor.models import InstrumentKey as K, iso
 from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.db import connect, migrate
 
@@ -245,3 +245,23 @@ def test_cash_rows_never_resolve_through_isin_map(tmp_path):
     store_version(conn, fund, parsed, None, NOW, [], NOW)
     comp = Composer(conn, Market({}, {"KRW": D(1)}), NOW, NOW)(fund)
     assert [c.key.kind for c in comp.components] == ["unresolved"]
+
+
+def test_inactive_isin_rows_enter_provenance_and_knowledge(tmp_path):
+    from datetime import date, timedelta
+    from decimal import Decimal as D
+
+    from portfolio_monitor.etf.versions import Composer, Holding, Parsed, store_version
+    from portfolio_monitor.exposure.valuation import Market
+    conn = connect(tmp_path / "p.db")
+    migrate(conn)
+    fund = K("stock", "US", "FUND")
+    store_version(conn, fund, Parsed(date(2026, 12, 1), "issuer_full",
+                                     [Holding("US5951121038", "security", None, weight=D(1))], effective_at=NOW),
+                  None, NOW, [], NOW)
+    repo.save_isin_map(conn, {"US5951121038": ("US", "MU")}, NOW)
+    later = NOW + timedelta(minutes=5)
+    repo.save_isin_map(conn, {"US5951121038": None}, later)
+    comp = Composer(conn, Market({}, {"KRW": D(1)}), later, later)
+    assert comp(fund).components[0].key.kind == "unresolved"
+    assert comp.recorded == later and comp.isins_used == {f"US5951121038@{iso(later)}"}
