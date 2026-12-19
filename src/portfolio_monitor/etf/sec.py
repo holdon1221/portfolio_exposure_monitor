@@ -237,12 +237,11 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
         if derivative:
             kind = "derivative"
             if notional is None:
-                notional = Decimal(0)
                 name_prefix = UNMAPPED
         else:
             kind = "cash" if category in CASH_CATEGORIES else \
                 "security" if instrument is not None or category in ("EC", "EP", "DBT", "ABS-O", "ABS-MBS") else "other"
-        name = ((name_prefix if derivative and notional == 0 and name_prefix else "")
+        name = ((name_prefix if derivative and notional is None and name_prefix else "")
                 + (_text(item, "name") or "unnamed"))[:200]
         key = (identity, kind, instrument) if identity else (f"{name[:40]}#{index}", kind, instrument)
         shares = instrument is not None and _text(item, "units") == "NS"

@@ -170,7 +170,7 @@ def validate(parsed: Parsed, previous_count: int | None) -> tuple[str, Decimal |
         if value is not None and value <= 0:
             problems.append(f"{name} must be positive")
     pairs = [_holding_weights(parsed, h) for h in parsed.holdings]
-    if any(exposure is None for exposure, _ in pairs):
+    if any(exposure is None for (exposure, _), h in zip(pairs, parsed.holdings) if h.kind != "derivative"):
         problems.append("component without weight, market value, quantity value or notional")
     coverage = sum((p for _, p in pairs), ZERO) if pairs else None
     if coverage is not None and coverage > ONE + WEIGHT_TOLERANCE:
@@ -347,7 +347,8 @@ class Composer:
                 quote = self.market.prices.get(instrument)
                 quantity = _dec(r["quantity"])
                 price_krw = self.market.to_krw(quote.price, quote.currency) if quote is not None else None
-            components.append(Component(instrument, r["kind"], exposure or ZERO, price_return, jump,
+            weight = exposure if derivative else exposure or ZERO
+            components.append(Component(instrument, r["kind"], weight, price_return, jump,
                                         physical if derivative else None, quantity, price_krw))
         fund_quote = self.market.prices.get(key)
         close = _dec(version["fund_close"])
