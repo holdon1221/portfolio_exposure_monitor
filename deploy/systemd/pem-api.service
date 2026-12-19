@@ -5,7 +5,7 @@ After=network-online.target
 [Service]
 User=pem-api
 Group=pem-api
-ExecStart=/opt/pem/app/.venv/bin/pem-api --config /etc/portfolio-monitor/api.toml --port 8787
+ExecStart=/opt/pem/app/.venv/bin/pem-api --config /etc/portfolio-monitor/api.toml --port 8787 --replica
 Restart=always
 RestartSec=5
 UMask=0077

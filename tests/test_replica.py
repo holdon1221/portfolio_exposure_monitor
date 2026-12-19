@@ -2,7 +2,7 @@ import asyncio
 import base64
 import os
 import stat
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -145,7 +145,7 @@ def test_collector_publishes_replica(tmp_path):
     assert (replica / "monitor.db").exists()
     os.chmod(replica, 0o500)
     try:
-        asyncio.run(collector.publish(now))
+        asyncio.run(collector.publish(now + timedelta(minutes=2)))
     finally:
         os.chmod(replica, 0o700)
     alert = conn.execute("SELECT resolved_at FROM alerts WHERE alert_key = 'replica'").fetchone()
@@ -194,3 +194,57 @@ def test_proxy_refuses_to_start_without_token(monkeypatch):
     assert proxy_main([]) == 2
     monkeypatch.setenv("PEM_PROXY_TOKEN", "short")
     assert proxy_main([]) == 2
+
+
+def test_replica_must_not_alias_live_directory(tmp_path):
+    from portfolio_monitor.config import ConfigError, load_settings
+    from portfolio_monitor.storage.backup import BackupError
+    conn, path = live_db(tmp_path)
+    with pytest.raises(BackupError):
+        publish_replica(path, path.parent)
+    (tmp_path / "alias").symlink_to(path.parent)
+    with pytest.raises(BackupError):
+        publish_replica(path, tmp_path / "alias")
+    assert sorted(p.name for p in path.parent.iterdir() if not p.name.startswith("monitor.db")) == []
+    cfg = tmp_path / "c.toml"
+    cfg.write_text(f'[service]\ndata_dir = "{path.parent}"\nsecrets_file = "{tmp_path}/s.toml"\n'
+                   f'replica_dir = "{tmp_path / "alias"}"\n')
+    with pytest.raises(ConfigError):
+        load_settings(cfg)
+    conn.close()
+
+
+def test_api_cli_replica_flag_rejects_live_database(tmp_path, monkeypatch):
+    import portfolio_monitor.api as api
+    conn, path = live_db(tmp_path)
+    secrets = tmp_path / "s" / "secrets.toml"
+    secrets.parent.mkdir(mode=0o700)
+    secrets.write_text('[app]\nhash_key = "' + "h" * 40 + '"\npassword_hash = "x"\nsession_key = "' + "k" * 48 + '"\n')
+    os.chmod(secrets, 0o600)
+    cfg = tmp_path / "c.toml"
+    cfg.write_text(f'[service]\ndata_dir = "{path.parent}"\nsecrets_file = "{secrets}"\n')
+    seen = {}
+    import uvicorn
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: seen.setdefault("app", app))
+    assert api.main(["--config", str(cfg), "--replica"]) == 2
+    assert "app" not in seen
+    conn.close()
+
+
+def test_collector_publishes_at_most_once_a_minute(tmp_path):
+    from portfolio_monitor.collector import Collector
+    from portfolio_monitor.config import Settings
+    from portfolio_monitor.market.book import QuoteBook
+
+    conn, path = live_db(tmp_path)
+    replica = tmp_path / "replica"
+    replica.mkdir()
+    settings = Settings(data_dir=path.parent, secrets_file=tmp_path / "s.toml", accounts=(), replica_dir=replica)
+    now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    collector = Collector(settings, conn, {}, None, None, QuoteBook(), clock=lambda: now)
+    asyncio.run(collector.publish(now))
+    first = (replica / "monitor.db").stat().st_ino
+    asyncio.run(collector.publish(now + timedelta(seconds=30)))
+    assert (replica / "monitor.db").stat().st_ino == first
+    asyncio.run(collector.publish(now + timedelta(seconds=61)))
+    assert (replica / "monitor.db").stat().st_ino != first

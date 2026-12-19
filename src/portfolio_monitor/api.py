@@ -423,14 +423,17 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(prog="pem-api")
     parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--replica", action="store_true")
     parser.add_argument("--port", type=int, default=8787)
     args = parser.parse_args(argv)
     try:
         settings = load_settings(args.config)
         app_secrets = load_secrets(settings.secrets_file)["app"]
         web = Path(__file__).with_name("web")
+        if args.replica and Path(f"{settings.db_path}-wal").exists():
+            raise ConfigError(f"{settings.db_path} has a live WAL; --replica needs the published replica")
         app = create_app(settings.db_path, app_secrets["password_hash"], app_secrets["session_key"],
-                         web if web.is_dir() else None, snapshot=True)
+                         web if web.is_dir() else None, snapshot=args.replica)
     except (ConfigError, KeyError, OSError, ValueError) as exc:
         print(f"api error: {exc}", file=sys.stderr)
         return 2
