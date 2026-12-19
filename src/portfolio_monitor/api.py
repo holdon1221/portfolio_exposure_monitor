@@ -22,7 +22,8 @@ from pydantic import BaseModel, Field
 
 from portfolio_monitor.auth import COOKIE_NAME, SESSION_SECONDS, LoginLimiter, Sessions, verify_password
 from portfolio_monitor.exposure.aggregate import DIMENSIONS
-from portfolio_monitor.models import iso, minute_floor, parse_iso, utc_now
+from portfolio_monitor.etf.versions import version_at
+from portfolio_monitor.models import InstrumentKey, iso, minute_floor, parse_iso, utc_now
 from portfolio_monitor.storage.db import connect
 
 RESOLUTIONS = {"1m": 1, "5m": 5, "15m": 15, "1h": 60, "1d": 1440}
@@ -356,12 +357,15 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
     @app.get("/v1/etfs/{etf_id}/holdings", dependencies=[Depends(user)])
     def holdings(etf_id: int = PathParam(ge=1, le=2 ** 62), limit: int = Query(500, ge=1, le=5000),
                  offset: int = Query(0, ge=0, le=10 ** 6), conn=Depends(db)) -> dict:
-        version = conn.execute("""SELECT * FROM etf_versions WHERE etf_id = ? AND completeness != 'failed'
-                                  ORDER BY effective_at DESC, recorded_at DESC LIMIT 1""", (etf_id,)).fetchone()
+        etf = conn.execute("SELECT kind, venue, symbol FROM instruments WHERE instrument_id = ?", (etf_id,)).fetchone()
+        now = utc_now()
+        key = InstrumentKey(etf["kind"], etf["venue"], etf["symbol"]) if etf else None
+        version = version_at(conn, key, now, now) if key else None
         if version is None:
             raise HTTPException(404, "no holdings version for this ETF")
-        rows = conn.execute("""SELECT component_key, kind, quantity, weight, market_value, notional, raw_name
-                               FROM etf_holdings WHERE version_id = ? ORDER BY component_key LIMIT ? OFFSET ?""",
+        rows = conn.execute("""SELECT component_key, kind, quantity, weight, market_value, notional, raw_name, price,
+                                 currency, fx_rate FROM etf_holdings WHERE version_id = ?
+                               ORDER BY component_key LIMIT ? OFFSET ?""",
                             (version["version_id"], limit, offset)).fetchall()
         return {**_common(conn), "version": dict(version), "holdings": [dict(r) for r in rows], "limit": limit,
                 "offset": offset}
