@@ -9,6 +9,8 @@ dependencies = [
 
 [project.scripts]
 pem-probe = "portfolio_monitor.probe:main"
+pem-collector = "portfolio_monitor.collector:main"
+pem-mcp-bridge = "portfolio_monitor.adapters.mcp_bridge:main"
 
 [dependency-groups]
 dev = ["pytest>=8", { include-group = "scrape" }]
