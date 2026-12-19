@@ -1,0 +1,179 @@
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from decimal import Decimal
+
+import httpx
+
+from portfolio_monitor.adapters.common import ParseError, ProviderError, ReadOnlyClient, Spacing, num, provider_code
+from portfolio_monitor.adapters.toss import CALENDARS, EXCHANGE_RATE, PRICES, TossAdapter
+from portfolio_monitor.models import InstrumentKey, utc_now
+
+MAX_SYMBOLS = 200
+KR_SYMBOL_RE = re.compile(r"[0-9A-Z]{6}")
+US_SYMBOL_RE = re.compile(r"[A-Z][A-Z0-9.\-]{0,11}")
+OKX_ORIGINS = ("https://www.okx.com", "https://my.okx.com", "https://app.okx.com")
+OKX_TICKERS = "/api/v5/market/tickers"
+UPBIT_ORIGIN = "https://api.upbit.com"
+UPBIT_TICKER = "/v1/ticker"
+CRYPTO_QUOTES = frozenset({"USDT"})
+
+
+@dataclass(frozen=True)
+class Entry:
+    price: Decimal
+    currency: str
+    quote_time: datetime | None
+
+
+@dataclass
+class Batch:
+    kind: str
+    source: str
+    received_at: datetime
+    entries: dict[str, Entry] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Session:
+    start: datetime
+    end: datetime
+
+
+def key_string(key: InstrumentKey) -> str:
+    return f"{key.kind}:{key.venue}:{key.symbol}"
+
+
+def _time(value) -> datetime | None:
+    if value in (None, ""):
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        raise ParseError("bad_time") from None
+    if parsed.tzinfo is None:
+        raise ParseError("bad_time")
+    return parsed.astimezone(timezone.utc)
+
+
+def _millis(value) -> datetime | None:
+    if value in (None, ""):
+        return None
+    try:
+        return datetime.fromtimestamp(int(value) / 1000, timezone.utc)
+    except (TypeError, ValueError, OverflowError):
+        raise ParseError("bad_time") from None
+
+
+async def toss_prices(adapter: TossAdapter, keys: list[InstrumentKey]) -> Batch:
+    batch = Batch("price", "toss", adapter.clock())
+    groups = {"XKRX": [k.symbol for k in keys if k.venue == "XKRX" and KR_SYMBOL_RE.fullmatch(k.symbol)],
+              "US": [k.symbol for k in keys if k.venue == "US" and US_SYMBOL_RE.fullmatch(k.symbol)]}
+    for venue, symbols in groups.items():
+        unique = sorted(set(symbols))
+        for start in range(0, len(unique), MAX_SYMBOLS):
+            chunk = unique[start:start + MAX_SYMBOLS]
+            body = await adapter.get(PRICES, {"symbols": ",".join(chunk)})
+            rows = body["result"]
+            if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+                raise ParseError("unexpected_shape")
+            for row in rows:
+                symbol = row.get("symbol")
+                if symbol not in chunk or row.get("currency") not in ("KRW", "USD"):
+                    raise ParseError("unexpected_item")
+                batch.entries[key_string(InstrumentKey("stock", venue, symbol))] = Entry(
+                    num(row.get("lastPrice"), "lastPrice"), row["currency"], _time(row.get("timestamp")))
+    batch.received_at = adapter.clock()
+    return batch
+
+
+async def toss_usd_krw(adapter: TossAdapter) -> Batch:
+    body = await adapter.get(EXCHANGE_RATE, {"baseCurrency": "USD", "quoteCurrency": "KRW"})
+    row = body["result"]
+    if not isinstance(row, dict) or row.get("baseCurrency") != "USD" or row.get("quoteCurrency") != "KRW":
+        raise ParseError("unexpected_shape")
+    rate = num(row.get("midRate"), "midRate")
+    if rate <= 0:
+        raise ParseError("bad_number")
+    batch = Batch("fx", "toss", adapter.clock())
+    batch.entries["USD"] = Entry(rate, "KRW", _time(row.get("validFrom")))
+    return batch
+
+
+async def toss_sessions(adapter: TossAdapter, market: str) -> list[Session]:
+    body = await adapter.get(CALENDARS[market])
+    result = body["result"]
+    if not isinstance(result, dict):
+        raise ParseError("unexpected_shape")
+    sessions = []
+    for day in ("previousBusinessDay", "today", "nextBusinessDay"):
+        info = result.get(day)
+        if not isinstance(info, dict):
+            raise ParseError("unexpected_shape")
+        holder = info.get("integrated") if market == "KR" else info
+        regular = holder.get("regularMarket") if isinstance(holder, dict) else None
+        if regular is None:
+            continue
+        start, end = _time(regular.get("startTime")), _time(regular.get("endTime"))
+        if start is None or end is None or end <= start:
+            raise ParseError("bad_session")
+        sessions.append(Session(start, end))
+    return sessions
+
+
+class PublicFeeds:
+    def __init__(self, transport: httpx.AsyncBaseTransport | None = None,
+                 clock: Callable[[], datetime] = utc_now):
+        self.okx = ReadOnlyClient(OKX_ORIGINS[0], {("GET", OKX_TICKERS, None)}, OKX_ORIGINS, transport=transport)
+        self.upbit = ReadOnlyClient(UPBIT_ORIGIN, {("GET", UPBIT_TICKER, None)}, (UPBIT_ORIGIN,),
+                                    transport=transport)
+        self.okx_spacing, self.upbit_spacing = Spacing(0.15), Spacing(0.2)
+        self.clock = clock
+
+    @staticmethod
+    def _json(response: httpx.Response):
+        try:
+            return response.json()
+        except ValueError:
+            raise ParseError("invalid_json") from None
+
+    async def okx_spot(self) -> Batch:
+        await self.okx_spacing.wait()
+        body = self._json(await self.okx.request("GET", OKX_TICKERS, params={"instType": "SPOT"}))
+        if not isinstance(body, dict):
+            raise ParseError("unexpected_shape")
+        if str(body.get("code")) != "0":
+            raise ProviderError(provider_code("okx", body.get("code")))
+        rows = body.get("data")
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            raise ParseError("unexpected_shape")
+        batch = Batch("price", "okx", self.clock())
+        for row in rows:
+            parts = str(row.get("instId", "")).split("-")
+            if len(parts) != 2 or parts[1] not in CRYPTO_QUOTES or row.get("last") in (None, ""):
+                continue
+            price = num(row["last"], "last")
+            if price > 0:
+                batch.entries[key_string(InstrumentKey("asset", "CRYPTO", parts[0]))] = Entry(
+                    price, parts[1], _millis(row.get("ts")))
+        return batch
+
+    async def upbit_usdt_krw(self) -> Batch:
+        await self.upbit_spacing.wait()
+        body = self._json(await self.upbit.request("GET", UPBIT_TICKER, params={"markets": "KRW-USDT"}))
+        if not isinstance(body, list) or len(body) != 1 or not isinstance(body[0], dict) \
+                or body[0].get("market") != "KRW-USDT":
+            raise ParseError("unexpected_shape")
+        price = num(body[0].get("trade_price"), "trade_price")
+        if price <= 0:
+            raise ParseError("bad_number")
+        batch = Batch("fx", "upbit", self.clock())
+        batch.entries["USDT"] = Entry(price, "KRW", _millis(body[0].get("trade_timestamp")))
+        return batch
+
+    async def aclose(self) -> None:
+        await self.okx.aclose()
+        await self.upbit.aclose()

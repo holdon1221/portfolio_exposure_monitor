@@ -216,3 +216,31 @@ def write_portfolio_revision(conn: sqlite3.Connection, minute: datetime, kind: s
             [(snapshot_id, key, pack(payload)) for key, payload in exposures.items()],
         )
     return snapshot_id, revision
+
+
+def insert_price_batch(conn: sqlite3.Connection, kind: str, source: str, received_at: datetime, payload: dict,
+                       now: datetime) -> int:
+    blob = pack(payload)
+    digest = hashlib.sha256(blob).hexdigest()
+    with write_tx(conn):
+        conn.execute(
+            """INSERT INTO price_batches (kind, source, received_at, recorded_at, payload, sha256)
+               VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (kind, source, received_at, sha256) DO NOTHING""",
+            (kind, source, iso(received_at), iso(now), blob, digest),
+        )
+        row = conn.execute(
+            "SELECT batch_id FROM price_batches WHERE kind = ? AND source = ? AND received_at = ? AND sha256 = ?",
+            (kind, source, iso(received_at), digest),
+        ).fetchone()
+    return row["batch_id"]
+
+
+def recent_price_batches(conn: sqlite3.Connection, since: datetime) -> list[dict]:
+    rows = conn.execute(
+        """SELECT batch_id, kind, source, received_at, recorded_at, payload FROM price_batches
+           WHERE received_at >= ? ORDER BY received_at, batch_id""",
+        (iso(since),),
+    ).fetchall()
+    return [{"batch_id": r["batch_id"], "kind": r["kind"], "source": r["source"],
+             "received_at": parse_iso(r["received_at"]), "recorded_at": parse_iso(r["recorded_at"]),
+             "payload": unpack(r["payload"])} for r in rows]
