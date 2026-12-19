@@ -8,7 +8,8 @@ import httpx
 import pytest
 
 from portfolio_monitor.adapters import check_distinct_credentials
-from portfolio_monitor.adapters.common import Spacing, guarded_fetch
+from portfolio_monitor.adapters.common import guarded_fetch
+from portfolio_monitor.adapters import toss as toss_module
 from portfolio_monitor.adapters.toss import TossAdapter
 from portfolio_monitor.config import AccountConfig, ConfigError
 from portfolio_monitor.models import CashQuality, FetchStatus, NavQuality
@@ -57,6 +58,9 @@ class Fake:
         if self.revoke_next:
             self.revoke_next = False
             return httpx.Response(401, json={"error": {"code": "token-revoked"}})
+        token = request.headers["Authorization"].removeprefix("Bearer ")
+        if token != f"tok{self.tokens}":
+            return httpx.Response(401, json={"error": {"code": "token-revoked"}})
         if path == "/api/v1/accounts":
             return httpx.Response(200, json=ACCOUNTS)
         assert request.headers["X-Tossinvest-Account"] == "7"
@@ -68,10 +72,17 @@ class Fake:
         return httpx.Response(404)
 
 
+@pytest.fixture(autouse=True)
+def fresh_client_state():
+    toss_module._STATES.clear()
+    yield
+    toss_module._STATES.clear()
+
+
 def make(fake, clock=lambda: NOW, confirmed=True, creds=CREDS):
     adapter = TossAdapter(ACC, creds, transport=httpx.MockTransport(fake), clock=clock, nav_confirmed=confirmed)
-    adapter.spacing = Spacing(0)
-    adapter.account_spacing = Spacing(0)
+    for spacing in adapter.state.spacing.values():
+        spacing.min_interval = 0
     return adapter
 
 
@@ -139,11 +150,12 @@ def test_repeated_401_is_auth_failure():
 
 
 @pytest.mark.parametrize("response,code", [
-    (httpx.Response(401, json={"error": "invalid_client"}), "http_401"),
-    (httpx.Response(400, json={"error": "invalid_client"}), "toss_token_rejected"),
+    (httpx.Response(401, json={"error": "invalid_client"}), "toss_invalid_client"),
+    (httpx.Response(400, json={"error": "invalid_client"}), "toss_invalid_client"),
+    (httpx.Response(400, text="bad"), "toss_token_rejected"),
     (httpx.Response(200, json={"error": "invalid_client"}), "toss_invalid_client"),
     (httpx.Response(200, json={"error": "weird thing 123"}), "toss_token_rejected"),
-    (httpx.Response(403, json={"error": "access_denied"}), "http_403"),
+    (httpx.Response(403, json={"error": "access_denied"}), "toss_access_denied"),
 ])
 def test_token_errors_are_auth_failures(response, code):
     fake = Fake()
@@ -230,3 +242,69 @@ def test_toss_duplicate_account_detection():
                                         "t2": {"client_id": "c", "account_seq": 2}})
     with pytest.raises(ConfigError):
         check_distinct_credentials([a, b], {"t1": {"client_id": "c"}, "t2": {"client_id": "c"}})
+
+
+def test_concurrent_adapters_share_one_token():
+    fake = Fake()
+    a = make(fake, creds=dict(CREDS, account_seq=7))
+    b = make(fake, creds=dict(CREDS, account_seq=7))
+
+    async def both():
+        return await asyncio.gather(guarded_fetch(ACC, 10, a.fetch, now=lambda: NOW),
+                                    guarded_fetch(ACC, 10, b.fetch, now=lambda: NOW))
+
+    results = asyncio.run(both())
+    assert [r.status for r in results] == [FetchStatus.OK, FetchStatus.OK]
+    assert fake.tokens == 1
+    assert a.state is b.state
+
+
+def test_limiters_are_shared_per_client_and_group():
+    a = TossAdapter(ACC, CREDS)
+    b = TossAdapter(ACC, dict(CREDS, account_seq=3))
+    c = TossAdapter(ACC, dict(CREDS, client_id="other"))
+    assert a.state.spacing["ORDER_INFO"] is b.state.spacing["ORDER_INFO"]
+    assert a.state is not c.state
+    assert a.state.spacing["ORDER_INFO"].min_interval >= 1 / 3
+
+
+def test_non_token_401_is_not_retried():
+    fake = Fake()
+    fake.overrides["/api/v1/holdings"] = lambda r: httpx.Response(401, json={"error": {"code": "edge-blocked"}})
+    fetch = run(make(fake))
+    assert fetch.status is FetchStatus.AUTH_FAILED and fetch.error_code == "toss_edge-blocked"
+    assert fake.tokens == 1
+
+
+def test_provider_error_codes_are_sanitized():
+    fake = Fake()
+    fake.overrides["/api/v1/holdings"] = lambda r: httpx.Response(
+        429, json={"error": {"code": "rate-limit-exceeded"}})
+    assert run(make(fake)).error_code == "toss_rate-limit-exceeded"
+    fake.overrides["/api/v1/holdings"] = lambda r: httpx.Response(500, json={"error": {"code": "Acct 123 x"}})
+    assert run(make(fake)).error_code == "http_500"
+
+
+@pytest.mark.parametrize("rows,code", [
+    ([{"accountSeq": 7, "accountType": {"no": "99988877766"}}], "unexpected_account"),
+    ([{"accountSeq": "7", "accountType": "BROKERAGE"}], "unexpected_account"),
+    ([{"accountSeq": 7, "accountType": "BROKERAGE"}, {"accountSeq": 7, "accountType": "BROKERAGE"}],
+     "duplicate_account"),
+])
+def test_account_rows_are_validated(rows, code):
+    fake = Fake()
+    fake.overrides["/api/v1/accounts"] = lambda r: httpx.Response(200, json={"result": rows})
+    fetch = run(make(fake))
+    assert fetch.status is FetchStatus.PARSE_FAILED and fetch.error_code == code
+    assert "99988877766" not in json.dumps(fetch.detail)
+
+
+def test_toss_selectors_are_canonicalized():
+    a = AccountConfig(id=ACC, provider="toss", type="brokerage", label="T1", secret="t1")
+    b = AccountConfig(id="66666666-6666-4666-8666-666666666666", provider="toss", type="brokerage", label="T2",
+                      secret="t2")
+    with pytest.raises(ConfigError):
+        check_distinct_credentials([a, b], {"t1": {"client_id": "c", "account_seq": "007"},
+                                            "t2": {"client_id": "c", "account_seq": 7}})
+    with pytest.raises(ConfigError):
+        check_distinct_credentials([a, b], {"t1": {"client_id": "c"}, "t2": {"client_id": "c", "account_seq": 7}})
