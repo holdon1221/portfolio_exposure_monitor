@@ -103,7 +103,7 @@ class ConnectProxy:
                     pass
 
 
-def firewall_ok(ruleset: dict, user: str, uid: int, port: int) -> bool:
+def firewall_ok(ruleset: dict, user: str, uid: int, port: int, replies_required: bool = True) -> bool:
     items = ruleset.get("nftables", [])
     chain = next((i["chain"] for i in items if "chain" in i and i["chain"].get("table") == "pem"
                   and i["chain"].get("name") == "out"), None)
@@ -126,19 +126,23 @@ def firewall_ok(ruleset: dict, user: str, uid: int, port: int) -> bool:
                 verdicts.append(next(iter(expr)))
             else:
                 matches["?"] = expr
-        ours = "skuid" in matches and matches["skuid"] in (user, uid)
+        target = matches.get("skuid")
+        listed = target.get("set") if isinstance(target, dict) else target if isinstance(target, list) else None
+        ours = target is not None and (target in (user, uid) or (listed is not None and any(
+            v in (user, uid) for v in listed)))
+        other = target is not None and not ours and (isinstance(target, int) or (
+            isinstance(target, str) and not target.startswith("@")))
         if ours and matches == {"skuid": matches["skuid"], "oif": "lo", "tcp/dport": port} \
                 and verdicts == ["accept"] and not allowed:
             allowed = True
             continue
-        if ours and matches == {"skuid": matches["skuid"], "oif": "lo", "tcp/sport": API_PORT,
-                                "ct/state": "established"} and verdicts == ["accept"]:
+        if replies_required and ours and matches == {"skuid": target, "oif": "lo", "tcp/sport": API_PORT,
+                                                     "ct/state": "established"} and verdicts == ["accept"]:
             replies = True
             continue
         if ours and matches == {"skuid": matches["skuid"]} and verdicts == ["drop"]:
-            return allowed and replies
-        if any(v in ("accept", "jump", "goto", "return") for v in verdicts) \
-                and not ("skuid" in matches and not ours):
+            return allowed and (replies or not replies_required)
+        if any(v in ("accept", "jump", "goto", "return") for v in verdicts) and not other:
             return False
     return False
 
@@ -151,7 +155,7 @@ def check_firewall(user: str, port: int) -> int:
         uid = pwd.getpwnam(user).pw_uid
         output = subprocess.run(["nft", "-j", "list", "chain", "inet", "pem", "out"], check=True,
                                 capture_output=True, timeout=10).stdout
-        ok = firewall_ok(json.loads(output), user, uid, port)
+        ok = firewall_ok(json.loads(output), user, uid, port, replies_required=user == "pem")
     except (KeyError, OSError, subprocess.SubprocessError, ValueError):
         ok = False
     if not ok:

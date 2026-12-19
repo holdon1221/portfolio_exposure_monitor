@@ -283,7 +283,10 @@ def effective_for(as_of: date, calendars: list[list]) -> tuple[datetime, str]:
         starts = sorted(s.start for s in sessions)
         if starts and starts[0] < after <= starts[-1]:
             return next(s for s in starts if s >= after), "rule"
-    return datetime.combine(as_of + timedelta(days=1), time(0), NEW_YORK).astimezone(timezone.utc), "rule"
+    day = as_of + timedelta(days=1)
+    while day.weekday() >= 5:
+        day += timedelta(days=1)
+    return datetime.combine(day, time(9, 30), NEW_YORK).astimezone(timezone.utc), "rule"
 
 
 async def collect_one(conn: sqlite3.Connection, client: SecClient, key: InstrumentKey, ticker: str,
@@ -296,9 +299,14 @@ async def collect_one(conn: sqlite3.Connection, client: SecClient, key: Instrume
     known = conn.execute("""SELECT v.completeness FROM etf_versions v
                             JOIN instruments i ON i.instrument_id = v.etf_id
                             WHERE i.kind = ? AND i.venue = ? AND i.symbol = ? AND v.source_url = ?
+                              AND v.origin = 'sec'
                             ORDER BY v.recorded_at DESC LIMIT 1""", (key.kind, key.venue, key.symbol, url)).fetchone()
     if known is not None:
-        return "failed: unchanged" if known["completeness"] == "failed" else "unchanged"
+        status = "failed: unchanged" if known["completeness"] == "failed" else "unchanged"
+        unmapped = conn.execute("""SELECT COUNT(*) AS n FROM etf_holdings h JOIN etf_versions v USING (version_id)
+                                   WHERE v.source_url = ? AND h.raw_name LIKE ?""",
+                                (url, UNMAPPED + "%")).fetchone()["n"]
+        return f"{status}; {unmapped} derivatives without mapped notional" if unmapped else status
     found, parsed = parse_nport(await client.document(filing))
     if found != series:
         raise SecError("filing belongs to a different series")
@@ -307,6 +315,7 @@ async def collect_one(conn: sqlite3.Connection, client: SecClient, key: Instrume
         """SELECT sessions FROM calendar_versions WHERE market = 'US' AND recorded_at <= ?
            ORDER BY recorded_at DESC, version_id DESC""", (iso(now),))]
     parsed.effective_at, parsed.effective_basis = effective_for(parsed.as_of_date, calendars)
+    parsed.origin = "sec"
     status = store_version(conn, key, parsed, url, now, [], now)[1]
     unmapped = sum(1 for h in parsed.holdings if h.raw_name and h.raw_name.startswith(UNMAPPED))
     return f"{status}; {unmapped} derivatives without mapped notional" if unmapped else status
