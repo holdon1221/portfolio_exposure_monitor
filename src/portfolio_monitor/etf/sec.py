@@ -5,9 +5,12 @@ import os
 import re
 import sqlite3
 import xml.etree.ElementTree as ET
+from xml.parsers import expat
 from dataclasses import dataclass
-from datetime import date, datetime, time, timezone
+from collections.abc import Callable
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -31,6 +34,7 @@ MIN_INTERVAL = 0.25
 ATOM = "{http://www.w3.org/2005/Atom}"
 CASH_CATEGORIES = ("STIV",)
 DERIVATIVE_CATEGORIES = ("DCO", "DCR", "DE", "DFE", "DIR", "DO")
+NEW_YORK = ZoneInfo("America/New_York")
 
 
 class SecError(ValueError):
@@ -63,19 +67,19 @@ class SecClient:
 
     async def _get(self, path: str, params: dict | None = None) -> bytes:
         await self.spacing.wait()
-        response = await self.http.request("GET", path, params=params,
-                                           headers={"User-Agent": self.agent})
-        if len(response.content) > MAX_DOCUMENT:
-            raise ProviderError("too_large", f"{path} exceeds the size limit")
-        return response.content
+        return await self.http.get_limited(path, MAX_DOCUMENT, params=params, headers={"User-Agent": self.agent})
 
     async def series_for(self, ticker: str) -> str | None:
         if self._series is None:
-            data = json.loads(await self._get(TICKERS_PATH))
-            fields = data["fields"]
-            symbol, series = fields.index("symbol"), fields.index("seriesId")
-            self._series = {str(row[symbol]).upper(): str(row[series]) for row in data["data"]
-                            if row[series] and SERIES_RE.fullmatch(str(row[series]))}
+            try:
+                data = json.loads(await self._get(TICKERS_PATH))
+                fields = data["fields"]
+                symbol, series = fields.index("symbol"), fields.index("seriesId")
+                rows = [r for r in data["data"] if isinstance(r, list) and len(r) == len(fields)]
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise SecError("unexpected ticker map format") from None
+            self._series = {str(r[symbol]).upper(): str(r[series]) for r in rows
+                            if isinstance(r[series], str) and SERIES_RE.fullmatch(r[series])}
         return self._series.get(ticker.upper())
 
     async def latest_filing(self, series: str) -> Filing | None:
@@ -92,14 +96,20 @@ class SecClient:
         await self.http.aclose()
 
 
+def _reject_dtd(*_args) -> None:
+    raise SecError("document type declarations are not accepted")
+
+
 def _safe_xml(body: bytes) -> ET.Element:
     if len(body) > MAX_DOCUMENT:
         raise SecError("document too large")
-    if b"<!DOCTYPE" in body[:4096] or b"<!ENTITY" in body:
-        raise SecError("document type declarations are not accepted")
+    scanner = expat.ParserCreate()
+    scanner.StartDoctypeDeclHandler = _reject_dtd
+    scanner.EntityDeclHandler = _reject_dtd
     try:
+        scanner.Parse(body, True)
         return ET.fromstring(body)
-    except ET.ParseError as exc:
+    except (expat.ExpatError, ET.ParseError) as exc:
         raise SecError(f"malformed XML: {exc}") from None
 
 
@@ -168,21 +178,18 @@ def _identifier(item: ET.Element, name: str) -> str | None:
 
 def _notional(item: ET.Element) -> Decimal | None:
     info = _child(item, "derivativeInfo")
-    if info is None:
+    future = _child(info, "futrDeriv") if info is not None else None
+    if future is None:
         return None
-    total = None
-    for node in info.iter():
-        if _local(node.tag) == "notionalAmt" and node.text:
-            amount = _number(node.text.strip())
-            total = amount if total is None else total + amount
-    if total is None:
+    amount, currency = _number(_text(future, "notionalAmt")), _text(future, "curCd")
+    profile = (_text(future, "payOffProf") or "").lower()
+    if amount is None or (currency not in (None, "USD")) or profile not in ("long", "short"):
         return None
-    return -abs(total) if (_find_text(info, "payOffProf") or "").lower() == "short" else total
+    return -abs(amount) if profile == "short" else abs(amount)
 
 
-def _find_text(node: ET.Element, name: str) -> str | None:
-    found = _find(node, name)
-    return found.text.strip() if found is not None and found.text else None
+def _placeholder(value: str | None) -> bool:
+    return value is None or set(value) <= {"0"} or value.upper() in ("N/A", "NONE")
 
 
 def parse_nport(body: bytes) -> tuple[str, Parsed]:
@@ -199,71 +206,100 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
         as_of = date.fromisoformat(period)
     except ValueError:
         raise SecError("invalid reporting period date") from None
-    merged: dict[str, dict] = {}
+    merged: dict[tuple, dict] = {}
     items = [n for n in root.iter() if _local(n.tag) == "invstOrSec"]
     if len(items) > MAX_HOLDINGS:
         raise SecError("too many holdings")
-    for item in items:
+    for index, item in enumerate(items):
         category = _text(item, "assetCat") or ""
         derivative = _child(item, "derivativeInfo") is not None or category in DERIVATIVE_CATEGORIES
-        value = _number(_text(item, "valUSD")) or Decimal(0)
+        value = _number(_text(item, "valUSD"))
+        if value is None:
+            raise SecError(f"holding {index} has no valUSD")
         short = (_text(item, "payoffProfile") or "").lower() == "short"
-        if short and value > 0:
+        if short and value > 0 and not derivative:
             value = -value
         balance = _number(_text(item, "balance"))
-        key = _identifier(item, "isin") or _text(item, "cusip") or (_text(item, "name") or "unnamed")[:60]
+        identity = next((v for v in (_identifier(item, "isin"), _text(item, "cusip")) if not _placeholder(v)), None)
         ticker = (_identifier(item, "ticker") or "").upper()
         instrument = None
         if not derivative and category in ("EC", "EP") and _text(item, "invCountry") == "US" \
                 and TICKER_RE.fullmatch(ticker):
             instrument = InstrumentKey("stock", "US", ticker)
-        kind = "derivative" if derivative else "cash" if category in CASH_CATEGORIES else \
-            "security" if instrument is not None or category in ("EC", "EP", "DBT", "ABS-O", "ABS-MBS") else "other"
-        row = merged.setdefault(key, {"kind": kind, "instrument": instrument, "value": Decimal(0), "notional": None,
-                                      "quantity": Decimal(0) if (instrument and _text(item, "units") == "NS") else None,
-                                      "name": (_text(item, "name") or "")[:200] or None})
-        row["value"] += value
         notional = _notional(item) if derivative else None
+        if derivative:
+            kind = "derivative" if notional is not None else "other"
+        else:
+            kind = "cash" if category in CASH_CATEGORIES else \
+                "security" if instrument is not None or category in ("EC", "EP", "DBT", "ABS-O", "ABS-MBS") else "other"
+        name = (_text(item, "name") or "unnamed")[:200]
+        key = (identity, kind, instrument) if identity else (f"{name[:40]}#{index}", kind, instrument)
+        shares = instrument is not None and _text(item, "units") == "NS"
+        row = merged.setdefault(key, {"value": Decimal(0), "notional": None, "name": name,
+                                      "quantity": Decimal(0) if shares else None})
+        row["value"] += value
         if notional is not None:
             row["notional"] = (row["notional"] or Decimal(0)) + notional
         if row["quantity"] is not None and balance is not None:
             row["quantity"] += -abs(balance) if short else balance
+    cash = _number(_text(fund, "cshNotRptdInCorD"))
+    if cash:
+        merged[("cash-not-reported", "cash", None)] = {"value": cash, "notional": None, "quantity": None,
+                                                         "name": "Cash not reported in parts C or D"}
     holdings = []
-    for key, row in sorted(merged.items()):
+    seen: dict[str, int] = {}
+    for (identity, kind, instrument), row in sorted(merged.items(), key=lambda kv: str(kv[0])):
+        component = identity if identity not in seen else f"{identity}~{kind}"
+        seen[component] = 1
         quantity = row["quantity"] if row["quantity"] else None
         price = abs(row["value"] / quantity) if quantity else None
-        holdings.append(Holding(key, row["kind"], row["instrument"], quantity, None, row["value"], row["notional"],
+        holdings.append(Holding(component[:64], kind, instrument, quantity, None, row["value"], row["notional"],
                                 price, "USD" if price is not None else None, None, row["name"]))
     return series, Parsed(as_of, "issuer_full", holdings, net_assets, None, None, "USD")
-
-
-def published(filing: Filing) -> datetime:
-    return datetime.combine(filing.filed, time(0), timezone.utc)
 
 
 def document_url(filing: Filing) -> str:
     return f"{WWW}/Archives/edgar/data/{int(filing.cik)}/{filing.accession.replace('-', '')}/primary_doc.xml"
 
 
-async def collect(conn: sqlite3.Connection, client: SecClient, registry: dict, now: datetime) -> dict[str, str]:
+def effective_for(as_of: date, sessions) -> tuple[datetime, str]:
+    after = datetime.combine(as_of + timedelta(days=1), time(0), timezone.utc)
+    starts = sorted(s.start for s in sessions)
+    if starts and starts[0] <= after <= starts[-1]:
+        return next(s for s in starts if s >= after), "rule"
+    return datetime.combine(as_of + timedelta(days=1), time(0), NEW_YORK).astimezone(timezone.utc), "rule"
+
+
+async def collect_one(conn: sqlite3.Connection, client: SecClient, key: InstrumentKey, ticker: str,
+                      clock: Callable[[], datetime]) -> str:
+    series = await client.series_for(ticker)
+    filing = await client.latest_filing(series) if series else None
+    if filing is None:
+        return "not_found"
+    url = document_url(filing)
+    known = conn.execute("""SELECT v.completeness FROM etf_versions v
+                            JOIN instruments i ON i.instrument_id = v.etf_id
+                            WHERE i.kind = ? AND i.venue = ? AND i.symbol = ? AND v.source_url = ?
+                            ORDER BY v.recorded_at DESC LIMIT 1""", (key.kind, key.venue, key.symbol, url)).fetchone()
+    if known is not None:
+        return "failed: unchanged" if known["completeness"] == "failed" else "unchanged"
+    found, parsed = parse_nport(await client.document(filing))
+    if found != series:
+        raise SecError("filing belongs to a different series")
+    now = clock()
+    parsed.effective_at, parsed.effective_basis = effective_for(parsed.as_of_date, sessions_at(conn, "US", now))
+    return store_version(conn, key, parsed, url, now, [], now)[1]
+
+
+async def collect(conn: sqlite3.Connection, client: SecClient, registry: dict,
+                  clock: Callable[[], datetime]) -> dict[str, str]:
     results = {}
     for key, entry in registry.items():
         if entry.source != "sec_nport":
             continue
         name = f"{key.kind}:{key.venue}:{key.symbol}"
-        ticker = entry.source_ref or key.symbol
-        series = await client.series_for(ticker)
-        filing = await client.latest_filing(series) if series else None
-        if filing is None:
-            results[name] = "not_found"
-            continue
-        url = document_url(filing)
-        if conn.execute("SELECT 1 FROM etf_versions WHERE source_url = ?", (url,)).fetchone():
-            results[name] = "unchanged"
-            continue
-        found, parsed = parse_nport(await client.document(filing))
-        if found != series:
-            raise SecError("filing belongs to a different series")
-        parsed.published_at = published(filing)
-        results[name] = store_version(conn, key, parsed, url, now, sessions_at(conn, "US", now), now)[1]
+        try:
+            results[name] = await collect_one(conn, client, key, entry.source_ref or key.symbol, clock)
+        except (SecError, ProviderError, httpx.HTTPError, PermissionError) as exc:
+            results[name] = f"failed: {getattr(exc, 'code', None) or type(exc).__name__}"
     return results

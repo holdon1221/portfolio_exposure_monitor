@@ -206,6 +206,8 @@ async def sec_check(ticker: str) -> int:
             found, parsed = parse_nport(await client.document(filing))
         finally:
             await client.aclose()
+        if found != series:
+            raise SecError(f"filing belongs to series {found}, expected {series}")
         status, coverage, problems = validate(parsed, None)
     except (SecError, ProviderError, httpx.HTTPError, PermissionError, KeyError, ValueError) as exc:
         print(f"sec-check error: {exc}", file=sys.stderr)

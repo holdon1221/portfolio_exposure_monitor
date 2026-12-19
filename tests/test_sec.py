@@ -83,7 +83,7 @@ def test_parse_nport_maps_holdings():
     assert (apple.kind, apple.instrument, apple.quantity, apple.market_value, apple.price) == \
         ("security", K("stock", "US", "AAPL"), D(3), D(900), D(300))
     assert rows["US0000000001"].kind == "cash"
-    future = rows["S&P FUTURE"]
+    future = next(h for h in parsed.holdings if h.raw_name == "S&P FUTURE")
     assert (future.kind, future.notional, future.market_value) == ("derivative", D(-400), D(10))
     bond = rows["XS0000000002"]
     assert (bond.kind, bond.instrument) == ("security", None)
@@ -134,13 +134,13 @@ def test_collect_stores_version_and_skips_known_filing(tmp_path):
                 K("stock", "US", "OTHER"): RegistryEntry(K("stock", "US", "OTHER"), "x", "manual", "x")}
     seen = []
     client = SecClient(AGENT, transport=transport(seen))
-    assert asyncio.run(collect(conn, client, registry, NOW)) == {"stock:US:IVV": "new"}
+    assert asyncio.run(collect(conn, client, registry, lambda: NOW)) == {"stock:US:IVV": "new"}
     row = conn.execute("SELECT * FROM etf_versions").fetchone()
     assert (row["as_of_date"], row["source_kind"], row["published_at"], row["effective_at"]) == \
-        ("2026-09-30", "issuer_full", "2026-11-25T00:00:00.000000Z", "2026-10-01T13:30:00.000000Z")
+        ("2026-09-30", "issuer_full", None, "2026-10-01T13:30:00.000000Z")
     assert all(agent == AGENT for _, agent in seen)
     seen.clear()
-    assert asyncio.run(collect(conn, client, registry, NOW)) == {"stock:US:IVV": "unchanged"}
+    assert asyncio.run(collect(conn, client, registry, lambda: NOW)) == {"stock:US:IVV": "unchanged"}
     assert not any("primary_doc" in path for path, _ in seen)
     assert conn.execute("SELECT COUNT(*) FROM etf_versions").fetchone()[0] == 1
 
@@ -150,8 +150,7 @@ def test_collect_rejects_mismatched_series(tmp_path):
     migrate(conn)
     registry = {IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
     client = SecClient(AGENT, transport=transport([], DOC.replace(b"S000004310", b"S000009999")))
-    with pytest.raises(SecError, match="different series"):
-        asyncio.run(collect(conn, client, registry, NOW))
+    assert asyncio.run(collect(conn, client, registry, lambda: NOW)) == {"stock:US:IVV": "failed: SecError"}
 
 
 def test_collector_alerts_until_user_agent_is_set(tmp_path, monkeypatch):
@@ -168,3 +167,69 @@ def test_collector_alerts_until_user_agent_is_set(tmp_path, monkeypatch):
     alert = conn.execute("SELECT message, resolved_at FROM alerts WHERE alert_key = 'sec:user_agent'").fetchone()
     assert "PEM_SEC_USER_AGENT" in alert["message"] and alert["resolved_at"] is None
     assert c.sec is None
+
+
+def test_cash_placeholders_missing_values_and_forwards():
+    extra = (item("FUTURE A", "DE", "5", "0.5", None, None, None, "N/A", deriv=FUTURE).replace(
+                 "<identifiers>", "<cusip>000000000</cusip><identifiers>")
+             + item("BOND B", "DBT", "5", "0.5").replace("<identifiers>", "<cusip>000000000</cusip><identifiers>")
+             + item("EUR FORWARD", "DFE", "-3", "-0.3", deriv="<derivativeInfo><fwdDeriv derivCat=\"FWD\">"
+                    "<amtCurSold>100</amtCurSold><curSold>EUR</curSold></fwdDeriv></derivativeInfo>"))
+    doc = DOC.replace(b"</invstOrSecs>", extra.encode() + b"</invstOrSecs>").replace(
+        b"<netAssets>1000</netAssets>", b"<netAssets>1000</netAssets><cshNotRptdInCorD>7</cshNotRptdInCorD>")
+    rows = parse_nport(doc)[1].holdings
+    kinds = sorted((h.raw_name, h.kind, h.market_value, h.notional) for h in rows if h.raw_name in
+                   ("FUTURE A", "BOND B", "EUR FORWARD", "Cash not reported in parts C or D"))
+    assert kinds == [("BOND B", "security", D(5), None), ("Cash not reported in parts C or D", "cash", D(7), None),
+                     ("EUR FORWARD", "other", D(-3), None), ("FUTURE A", "derivative", D(5), D(-400))]
+    with pytest.raises(SecError, match="valUSD"):
+        parse_nport(DOC.replace(b"<valUSD>50</valUSD>", b""))
+
+
+def test_dtd_rejected_in_any_encoding():
+    body = '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE x [<!ENTITY a "b">]><x>&a;</x>'.encode("utf-16")
+    with pytest.raises(SecError, match="document type|malformed"):
+        parse_nport(body)
+
+
+def test_response_size_is_capped_while_streaming(monkeypatch):
+    import portfolio_monitor.etf.sec as sec
+    monkeypatch.setattr(sec, "MAX_DOCUMENT", 100)
+    client = SecClient(AGENT, transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b"x" * 1000)))
+    with pytest.raises(Exception, match="exceeds"):
+        asyncio.run(client.series_for("IVV"))
+
+
+def test_one_failing_fund_does_not_stop_others(tmp_path):
+    conn = connect(tmp_path / "s.db")
+    migrate(conn)
+    bad = K("stock", "US", "BAD")
+    registry = {bad: RegistryEntry(bad, "x", "sec_nport", "bad!"),
+                IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
+    tickers = json.dumps({"fields": ["cik", "seriesId", "classId", "symbol"],
+                          "data": [[1, "S000004310", "C1", "IVV"], "junk", [2, 3]]}).encode()
+
+    def handler(request):
+        if request.url.path == "/files/company_tickers_mf.json":
+            return httpx.Response(200, content=tickers)
+        return transport([]).handler(request)
+
+    client = SecClient(AGENT, transport=httpx.MockTransport(handler))
+    results = asyncio.run(collect(conn, client, registry, lambda: NOW))
+    assert results == {"stock:US:BAD": "not_found", "stock:US:IVV": "new"}
+
+
+def test_rejected_filing_stays_failed(tmp_path):
+    conn = connect(tmp_path / "s.db")
+    migrate(conn)
+    registry = {IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
+    broken = DOC.replace(b"<pctVal>60</pctVal>", b"<pctVal>60</pctVal>").replace(b"<netAssets>1000", b"<netAssets>5000")
+    client = SecClient(AGENT, transport=transport([], broken))
+    first = asyncio.run(collect(conn, client, registry, lambda: NOW))["stock:US:IVV"]
+    assert first.startswith("failed:")
+    assert asyncio.run(collect(conn, client, registry, lambda: NOW)) == {"stock:US:IVV": "failed: unchanged"}
+
+
+def test_effective_time_without_calendar_coverage():
+    from portfolio_monitor.etf.sec import effective_for
+    assert effective_for(date(2026, 9, 30), []) == (datetime(2026, 10, 1, 4, 0, tzinfo=timezone.utc), "rule")
