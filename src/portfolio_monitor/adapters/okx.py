@@ -50,6 +50,8 @@ SPEC_TTL = timedelta(hours=24)
 SPEC_FIELDS = ("ctVal", "ctMult", "ctValCcy", "ctType", "settleCcy", "uly", "instFamily")
 REL_TOLERANCE = Decimal("0.0005")
 ABS_TOLERANCE = Decimal("1")
+ROW_TOLERANCE = Decimal("0.000001")
+USDT_USD_BAND = Decimal("0.05")
 PUBLIC_SPACING = Spacing(0.12)
 RAW_KEEP = frozenset({
     "code", "data", "details", "ccy", "eq", "eqUsd", "cashBal", "upl", "liab", "totalEq", "bal", "availBal",
@@ -89,8 +91,9 @@ class OkxAdapter:
     provider = "okx"
 
     def __init__(self, account_id: str, creds: dict, transport: httpx.AsyncBaseTransport | None = None,
-                 clock: Callable[[], datetime] = utc_now):
+                 clock: Callable[[], datetime] = utc_now, nav_confirmed: bool = False):
         self.account_id = account_id
+        self.nav_confirmed = nav_confirmed
         self._key = creds["api_key"]
         self._secret = creds["secret_key"].encode()
         self._passphrase = creds["passphrase"]
@@ -174,6 +177,7 @@ class OkxAdapter:
                 family = _inst_family(p["instId"]) if inst_type == "OPTION" else None
                 spec = (await self._specs_for(inst_type, family)).get(p["instId"])
                 if not _valid_spec(inst_type, spec):
+                    self._specs.pop((inst_type, family), None)
                     raise ParseError("missing_contract_spec")
                 specs[p["instId"]] = spec
         received_at = self.clock()
@@ -185,8 +189,13 @@ class OkxAdapter:
             raise ParseError("unexpected_shape")
         balance = results["balance"][0]
         valuation = results["valuation"][0]
+        details = balance.get("details")
+        if not isinstance(details, list) or not all(isinstance(d, dict) for d in details):
+            raise ParseError("unexpected_shape")
         cash: dict[str, Decimal] = {}
+        liabilities: dict[str, Decimal] = {}
         positions: list[Position] = []
+        row_mismatches: list[str] = []
 
         def asset(key: str, ccy: str, qty: Decimal, extra: dict) -> None:
             if qty == 0:
@@ -197,10 +206,19 @@ class OkxAdapter:
                 positions.append(Position(key, InstrumentKey("asset", "CRYPTO", ccy), qty, ccy, extra=extra))
 
         eq_usd_sum = Decimal(0)
-        for d in balance["details"]:
+        for d in details:
+            ccy = d["ccy"]
+            eq = num(d["eq"], "eq")
+            cash_bal = num(d["cashBal"], "cashBal")
+            upl = opt_num(d.get("upl"), "upl") or Decimal(0)
+            liab = opt_num(d.get("liab"), "liab") or Decimal(0)
             eq_usd_sum += num(d.get("eqUsd"), "eqUsd")
-            asset(f"trading:{d['ccy']}", d["ccy"], num(d["eq"], "eq"),
-                  {"wallet": "trading", "cashBal": d.get("cashBal"), "upl": d.get("upl"), "liab": d.get("liab")})
+            if abs(cash_bal + upl - liab - eq) > max(ROW_TOLERANCE, abs(eq) * ROW_TOLERANCE):
+                row_mismatches.append(ccy)
+            asset(f"trading:{ccy}", ccy, cash_bal, {"wallet": "trading"})
+            asset(f"trading_upl:{ccy}", ccy, upl, {"wallet": "trading_upl"})
+            if liab:
+                liabilities[ccy] = liabilities.get(ccy, Decimal(0)) + liab
         for d in results["funding"]:
             asset(f"funding:{d['ccy']}", d["ccy"], num(d["bal"], "bal"), {"wallet": "funding"})
         for d in results["savings"]:
@@ -213,11 +231,15 @@ class OkxAdapter:
         if not isinstance(components, dict):
             raise ParseError("unexpected_shape")
         parts = {k: opt_num(components.get(k), k) for k in ("trading", "funding", "earn", "classic")}
+        total_eq = num(balance["totalEq"], "totalEq")
+        trading_val = parts["trading"] or Decimal(0)
         checks = {
             "valuation_components_sum": _close(sum(v for v in parts.values() if v is not None), total),
-            "trading_eq_usd_sum": _close(eq_usd_sum, num(balance["totalEq"], "totalEq")),
+            "trading_eq_usd_sum": _close(eq_usd_sum, total_eq),
+            "currency_rows_cash_upl_liab_eq": not row_mismatches,
+            "trading_valuation_vs_total_eq": abs(trading_val - total_eq) <= max(ABS_TOLERANCE, total_eq * USDT_USD_BAND),
         }
-        nav_quality = NavQuality.EXACT if all(checks.values()) else NavQuality.INDETERMINATE
+        nav_quality = NavQuality.EXACT if all(checks.values()) and self.nav_confirmed else NavQuality.INDETERMINATE
         return AccountFetch(
             account_id=self.account_id,
             status=FetchStatus.OK,
@@ -225,6 +247,7 @@ class OkxAdapter:
             received_at=received_at,
             cash=cash,
             cash_quality=CashQuality.EXACT,
+            liabilities=liabilities,
             equity_reported={VALUATION_CCY: total},
             nav_quality=nav_quality,
             positions=positions,
@@ -233,9 +256,12 @@ class OkxAdapter:
                 "valuation_ccy": VALUATION_CCY,
                 "valuation_components": parts,
                 "reconciliation": checks,
-                "trading_total_eq_usd": num(balance["totalEq"], "totalEq"),
-                "nav_rule": "asset-valuation total; per-currency eq is net equity (cash + uPnL - liabilities) "
-                            "and sums to totalEq; trading/funding/savings itemized; remainder is Unknown data",
+                "row_mismatches": row_mismatches,
+                "nav_rule_confirmed": self.nav_confirmed,
+                "trading_total_eq_usd": total_eq,
+                "nav_rule": "asset-valuation total (USDT); trading rows itemized as cashBal, uPnL and liabilities, "
+                            "checked against eq; funding and savings itemized; remainder is Unknown data; "
+                            "EXACT only after G0a confirmation",
             },
         )
 

@@ -49,7 +49,7 @@ async def probe(config: Path, account_ids: list[str], show_values: bool) -> int:
     if not accounts:
         print("no matching accounts", file=sys.stderr)
         return 2
-    check_distinct_credentials(settings.accounts, secrets)
+    check_distinct_credentials(accounts, secrets)
     failures = 0
     for account in accounts:
         adapter = build_adapter(account, secrets)
