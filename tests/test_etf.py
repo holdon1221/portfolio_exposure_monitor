@@ -406,3 +406,58 @@ def test_migration_backfills_origin_and_index(tmp_path):
     assert c.execute("SELECT origin, index_id FROM etf_versions").fetchone()[:] == ("legacy", "S&P 500")
     with pytest.raises(Exception):
         c.execute("UPDATE etf_versions SET origin = 'manual'")
+
+
+def test_unknown_derivative_exposure_is_unvalued_not_zero(conn):
+    from portfolio_monitor.exposure.valuation import value_account
+    from portfolio_monitor.models import AccountFetch, CashQuality, FetchStatus, NavQuality, Position
+    parsed = Parsed(DAY, "issuer_full", [_q(market_value=D(990)),
+                                         Holding("SWAP", "derivative", None, market_value=D(10))],
+                    fund_net_assets=D(1000), currency="USD")
+    assert validate(parsed, None)[0] == "complete"
+    store(conn, parsed, T0)
+    comp = composer(conn, {}, OPEN)
+    out = expand("acct", FUND, D(1000), "exact", lambda k: EQ, comp)
+    assert [leaf.path[-1] for leaf in out.leaves] == ["stock:US:AAA"]
+    assert out.unvalued == ["stock:US:FUND/unresolved:ETF:SWAP"]
+    assert out.residuals == []
+    fetch = AccountFetch(account_id="acct", status=FetchStatus.OK, requested_at=OPEN, received_at=OPEN,
+                         cash={}, cash_quality=CashQuality.EXACT, nav_quality=NavQuality.EXACT,
+                         positions=[Position("p1", FUND, D(1), "USD", D(1000))])
+    market = Market({FUND: Quote(D(1000), "USD", "fresh")}, {"KRW": D(1), "USD": D(1)})
+    result = value_account(fetch, market, lambda k: EQ, composer(conn, {}, OPEN))
+    assert result.unvalued == ["p1:stock:US:FUND/unresolved:ETF:SWAP"]
+
+
+def test_unknown_derivative_paths_never_crash_or_count_zero(conn):
+    parsed = Parsed(DAY, "issuer_full", [Holding("AAA", "security", A, weight=D(1), price=D(10), currency="USD"),
+                                         Holding("FUT", "derivative", A, quantity=D(1), notional=D(-50),
+                                                 price=D(10), currency="USD")],
+                    shares_outstanding=D(100), currency="USD")
+    store(conn, parsed, T0)
+    exact = expand("acct", FUND, D(1000), "exact", lambda k: EQ, composer(conn, {A: 10}, OPEN), shares=D(10))
+    assert exact.unvalued == [] and D(-5000) in [leaf.exposure for leaf in exact.leaves]
+    jumped = expand("acct", FUND, D(1000), "exact", lambda k: EQ, composer(conn, {A: 30}, OPEN), shares=D(10))
+    assert jumped.unvalued == ["stock:US:FUND/stock:US:AAA"]
+
+
+def test_legacy_unmapped_marker_rows_are_unknown(conn):
+    legacy = Parsed(DAY, "issuer_full", [_q(market_value=D(1000)),
+                                         Holding("SW", "derivative", None, market_value=D(0), notional=D(0),
+                                                 raw_name="[notional not mapped] SWAP")],
+                    fund_net_assets=D(1000), currency="USD")
+    store(conn, legacy, T0)
+    out = expand("acct", FUND, D(1000), "exact", lambda k: EQ, composer(conn, {}, OPEN))
+    assert out.unvalued == ["stock:US:FUND/unresolved:ETF:SW"]
+    assert [leaf.path[-1] for leaf in out.leaves] == ["stock:US:AAA"]
+
+
+def test_marker_is_per_row_for_exact_and_legacy_legs(conn):
+    rows = [Holding("A-FUT", "derivative", A, notional=D(-50), market_value=D(0)),
+            Holding("B-LEG", "derivative", B, notional=D(0), market_value=D(0), raw_name="[notional not mapped] X"),
+            Holding("C", "cash", None, weight=D(1))]
+    store(conn, Parsed(DAY, "issuer_full", rows, shares_outstanding=D(100), currency="USD"), T0)
+    out = expand("acct", FUND, D(1000), "exact", lambda k: EQ, composer(conn, {}, OPEN), shares=D(10))
+    values = {leaf.path[-1]: leaf.exposure for leaf in out.leaves}
+    assert values["stock:US:AAA"] == D(-5000) and "stock:US:BBB" not in values
+    assert out.unvalued == ["stock:US:FUND/stock:US:BBB"]
