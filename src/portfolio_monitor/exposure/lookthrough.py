@@ -16,6 +16,8 @@ UNKNOWN = "Unknown data"
 NON_RISK = frozenset({CASH, ETF_CASH})
 MAX_DEPTH = 5
 ONE = Decimal(1)
+ZERO = Decimal(0)
+QUALITY_RANK = {"exact": 0, "estimated": 1, "approximated": 2}
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,7 @@ class Classification:
     industry: str | None = None
     sub_industry: str | None = None
     entity: str | None = None
+    fund: bool = False
 
 
 @dataclass(frozen=True)
@@ -35,6 +38,9 @@ class Component:
     weight: Decimal
     price_return: Decimal | None = None
     corporate_action: bool = False
+    mtm_weight: Decimal | None = None
+    quantity: Decimal | None = None
+    price_krw: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -44,6 +50,7 @@ class Composition:
     coverage: Decimal = ONE
     fund_return: Decimal | None = None
     multiple: Decimal | None = None
+    shares_outstanding: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -63,7 +70,11 @@ class Expansion:
     residuals: list[tuple[tuple[str, ...], Decimal]] = field(default_factory=list)
 
 
-def _symbol(key: InstrumentKey) -> str:
+def worst(a: str, b: str) -> str:
+    return a if QUALITY_RANK.get(a, 1) >= QUALITY_RANK.get(b, 1) else b
+
+
+def symbol(key: InstrumentKey) -> str:
     return f"{key.kind}:{key.venue}:{key.symbol}"
 
 
@@ -73,52 +84,67 @@ def unknown_leaf(account: str, entity: str, value: Decimal, path: tuple[str, ...
 
 def classified_leaf(account: str, key: InstrumentKey, cls: Classification | None, value: Decimal, quality: str,
                     path: tuple[str, ...]) -> Leaf:
-    entity = (cls.entity if cls and cls.entity else None) or _symbol(key)
+    entity = (cls.entity if cls and cls.entity else None) or symbol(key)
     if cls is None:
         return unknown_leaf(account, entity, value, path, "unclassified")
+    if cls.fund:
+        return unknown_leaf(account, entity, value, path, "holdings_missing")
     return Leaf(account, entity, cls, value, quality, path)
+
+
+def _per_share(composition: Composition, component: Component, shares: Decimal | None) -> Decimal | None:
+    if shares is None or not composition.shares_outstanding or component.quantity is None \
+            or component.price_krw is None:
+        return None
+    return shares * component.quantity / composition.shares_outstanding * component.price_krw
 
 
 def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
            classify: Callable[[InstrumentKey], Classification | None],
            compose: Callable[[InstrumentKey], Composition | None],
-           path: tuple[str, ...] = (), out: Expansion | None = None) -> Expansion:
+           path: tuple[str, ...] = (), out: Expansion | None = None, shares: Decimal | None = None) -> Expansion:
     out = out if out is not None else Expansion()
-    here = path + (_symbol(key),)
+    here = path + (symbol(key),)
     composition = compose(key)
     if composition is None:
         out.leaves.append(classified_leaf(account, key, classify(key), value, quality, here))
         return out
-    if _symbol(key) in path or len(path) >= MAX_DEPTH:
-        out.leaves.append(unknown_leaf(account, _symbol(key), value, here, "cycle"))
+    if symbol(key) in path or len(path) >= MAX_DEPTH:
+        out.leaves.append(unknown_leaf(account, symbol(key), value, here, "cycle"))
         return out
-    approximated = composition.multiple is not None
+    disclosed_derivatives = any(c.kind == "derivative" for c in composition.components)
+    approximated = composition.multiple is not None and not disclosed_derivatives
     scale = composition.multiple if approximated else ONE
-    fund_return = composition.fund_return
-    physical = Decimal(0)
+    physical = ZERO
     for component in composition.components:
-        estimated = component.corporate_action or component.price_return is None or (
-            not approximated and fund_return is None)
-        drift = ONE if component.corporate_action or component.price_return is None else component.price_return
-        if not approximated and fund_return is not None:
-            drift = drift / fund_return
-        child = value * scale * component.weight * drift
-        child_quality = "approximated" if approximated else ("estimated" if estimated or quality != "exact"
-                                                             else quality)
+        exact_value = None if approximated else _per_share(composition, component, shares)
+        if exact_value is not None and not component.corporate_action:
+            child, child_quality = exact_value, quality
+            child_shares = shares * component.quantity / composition.shares_outstanding
+        else:
+            drift = ONE
+            if not approximated and composition.fund_return:
+                r_c = ONE if component.corporate_action or component.price_return is None else component.price_return
+                drift = r_c / composition.fund_return
+            child = value * scale * component.weight * drift
+            child_quality = worst(quality, "approximated" if approximated else "estimated")
+            child_shares = None
         if component.kind == "cash":
             entity = f"cash:{component.key.symbol}"
             out.leaves.append(Leaf(account, entity, Classification(ETF_CASH, entity=entity), child, child_quality,
                                    here + (entity,)))
-        elif component.kind == "derivative":
-            expand(account, component.key, child, child_quality, classify, compose, here, out)
-            continue
         else:
-            expand(account, component.key, child, child_quality, classify, compose, here, out)
-        if not approximated:
+            expand(account, component.key, child, child_quality, classify, compose, here, out, child_shares)
+        if approximated:
+            continue
+        if component.kind == "derivative":
+            if component.mtm_weight is not None:
+                physical += value * component.mtm_weight
+        else:
             physical += child
-    uncovered = value * scale * max(Decimal(0), ONE - composition.coverage)
+    uncovered = value * max(ZERO, ONE - composition.coverage)
     if uncovered:
-        out.leaves.append(unknown_leaf(account, _symbol(key), uncovered, here, "holdings_incomplete"))
+        out.leaves.append(unknown_leaf(account, symbol(key), uncovered, here, "holdings_incomplete"))
     if not approximated:
         residual = value - physical - uncovered
         if residual:

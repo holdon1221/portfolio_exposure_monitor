@@ -2,41 +2,37 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from portfolio_monitor.exposure.lookthrough import CASH, EQUITY, ETF_CASH, NON_RISK, STABLECOINS, UNKNOWN, Leaf
+from portfolio_monitor.exposure.lookthrough import CASH, EQUITY, ETF_CASH, NON_RISK, STABLECOINS, UNKNOWN, Leaf, worst
 
 DIMENSIONS = ("asset_class", "sector", "industry_group", "industry", "sub_industry", "entity")
 LEVELS = ("sector", "industry_group", "industry", "sub_industry")
-QUALITY_RANK = {"exact": 0, "estimated": 1, "approximated": 2}
 HUNDRED = Decimal(100)
 ZERO = Decimal(0)
 
 
-def _bucket_key(leaf: Leaf, dimension: str) -> str:
+def _bucket_key(leaf: Leaf, dimension: str) -> tuple[str, str]:
     c = leaf.classification
     if dimension == "asset_class":
-        return c.asset_class
+        return c.asset_class, c.asset_class
     if dimension == "entity":
-        return leaf.entity
+        return leaf.entity, leaf.entity
     if c.asset_class != EQUITY:
-        return c.asset_class
-    label = None
+        return c.asset_class, c.asset_class
+    parts: list[str] = []
     for level in LEVELS[: LEVELS.index(dimension) + 1]:
         value = getattr(c, level)
         if value is None:
-            return f"{label} / unspecified" if label else f"{EQUITY} / unclassified"
-        label = value
-    return label
+            parts.append("unspecified" if parts else f"{EQUITY} unclassified")
+            break
+        parts.append(value)
+    return " > ".join(parts), parts[-1]
 
 
 def _ratio(amount: Decimal, nav: Decimal | None) -> Decimal | None:
     return None if nav is None or nav <= 0 else amount / nav * HUNDRED
 
 
-def _worst(a: str, b: str) -> str:
-    return a if QUALITY_RANK.get(a, 1) >= QUALITY_RANK.get(b, 1) else b
-
-
-def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool) -> dict:
+def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unvalued: list[str] = ()) -> dict:
     ratio_nav = nav if nav_complete else None
     risk = [leaf for leaf in leaves if leaf.classification.asset_class not in NON_RISK]
     long = sum((leaf.exposure for leaf in risk if leaf.exposure > 0), ZERO)
@@ -45,12 +41,13 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool) -> di
     for dimension in DIMENSIONS:
         buckets: dict[str, dict] = {}
         for leaf in risk:
-            b = buckets.setdefault(_bucket_key(leaf, dimension), {"long": ZERO, "short": ZERO, "quality": "exact"})
+            key, label = _bucket_key(leaf, dimension)
+            b = buckets.setdefault(key, {"label": label, "long": ZERO, "short": ZERO, "quality": "exact"})
             if leaf.exposure > 0:
                 b["long"] += leaf.exposure
             else:
                 b["short"] -= leaf.exposure
-            b["quality"] = _worst(b["quality"], leaf.quality)
+            b["quality"] = worst(b["quality"], leaf.quality)
         for b in buckets.values():
             b["net"] = b["long"] - b["short"]
             b["gross"] = b["long"] + b["short"]
@@ -86,6 +83,7 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool) -> di
             "unclassified_equity_abs": unclassified_equity,
             "total_abs": total_abs,
             "ratio": None if total_abs == 0 else classified_abs / total_abs,
-            "partial": not nav_complete,
+            "unvalued_positions": len(unvalued),
+            "partial": not nav_complete or bool(unvalued),
         },
     }
