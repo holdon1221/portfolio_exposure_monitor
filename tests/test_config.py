@@ -209,3 +209,24 @@ def test_import_env_preserves_floats_and_rejects_hidden_controls(tmp_path, capsy
     assert secrets_main(["import-env", "--env", str(env), "--secrets", str(private / "secrets.toml")]) == 2
     err = capsys.readouterr().err
     assert "not valid UTF-8" in err and "v4l" not in err and "xff" not in err
+
+
+def test_import_env_rejects_dot_components_keeps_nan_and_vertical_tab(tmp_path):
+    import math
+    import os
+
+    from portfolio_monitor.config import ConfigError, import_env, read_private_toml
+    env = tmp_path / "e.env"
+    env.write_text("TOSS_CLIENT_ID=synthetic\n")
+    (tmp_path / "a").mkdir(mode=0o700)
+    with pytest.raises(ConfigError):
+        import_env(env, tmp_path / "a" / ".." / "b" / "secrets.toml")
+    private = tmp_path / "p"
+    private.mkdir(mode=0o700)
+    (private / "secrets.toml").write_text('[app]\nhash_key = "' + "h" * 40 + '"\nratio = nan\n')
+    os.chmod(private / "secrets.toml", 0o600)
+    import_env(env, private / "secrets.toml")
+    assert math.isnan(read_private_toml(private / "secrets.toml")["app"]["ratio"])
+    env.write_text("TOSS_CLIENT_ID=abc\x0b\n")
+    with pytest.raises(ConfigError, match="control characters"):
+        import_env(env, private / "secrets.toml")

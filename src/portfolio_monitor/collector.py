@@ -29,7 +29,7 @@ from portfolio_monitor.etf.versions import component_keys, load_registry, sync_r
 from portfolio_monitor.config import AccountConfig, ConfigError, Settings, load_secrets, load_settings
 from portfolio_monitor.market.book import QuoteBook, ReplayRequired
 from portfolio_monitor.market.feeds import PublicFeeds, toss_prices, toss_sectors, toss_sessions, toss_usd_krw
-from portfolio_monitor.models import AccountFetch, FetchStatus, iso, minute_floor, parse_iso, utc_now
+from portfolio_monitor.models import AccountFetch, FetchStatus, InstrumentKey, iso, minute_floor, parse_iso, utc_now
 from portfolio_monitor.snapshot import compute_snapshot, describe, write_snapshot
 from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.db import connect, migrate
@@ -82,9 +82,9 @@ class Collector:
         self.sectors_at: datetime | None = None
         self.sectors_task: asyncio.Task | None = None
         self.taxonomy = load_taxonomy()
-        self.toss_mapping = load_toss_mapping(self.taxonomy)
         self.sec_at: datetime | None = None
         self.replica_at: datetime | None = None
+        self.publish_task: asyncio.Task | None = None
         self.sec: SecClient | None = None
         self.sec_task: asyncio.Task | None = None
         self.registry = load_registry()
@@ -193,7 +193,11 @@ class Collector:
             now = self.clock()
             held = sorted(repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now),
                           key=lambda k: (k.kind, k.venue, k.symbol))
-            rows, problems = toss_rows(self.taxonomy, sectors, members, self.toss_mapping, held, now)
+            mapping = load_toss_mapping(self.taxonomy)
+            classified = {InstrumentKey(k, v, s) for (k, v, s), row in repo.latest_by_source(self.conn, "toss").items()
+                          if row["asset_class"] != repo.REVOKED}
+            targets = sorted(set(held) | classified, key=lambda k: (k.kind, k.venue, k.symbol))
+            rows, problems = toss_rows(self.taxonomy, sectors, members, mapping, targets, now)
             sync_toss(self.conn, rows, problems, now, self.taxonomy.version)
             repo.resolve_alert(self.conn, "classification:toss", now)
         except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError, sqlite3.Error) as exc:
@@ -325,7 +329,8 @@ class Collector:
             self.book.trim(now - BOOK_WINDOW)
             self.check_disk(now)
             repo.heartbeat(self.conn, "collector", now, {"inflight": sum(not t.done() for t in self.inflight.values())})
-            await self.publish(now)
+            if self.publish_task is None or self.publish_task.done():
+                self.publish_task = asyncio.create_task(self.publish(now))
         next_minute = minute + timedelta(minutes=1)
         targets = [t for t in (boundary, next_minute, now + LATE_INTERVAL) if t > now]
         return max(0.05, (min(targets) - now).total_seconds())
