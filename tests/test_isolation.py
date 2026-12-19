@@ -258,3 +258,13 @@ def test_named_set_references_are_not_assumed_foreign():
     b_drop = _rule(_match("skuid", 997), {"drop": None})
     named = _rule(_match("skuid", "@trusted"), {"accept": None})
     assert not firewall_ok({"nftables": [CHAIN, named, b_accept, b_drop]}, "pem-x", 997, 8081)
+
+
+def test_firewall_unit_touches_only_our_table():
+    unit = (UNITS / "pem-nftables.service").read_text()
+    assert "ExecStart=/usr/sbin/nft -f /etc/portfolio-monitor/pem.nft" in unit
+    assert "ExecStop=/usr/sbin/nft delete table inet pem" in unit and "flush" not in unit
+    ruleset = (Path(__file__).resolve().parents[1] / "deploy/nftables/pem.nft").read_text()
+    assert "flush" not in ruleset and ruleset.count("table inet pem") == 3
+    docs = (Path(__file__).resolve().parents[1] / "docs/DEPLOY.md").read_text()
+    assert "systemctl enable --now nftables" not in docs and ">> /etc/nftables.conf" not in docs

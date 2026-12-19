@@ -1,6 +1,6 @@
 [Unit]
 Description=Portfolio Exposure Monitor collector
-After=network-online.target pem-egress-connect.service
+After=network-online.target pem-egress-connect.service pem-nftables.service
 Wants=network-online.target
 Requires=pem-egress-connect.service
 

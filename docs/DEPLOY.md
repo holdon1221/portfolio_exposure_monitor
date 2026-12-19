@@ -4,7 +4,9 @@ Reference for the host firewall rule and the ETF holdings formats. Never put sec
 
 ## Collector firewall rule
 
-The collector may reach the network only through its local proxy.
+This adds one table, `inet pem`, whose rules only match packets from the `pem` (and `pem-<broker>`) users; it does not touch other tables or services. Do not edit `/etc/nftables.conf` and do not enable or restart `nftables.service` on a host that runs other services: on many distributions that file starts with `flush ruleset` and would remove the firewall rules of everything else.
+
+If another tool already owns a table called `inet pem`, stop and rename ours. The rule is loaded through its own unit, `pem-nftables`.
 
 ## Automated ETF holdings (SEC EDGAR)
 
