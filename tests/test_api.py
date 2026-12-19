@@ -1,0 +1,295 @@
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal as D
+
+import pytest
+from fastapi.testclient import TestClient
+
+from portfolio_monitor import auth
+from portfolio_monitor.api import create_app
+from portfolio_monitor.auth import COOKIE_NAME, Sessions, hash_password, verify_password
+from portfolio_monitor.config import AccountConfig
+from portfolio_monitor.market.book import QuoteBook
+from portfolio_monitor.models import AccountFetch, CashQuality, FetchStatus, InstrumentKey, NavQuality, Position
+from portfolio_monitor.snapshot import compute_snapshot, write_snapshot
+from portfolio_monitor.storage import repo
+from portfolio_monitor.storage.db import connect, migrate
+
+M = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
+A1 = AccountConfig(id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", provider="kiwoom", type="general", label="K", secret="k")
+A2 = AccountConfig(id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", provider="toss", type="brokerage", label="T", secret="t")
+KEY = "s" * 48
+PASSWORD = "correct horse battery"
+HASH = hash_password(PASSWORD)
+
+
+def fetch(account_id, cash, at, positions=()):
+    return AccountFetch(account_id=account_id, status=FetchStatus.OK, requested_at=at, received_at=at,
+                        cash={"KRW": D(cash)}, cash_quality=CashQuality.EXACT, nav_quality=NavQuality.EXACT,
+                        positions=list(positions))
+
+
+def populate(conn):
+    for a in (A1, A2):
+        repo.register_account(conn, a, M)
+    for i in range(3):
+        minute = M + timedelta(minutes=i)
+        at = minute + timedelta(seconds=10)
+        repo.record_fetch(conn, fetch(A1.id, 1000 + i, at, [Position("KR:005930", InstrumentKey("stock", "XKRX", "005930"),
+                                                                     D(1), "KRW", D(500), D(500))]), minute, 0, at)
+        if i != 1:
+            repo.record_fetch(conn, fetch(A2.id, 3000, at), minute, 0, at)
+        boundary = minute + timedelta(seconds=50)
+        snap = compute_snapshot(conn, [A1, A2], QuoteBook(), minute, boundary, boundary, lambda k: None,
+                                timedelta(seconds=60), timedelta(seconds=60))
+        write_snapshot(conn, snap, "timely", boundary, boundary)
+
+
+@pytest.fixture
+def client(tmp_path):
+    db = tmp_path / "m.db"
+    conn = connect(db)
+    migrate(conn)
+    populate(conn)
+    conn.close()
+    app = create_app(db, HASH, KEY)
+    return TestClient(app, base_url="https://testserver", client=("127.0.0.1", 50000))
+
+
+def login(client):
+    r = client.post("/v1/login", json={"password": PASSWORD})
+    assert r.status_code == 200
+    return r
+
+
+def test_password_hashing():
+    assert verify_password(PASSWORD, HASH) and not verify_password("wrong", HASH)
+    assert not verify_password(PASSWORD, "plain$1$2$3$4$5") and not verify_password(PASSWORD, "garbage")
+    assert hash_password(PASSWORD) != HASH
+
+
+def test_sessions_sign_and_expire():
+    clock = {"t": 1_000_000.0}
+    s = Sessions(KEY, clock=lambda: clock["t"])
+    token = s.issue()
+    assert s.valid(token)
+    assert not s.valid(token[:-2] + "xx") and not s.valid(None) and not s.valid("a.b.c")
+    assert not Sessions("o" * 48, clock=lambda: clock["t"]).valid(token)
+    clock["t"] += auth.SESSION_SECONDS + 1
+    assert not s.valid(token)
+    with pytest.raises(ValueError):
+        Sessions("short")
+
+
+def test_endpoints_require_login(client):
+    for path in ("/v1/portfolio/latest", "/v1/accounts", "/v1/health", "/v1/exposures", "/v1/etfs",
+                 "/v1/rebalance-events", f"/v1/accounts/{A1.id}/positions"):
+        r = client.get(path)
+        assert r.status_code == 401 and r.headers["cache-control"] == "no-store"
+
+
+def test_login_cookie_flags_and_logout(client):
+    r = login(client)
+    cookie = r.headers["set-cookie"]
+    assert "HttpOnly" in cookie and "Secure" in cookie and "SameSite=strict" in cookie and "Path=/" in cookie
+    assert client.get("/v1/portfolio/latest").status_code == 200
+    out = client.post("/v1/logout")
+    assert out.status_code == 200 and 'pem_session=""' in out.headers["set-cookie"]
+    assert client.get("/v1/portfolio/latest").status_code == 401
+    assert client.post("/v1/logout").status_code == 401
+
+
+def test_rate_limited_login(client):
+    for _ in range(auth.MAX_FAILURES):
+        assert client.post("/v1/login", json={"password": "nope"}).status_code == 401
+    assert client.post("/v1/login", json={"password": PASSWORD}).status_code == 429
+
+
+def test_latest_contract(client):
+    login(client)
+    body = client.get("/v1/portfolio/latest").json()
+    assert body["as_of"] == "2026-12-01T00:02:00.000000Z" and body["revision"] == 0
+    assert body["completeness"] == "complete" and body["missing_accounts"] == []
+    assert body["totals"]["nav_krw"] == "4502" and body["totals"]["gross"] == "500"
+    assert set(body) >= {"retrieved_at", "quality", "stale_sources", "accounts", "coverage", "totals_pct"}
+
+
+def test_partial_nav_is_labelled(client):
+    login(client)
+    body = client.get("/v1/exposures", params={"at": "2026-12-01T00:01:30Z"}).json()
+    assert body["as_of"] == "2026-12-01T00:01:00.000000Z"
+    assert body["completeness"] == "partial" and body["missing_accounts"] == [A2.id]
+    assert body["ratios_defined"] is False and body["totals"]["gross_pct"] is None
+    missing = client.get("/v1/exposures", params={"account": A2.id, "at": "2026-12-01T00:01:30Z"}).json()
+    assert missing["status"] == "missing" and missing["totals"] is None
+
+
+def test_history_buckets_and_validation(client):
+    login(client)
+    r = client.get("/v1/portfolio/history", params={"from": "2026-12-01T00:00:00Z", "to": "2026-12-01T00:03:00Z"})
+    points = r.json()["points"]
+    assert [p["as_of"][11:16] for p in points] == ["00:00", "00:01", "00:02"]
+    assert points[1]["completeness"] == "partial"
+    r = client.get("/v1/portfolio/history", params={"from": "2026-12-01T00:00:00Z", "to": "2026-12-01T00:03:00Z",
+                                                     "resolution": "1h"})
+    assert [p["as_of"][11:16] for p in r.json()["points"]] == ["00:02"]
+    for params in ({"from": "x", "to": "2026-12-01T00:03:00Z"},
+                   {"from": "2026-12-01T00:03:00Z", "to": "2026-12-01T00:00:00Z"},
+                   {"from": "2026-01-01T00:00:00Z", "to": "2026-12-01T00:00:00Z"},
+                   {"from": "2026-12-01T00:00:00Z", "to": "2026-12-01T00:03:00Z", "resolution": "2m"}):
+        assert client.get("/v1/portfolio/history", params=params).status_code in (400, 422)
+
+
+def test_exposure_history_and_level_validation(client):
+    login(client)
+    r = client.get("/v1/exposures/history", params={"entity": "Unknown data", "level": "sector",
+                                                     "from": "2026-12-01T00:00:00Z", "to": "2026-12-01T00:03:00Z",
+                                                     "resolution": "1m"})
+    points = r.json()["points"]
+    assert len(points) == 3 and points[0]["bucket"]["long"] == "500"
+    assert client.get("/v1/exposures", params={"level": "planet"}).status_code == 422
+    assert client.get("/v1/exposures", params={"account": "drop table"}).status_code == 422
+
+
+def test_accounts_positions_and_health(client):
+    login(client)
+    accounts = client.get("/v1/accounts").json()["accounts"]
+    assert {a["account_id"] for a in accounts} == {A1.id, A2.id}
+    assert all(a["last_success"] for a in accounts)
+    pos = client.get(f"/v1/accounts/{A1.id}/positions").json()
+    assert pos["positions"][0]["symbol"] == "005930" and pos["cash"] == {"KRW": "1002"}
+    assert client.get("/v1/accounts/not-a-uuid/positions").status_code == 400
+    health = client.get("/v1/health").json()
+    assert health["last_snapshot"] == "2026-12-01T00:02:00.000000Z" and health["error_streaks"][A2.id] == 0
+    assert client.get("/v1/etfs").json()["etfs"] == []
+    assert client.get("/v1/etfs/1/holdings").status_code == 404
+    assert client.get("/v1/rebalance-events").json()["events"] == []
+
+
+def test_no_write_endpoints(client):
+    login(client)
+    for method in ("put", "patch", "delete"):
+        assert getattr(client, method)("/v1/portfolio/latest").status_code == 405
+    assert client.post("/v1/accounts").status_code == 405
+
+
+def test_forwarded_clients_get_separate_buckets_and_global_limit(client):
+    for i in range(auth.MAX_FAILURES):
+        client.post("/v1/login", json={"password": "x"}, headers={"x-forwarded-for": "100.64.0.1"})
+    assert client.post("/v1/login", json={"password": PASSWORD},
+                       headers={"x-forwarded-for": "100.64.0.1"}).status_code == 429
+    assert client.post("/v1/login", json={"password": PASSWORD},
+                       headers={"x-forwarded-for": "100.64.0.2"}).status_code == 200
+
+
+def test_limiter_reserves_atomically_under_concurrency():
+    import threading
+    limiter = auth.LoginLimiter()
+    granted = []
+
+    def attempt():
+        if limiter.reserve("c") is not None:
+            granted.append(1)
+
+    threads = [threading.Thread(target=attempt) for _ in range(50)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert len(granted) == auth.MAX_FAILURES
+
+
+def test_body_and_input_limits(client):
+    r = client.post("/v1/login", content=b'{"password": "' + b"x" * 5000 + b'"}',
+                    headers={"content-type": "application/json"})
+    assert r.status_code == 413 and r.headers["cache-control"] == "no-store"
+    r = client.post("/v1/login", json={"password": "y" * 300})
+    assert r.status_code == 422 and "yyy" not in r.text
+    login(client)
+    assert client.get("/v1/exposures", params={"at": "9999-12-31T23:59:59Z"}).status_code == 400
+    assert client.get("/v1/etfs/99999999999999999999/holdings").status_code == 422
+
+
+def test_cross_origin_login_refused(client):
+    r = client.post("/v1/login", json={"password": PASSWORD}, headers={"origin": "https://evil.example"})
+    assert r.status_code == 403
+
+
+def test_malformed_cookie_is_401(client):
+    assert not Sessions(KEY).valid("abc.\u00e9\u00e9")
+    client.cookies.set(COOKIE_NAME, "abc.%C3%A9")
+    assert client.get("/v1/portfolio/latest").status_code == 401
+
+
+def test_envelopes_measure_and_revision_kind(client):
+    login(client)
+    pos = client.get(f"/v1/accounts/{A1.id}/positions").json()
+    assert pos["as_of"] == "2026-12-01T00:02:00.000000Z" and "missing_accounts" in pos
+    health = client.get("/v1/health").json()
+    assert health["revision"] == 0 and health["last_success"][A1.id].startswith("2026-12-01T00:02")
+    exp = client.get("/v1/exposures", params={"measure": "long"}).json()
+    assert exp["measure"] == "long" and exp["buckets"][0]["value"] == "500"
+    hist = client.get("/v1/portfolio/history", params={"from": "2026-12-01T00:00:00Z",
+                                                        "to": "2026-12-01T00:03:00Z"}).json()
+    assert hist["points"][0]["revision_kind"] == "timely" and hist["as_of"] is not None
+
+
+def test_proxied_same_origin_login_and_logout(client):
+    headers = {"origin": "https://monitor.example.ts.net", "host": "monitor.example.ts.net",
+               "sec-fetch-site": "same-origin"}
+    assert client.post("/v1/login", json={"password": PASSWORD}, headers=headers).status_code == 200
+    assert client.post("/v1/logout", headers=headers).status_code == 200
+
+
+def test_success_releases_only_its_reservation():
+    limiter = auth.LoginLimiter()
+    tickets = [limiter.reserve("c") for _ in range(auth.MAX_FAILURES)]
+    assert limiter.reserve("c") is None
+    limiter.succeeded("c", tickets[0])
+    assert limiter.reserve("c") is not None
+    assert limiter.reserve("c") is None
+
+
+def test_history_envelope_is_range_scoped(client):
+    login(client)
+    body = client.get("/v1/portfolio/history", params={"from": "2026-12-01T00:00:00Z",
+                                                        "to": "2026-12-01T00:02:00Z"}).json()
+    assert body["as_of"] == "2026-12-01T00:01:00.000000Z" and body["revision"] == 0
+    assert body["revision_mode"] == "latest" and body["completeness"] == "partial"
+    empty = client.get("/v1/portfolio/history", params={"from": "2026-11-01T00:00:00Z",
+                                                         "to": "2026-11-01T01:00:00Z"}).json()
+    assert empty["as_of"] is None and empty["points"] == [] and empty["quality"] == "unavailable"
+
+
+def test_backup_scan_tolerates_vanishing_files(tmp_path, monkeypatch):
+    from portfolio_monitor import api
+    d = tmp_path / "backups"
+    d.mkdir()
+    (d / "a.enc").write_text("x")
+    (d / "b.enc").write_text("y")
+    real = api.os.scandir
+
+    class Vanishing:
+        def __init__(self, entry):
+            self.entry, self.name = entry, entry.name
+
+        def stat(self):
+            if self.name == "a.enc":
+                raise FileNotFoundError(self.name)
+            return self.entry.stat()
+
+    class Scan:
+        def __init__(self, path):
+            self.inner = real(path)
+
+        def __enter__(self):
+            return self
+
+        def __iter__(self):
+            return (Vanishing(e) for e in self.inner)
+
+        def __exit__(self, *exc):
+            self.inner.close()
+
+    monkeypatch.setattr(api.os, "scandir", Scan)
+    assert api._latest_mtime(d) == (d / "b.enc").stat().st_mtime
+    assert api._latest_mtime(tmp_path / "missing") is None
