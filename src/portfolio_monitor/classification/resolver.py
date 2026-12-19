@@ -125,9 +125,12 @@ def refresh_queue(conn: sqlite3.Connection, keys: list[InstrumentKey], classify:
 def load_toss_mapping(taxonomy: Taxonomy, path: Path = DEFAULT_TOSS_MAPPING) -> dict[str, str | None]:
     with path.open("rb") as fh:
         data = tomllib.load(fh)
+    entries = data.get("sector", [])
+    if not isinstance(entries, list) or not all(isinstance(item, dict) for item in entries):
+        raise TaxonomyError("Toss sector mapping must be a list of [[sector]] tables")
     mapping = {}
-    for item in data.get("sector", []):
-        path, target = item.get("path") if isinstance(item, dict) else None, item.get("sub_industry")
+    for item in entries:
+        path, target = item.get("path"), item.get("sub_industry")
         if not isinstance(path, str) or not path or set(item) - {"path", "sub_industry"} \
                 or not (target is None or isinstance(target, str)):
             raise TaxonomyError("Toss sector mapping entries need a path and an optional sub_industry")

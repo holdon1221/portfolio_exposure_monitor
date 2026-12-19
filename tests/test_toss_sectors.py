@@ -122,3 +122,34 @@ def test_mapping_file_rejects_duplicates(tmp_path):
     f.write_text('[[sector]]\npath = "A"\nsub_industry = "Memory"\n[[sector]]\npath = "A"\n')
     with pytest.raises(TaxonomyError):
         load_toss_mapping(load_taxonomy(), f)
+
+
+def test_market_symbols_empty_catalog_and_mapping_shape(tmp_path):
+    import pytest
+
+    from portfolio_monitor.adapters.common import ParseError
+    from portfolio_monitor.classification.resolver import load_toss_mapping
+    from portfolio_monitor.classification.taxonomy import TaxonomyError
+
+    def run(sectors, stocks):
+        def handler(request):
+            if request.url.path == "/oauth2/token":
+                return httpx.Response(200, json={"access_token": "t", "token_type": "Bearer", "expires_in": 86400})
+            if request.url.path == "/api/v1/sectors":
+                return httpx.Response(200, json={"result": {"sectors": sectors}})
+            return httpx.Response(200, json={"result": {"stocks": stocks.get(request.url.params["marketCountry"], [])}})
+        a = TossAdapter("acct", {"client_id": "i", "client_secret": "s"}, transport=httpx.MockTransport(handler))
+        return asyncio.run(toss_sectors(a))
+
+    one = [{"sectorId": "1", "name": "A", "depth": 0, "parentSectorId": None}]
+    with pytest.raises(ParseError):
+        run(one, {"KR": [{"symbol": "ABC"}]})
+    with pytest.raises(ParseError):
+        run([], {})
+    with pytest.raises(ParseError):
+        run(one, {})
+    for text in ("sector = {}\n", "sector = [1]\n"):
+        f = tmp_path / "m.toml"
+        f.write_text(text)
+        with pytest.raises(TaxonomyError):
+            load_toss_mapping(load_taxonomy(), f)
