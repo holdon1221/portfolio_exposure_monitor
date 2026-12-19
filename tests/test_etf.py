@@ -461,3 +461,15 @@ def test_marker_is_per_row_for_exact_and_legacy_legs(conn):
     values = {leaf.path[-1]: leaf.exposure for leaf in out.leaves}
     assert values["stock:US:AAA"] == D(-5000) and "stock:US:BBB" not in values
     assert out.unvalued == ["stock:US:FUND/stock:US:BBB"]
+
+
+def test_unmapped_marker_changes_the_digest(conn):
+    plain = Parsed(DAY, "issuer_full", [_q(market_value=D(1000)), Holding("SW", "derivative", None, market_value=D(0),
+                                                                          raw_name="SWAP")],
+                   fund_net_assets=D(1000), currency="USD")
+    marked = Parsed(DAY, "issuer_full", [_q(market_value=D(1000)), Holding("SW", "derivative", None,
+                                                                           market_value=D(0),
+                                                                           raw_name="[notional not mapped] SWAP")],
+                    fund_net_assets=D(1000), currency="USD")
+    store(conn, plain, T0)
+    assert store(conn, marked, T0 + timedelta(hours=1))[1] == "correction"

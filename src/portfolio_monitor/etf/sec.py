@@ -33,6 +33,7 @@ MAX_DOCUMENT = 64 * 1024 * 1024
 MAX_HOLDINGS = 50000
 MIN_INTERVAL = 0.25
 TICKER_MAP_AGE = 86400
+FAILURE_BACKOFF = 600
 ATOM = "{http://www.w3.org/2005/Atom}"
 CASH_CATEGORIES = ("STIV",)
 DERIVATIVE_CATEGORIES = ("DCO", "DCR", "DE", "DFE", "DIR", "DO")
@@ -67,6 +68,7 @@ class SecClient:
         self.spacing = Spacing(MIN_INTERVAL)
         self._series: dict[str, str] | None = None
         self._series_at = 0.0
+        self._failed_at = -FAILURE_BACKOFF
 
     async def _get(self, path: str, params: dict | None = None) -> bytes:
         await self.spacing.wait()
@@ -74,8 +76,16 @@ class SecClient:
 
     async def series_for(self, ticker: str) -> str | None:
         if self._series is None or monotonic() - self._series_at > TICKER_MAP_AGE:
+            if monotonic() - self._failed_at < FAILURE_BACKOFF:
+                raise SecError("ticker map recently unavailable")
+            self._failed_at = 0.0
             try:
-                data = json.loads(await self._get(TICKERS_PATH))
+                try:
+                    raw = await self._get(TICKERS_PATH)
+                except (ProviderError, httpx.HTTPError, PermissionError):
+                    self._failed_at = monotonic()
+                    raise
+                data = json.loads(raw)
                 fields = data["fields"]
                 if not isinstance(fields, list) or not isinstance(data["data"], list):
                     raise TypeError

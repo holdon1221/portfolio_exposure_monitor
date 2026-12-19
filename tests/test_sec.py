@@ -421,3 +421,24 @@ def test_mapped_and_unmapped_legs_stay_separate():
     legs = sorted((h.notional is None, h.market_value) for h in parse_nport(doc)[1].holdings
                   if "SPLIT FUT" in (h.raw_name or ""))
     assert legs == [(False, D(3)), (True, D(2))]
+
+
+def test_ticker_map_failure_backs_off(monkeypatch):
+    import portfolio_monitor.etf.sec as sec
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(503)
+
+    clock = {"t": 5000.0}
+    monkeypatch.setattr(sec, "monotonic", lambda: clock["t"])
+    client = SecClient(AGENT, transport=httpx.MockTransport(handler))
+    for _ in range(3):
+        with pytest.raises(Exception):
+            asyncio.run(client.series_for("IVV"))
+    assert len(calls) == 1
+    clock["t"] += sec.FAILURE_BACKOFF + 1
+    with pytest.raises(Exception):
+        asyncio.run(client.series_for("IVV"))
+    assert len(calls) == 2
