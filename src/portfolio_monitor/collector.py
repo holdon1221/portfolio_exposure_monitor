@@ -187,10 +187,13 @@ class Collector:
             self.sec = SecClient(agent)
         try:
             held = repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now)
-            found = await discover(self.sec, self.registry, sorted(held, key=lambda k: (k.kind, k.venue, k.symbol)))
+            found, failure = await discover(self.sec, self.registry,
+                                            sorted(held, key=lambda k: (k.kind, k.venue, k.symbol)))
             if found:
-                sync_registry(self.conn, found, self.taxonomy, now)
+                sync_registry(self.conn, found, self.taxonomy, self.clock())
             results = await collect(self.conn, self.sec, {**found, **self.registry}, self.clock)
+            if failure:
+                results["discovery"] = failure
         except (SecError, ProviderError, httpx.HTTPError, PermissionError, sqlite3.Error, KeyError,
                 ValueError) as exc:
             repo.raise_alert(self.conn, "sec:holdings", "warning",

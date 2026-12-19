@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from time import monotonic
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -31,6 +32,7 @@ ACCESSION_RE = re.compile(r"\d{10}-\d{2}-\d{6}")
 MAX_DOCUMENT = 64 * 1024 * 1024
 MAX_HOLDINGS = 50000
 MIN_INTERVAL = 0.25
+TICKER_MAP_AGE = 86400
 ATOM = "{http://www.w3.org/2005/Atom}"
 CASH_CATEGORIES = ("STIV",)
 DERIVATIVE_CATEGORIES = ("DCO", "DCR", "DE", "DFE", "DIR", "DO")
@@ -65,13 +67,14 @@ class SecClient:
                                          ("GET", ARCHIVE_RE, None)}, (WWW,), timeout=60, transport=transport)
         self.spacing = Spacing(MIN_INTERVAL)
         self._series: dict[str, str] | None = None
+        self._series_at = 0.0
 
     async def _get(self, path: str, params: dict | None = None) -> bytes:
         await self.spacing.wait()
         return await self.http.get_limited(path, MAX_DOCUMENT, params=params, headers={"User-Agent": self.agent})
 
     async def series_for(self, ticker: str) -> str | None:
-        if self._series is None:
+        if self._series is None or monotonic() - self._series_at > TICKER_MAP_AGE:
             try:
                 data = json.loads(await self._get(TICKERS_PATH))
                 fields = data["fields"]
@@ -86,6 +89,7 @@ class SecClient:
             if not mapping:
                 raise SecError("ticker map has no valid series")
             self._series = mapping
+            self._series_at = monotonic()
         return self._series.get(ticker.upper())
 
     async def latest_filing(self, series: str) -> Filing | None:
@@ -321,18 +325,19 @@ async def collect_one(conn: sqlite3.Connection, client: SecClient, key: Instrume
     return f"{status}; {unmapped} derivatives without mapped notional" if unmapped else status
 
 
-async def discover(client: SecClient, registry: dict, held) -> dict:
-    found = {}
+async def discover(client: SecClient, registry: dict, held) -> tuple[dict, str | None]:
+    found, failure = {}, None
     for key in held:
         if key in registry or key.kind != "stock" or key.venue != "US" or not TICKER_RE.fullmatch(key.symbol):
             continue
         try:
             series = await client.series_for(key.symbol)
-        except (SecError, ProviderError, httpx.HTTPError, PermissionError):
+        except (SecError, ProviderError, httpx.HTTPError, PermissionError) as exc:
+            failure = f"failed: {getattr(exc, 'code', None) or type(exc).__name__}"
             continue
         if series:
             found[key] = RegistryEntry(key, "SEC N-PORT", "sec_nport", key.symbol)
-    return found
+    return found, failure
 
 
 async def collect(conn: sqlite3.Connection, client: SecClient, registry: dict,

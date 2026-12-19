@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal as D
 
 import httpx
@@ -321,9 +321,12 @@ def test_discover_held_funds_only(tmp_path):
     from portfolio_monitor.etf.sec import discover
     held = [IVV, K("stock", "US", "NOTAFUND"), K("stock", "XKRX", "005930"), K("asset", "CRYPTO", "BTC")]
     client = SecClient(AGENT, transport=transport([]))
-    found = asyncio.run(discover(client, {}, held))
-    assert list(found) == [IVV] and found[IVV].source == "sec_nport" and found[IVV].source_ref == "IVV"
-    assert asyncio.run(discover(client, {IVV: found[IVV]}, held)) == {}
+    found, failure = asyncio.run(discover(client, {}, held))
+    assert failure is None and list(found) == [IVV] and found[IVV].source_ref == "IVV"
+    assert asyncio.run(discover(client, {IVV: found[IVV]}, held)) == ({}, None)
+    broken = SecClient(AGENT, transport=httpx.MockTransport(lambda r: httpx.Response(503)))
+    found, failure = asyncio.run(discover(broken, {}, held))
+    assert found == {} and failure.startswith("failed:")
 
 
 def test_collector_registers_discovered_funds(tmp_path, monkeypatch):
@@ -342,10 +345,30 @@ def test_collector_registers_discovered_funds(tmp_path, monkeypatch):
                          cash_quality=CashQuality.EXACT, nav_quality=NavQuality.EXACT,
                          positions=[Position("p", IVV, D(1))])
     repo.record_fetch(conn, fetch, NOW, 0, NOW)
+    ticks = iter(NOW + timedelta(seconds=30 * i) for i in range(1, 100))
     c = Collector(Settings(data_dir=tmp_path, secrets_file=tmp_path / "s.toml", accounts=(account,)), conn, {}, None,
-                  None, QuoteBook(), clock=lambda: NOW)
+                  None, QuoteBook(), clock=lambda: next(ticks))
     c.registry = {}
     c.sec = SecClient(AGENT, transport=transport([]))
     asyncio.run(c.refresh_sec(NOW))
     assert conn.execute("SELECT COUNT(*) FROM etf_versions").fetchone()[0] == 1
-    assert conn.execute("SELECT COUNT(*) FROM classifications WHERE fund = 1").fetchone()[0] == 1
+    row = conn.execute("SELECT valid_from, recorded_at FROM classifications WHERE fund = 1").fetchone()
+    assert row[0] > iso(NOW) and row[1] > iso(NOW)
+
+
+def test_ticker_map_refreshes_after_a_day(monkeypatch):
+    import portfolio_monitor.etf.sec as sec
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(200, content=TICKERS)
+
+    client = SecClient(AGENT, transport=httpx.MockTransport(handler))
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(sec, "monotonic", lambda: clock["t"])
+    asyncio.run(client.series_for("IVV"))
+    asyncio.run(client.series_for("IVV"))
+    clock["t"] += sec.TICKER_MAP_AGE + 1
+    asyncio.run(client.series_for("IVV"))
+    assert len(calls) == 2
