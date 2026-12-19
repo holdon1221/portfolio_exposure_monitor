@@ -19,14 +19,16 @@ import httpx
 from portfolio_monitor.adapters import build_adapter, check_distinct_credentials
 from portfolio_monitor.adapters.common import ProviderError, guarded_fetch
 from portfolio_monitor.adapters.toss import TossAdapter
-from portfolio_monitor.classification.resolver import load_overrides, sync_overrides
+from portfolio_monitor.classification.resolver import load_overrides, load_toss_mapping, sync_overrides, sync_toss, \
+    toss_rows
 from portfolio_monitor.classification.taxonomy import load_taxonomy
 from portfolio_monitor.etf.rebalance import load_rules, maintain as maintain_rebalance
+from portfolio_monitor.storage.backup import BackupError, publish_replica
 from portfolio_monitor.etf.sec import USER_AGENT_ENV, SecClient, SecError, collect, discover, user_agent
 from portfolio_monitor.etf.versions import component_keys, load_registry, sync_registry
 from portfolio_monitor.config import AccountConfig, ConfigError, Settings, load_secrets, load_settings
 from portfolio_monitor.market.book import QuoteBook, ReplayRequired
-from portfolio_monitor.market.feeds import PublicFeeds, toss_prices, toss_sessions, toss_usd_krw
+from portfolio_monitor.market.feeds import PublicFeeds, toss_prices, toss_sectors, toss_sessions, toss_usd_krw
 from portfolio_monitor.models import AccountFetch, FetchStatus, iso, minute_floor, parse_iso, utc_now
 from portfolio_monitor.snapshot import compute_snapshot, describe, write_snapshot
 from portfolio_monitor.storage import repo
@@ -41,6 +43,8 @@ CALENDAR_INTERVAL = timedelta(hours=1)
 DISK_FREE_FRACTION = 0.05
 RESIDUAL_TOLERANCE = Decimal("0.01")
 SEC_INTERVAL = timedelta(hours=6)
+REPLICA_INTERVAL = timedelta(seconds=60)
+SECTOR_INTERVAL = timedelta(hours=24)
 log = logging.getLogger("portfolio_monitor.collector")
 
 
@@ -75,7 +79,12 @@ class Collector:
         self.snapshotted: set[datetime] = set()
         self.calendars_at: datetime | None = None
         self.rebalance_at: datetime | None = None
+        self.sectors_at: datetime | None = None
+        self.sectors_task: asyncio.Task | None = None
+        self.taxonomy = load_taxonomy()
+        self.toss_mapping = load_toss_mapping(self.taxonomy)
         self.sec_at: datetime | None = None
+        self.replica_at: datetime | None = None
         self.sec: SecClient | None = None
         self.sec_task: asyncio.Task | None = None
         self.registry = load_registry()
@@ -161,6 +170,10 @@ class Collector:
             except (ProviderError, httpx.HTTPError, ValueError, KeyError) as exc:
                 repo.raise_alert(self.conn, "market:calendar", "warning",
                                  f"market calendar failed ({getattr(exc, 'code', type(exc).__name__)})", now)
+        if self.toss_market is not None and (self.sectors_at is None or now - self.sectors_at >= SECTOR_INTERVAL) \
+                and (self.sectors_task is None or self.sectors_task.done()):
+            self.sectors_at = now
+            self.sectors_task = asyncio.create_task(self.refresh_sectors())
         if self.rebalance_at is None or now - self.rebalance_at >= CALENDAR_INTERVAL:
             try:
                 maintain_rebalance(self.conn, self.rules, self.clock())
@@ -173,6 +186,20 @@ class Collector:
                 (self.sec_task is None or self.sec_task.done()):
             self.sec_at = now
             self.sec_task = asyncio.create_task(self.refresh_sec(now))
+
+    async def refresh_sectors(self) -> None:
+        try:
+            sectors, members = await toss_sectors(self.toss_market)
+            now = self.clock()
+            held = sorted(repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now),
+                          key=lambda k: (k.kind, k.venue, k.symbol))
+            rows, problems = toss_rows(self.taxonomy, sectors, members, self.toss_mapping, held, now)
+            sync_toss(self.conn, rows, problems, now, self.taxonomy.version)
+            repo.resolve_alert(self.conn, "classification:toss", now)
+        except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError, sqlite3.Error) as exc:
+            repo.raise_alert(self.conn, "classification:toss", "warning",
+                             f"Toss sector classification failed ({getattr(exc, 'code', type(exc).__name__)})",
+                             self.clock())
 
     async def refresh_sec(self, now: datetime) -> None:
         try:
@@ -245,6 +272,19 @@ class Collector:
                 repo.resolve_alert(self.conn, f"residual:{account_id}", self.clock())
         return True
 
+    async def publish(self, now: datetime) -> None:
+        due = self.replica_at is None or now - self.replica_at >= REPLICA_INTERVAL
+        if self.settings.replica_dir is None or not due:
+            return
+        self.replica_at = now
+        try:
+            await asyncio.to_thread(publish_replica, self.settings.db_path, self.settings.replica_dir)
+            repo.resolve_alert(self.conn, "replica", now)
+        except (OSError, sqlite3.Error, BackupError) as exc:
+            log.warning("replica publish failed (%s)", type(exc).__name__)
+            repo.raise_alert(self.conn, "replica", "warning", "read-only replica for the API could not be published",
+                             now)
+
     def check_disk(self, now: datetime) -> None:
         usage = shutil.disk_usage(self.settings.data_dir)
         if usage.free < usage.total * DISK_FREE_FRACTION:
@@ -285,6 +325,7 @@ class Collector:
             self.book.trim(now - BOOK_WINDOW)
             self.check_disk(now)
             repo.heartbeat(self.conn, "collector", now, {"inflight": sum(not t.done() for t in self.inflight.values())})
+            await self.publish(now)
         next_minute = minute + timedelta(minutes=1)
         targets = [t for t in (boundary, next_minute, now + LATE_INTERVAL) if t > now]
         return max(0.05, (min(targets) - now).total_seconds())

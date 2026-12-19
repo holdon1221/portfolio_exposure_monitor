@@ -6,6 +6,7 @@ Wants=network-online.target
 [Service]
 User=pem-egress
 Group=pem-egress
+EnvironmentFile=/etc/portfolio-monitor/egress-connect.env
 ExecStart=/opt/pem/app/.venv/bin/pem-egress-connect --listen 127.0.0.1:3128
 Restart=always
 RestartSec=5

@@ -182,7 +182,7 @@ def test_cash_placeholders_missing_values_and_forwards():
                    ("FUTURE A", "BOND B", "[notional not mapped] EUR FORWARD", "Cash not reported in parts C or D"))
     assert kinds == [("BOND B", "security", D(5), None), ("Cash not reported in parts C or D", "cash", D(7), None),
                      ("FUTURE A", "derivative", D(5), D(-400)),
-                     ("[notional not mapped] EUR FORWARD", "derivative", D(-3), D(0))]
+                     ("[notional not mapped] EUR FORWARD", "derivative", D(-3), None)]
     assert len({h.component_key for h in rows}) == len(rows)
     with pytest.raises(SecError, match="valUSD"):
         parse_nport(DOC.replace(b"<valUSD>50</valUSD>", b""))
@@ -244,7 +244,7 @@ def test_eur_future_without_notional_currency_is_unmapped_and_gaps_are_not_cover
     eur = item("EUR FUT", "DE", "2", "0.2", None, None, None, "N/A", deriv=FUTURE).replace(
         "<curCd>USD</curCd>", "<curCd>EUR</curCd>")
     rows = parse_nport(DOC.replace(b"</invstOrSecs>", eur.encode() + b"</invstOrSecs>"))[1].holdings
-    assert [h.notional for h in rows if h.raw_name.endswith("EUR FUT")] == [D(0)]
+    assert [h.notional for h in rows if h.raw_name.endswith("EUR FUT")] == [None]
     sep1 = datetime(2026, 9, 1, 13, 30, tzinfo=timezone.utc)
     oct20 = datetime(2026, 10, 20, 13, 30, tzinfo=timezone.utc)
     assert effective_for(date(2026, 9, 30), [[Session(sep1, sep1)], [Session(oct20, oct20)]]) == \
@@ -410,3 +410,14 @@ def test_sec_job_does_not_block_market_refresh(tmp_path, monkeypatch):
         c.sec_task.cancel()
 
     asyncio.run(run())
+
+
+def test_mapped_and_unmapped_legs_stay_separate():
+    unmapped = item("SPLIT FUT", "DE", "2", "0.2", "US00000000X1", None, None, "N/A",
+                    deriv="<derivativeInfo><swapDeriv derivCat=\"SWP\"><notionalAmt>9</notionalAmt></swapDeriv>"
+                          "</derivativeInfo>")
+    mapped = item("SPLIT FUT", "DE", "3", "0.3", "US00000000X1", None, None, "N/A", deriv=FUTURE)
+    doc = DOC.replace(b"</invstOrSecs>", (unmapped + mapped).encode() + b"</invstOrSecs>")
+    legs = sorted((h.notional is None, h.market_value) for h in parse_nport(doc)[1].holdings
+                  if "SPLIT FUT" in (h.raw_name or ""))
+    assert legs == [(False, D(3)), (True, D(2))]

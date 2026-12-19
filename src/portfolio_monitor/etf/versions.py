@@ -25,6 +25,7 @@ WEIGHT_TOLERANCE = Decimal("0.02")
 COUNT_DROP_LIMIT = Decimal("0.2")
 JUMP_LOW, JUMP_HIGH = Decimal("0.5"), Decimal(2)
 MAX_DEPTH = 5
+UNMAPPED = "[notional not mapped] "
 DEFAULT_REGISTRY = Path(__file__).with_name("registry.toml")
 ONE = Decimal(1)
 ZERO = Decimal(0)
@@ -170,7 +171,7 @@ def validate(parsed: Parsed, previous_count: int | None) -> tuple[str, Decimal |
         if value is not None and value <= 0:
             problems.append(f"{name} must be positive")
     pairs = [_holding_weights(parsed, h) for h in parsed.holdings]
-    if any(exposure is None for exposure, _ in pairs):
+    if any(exposure is None for (exposure, _), h in zip(pairs, parsed.holdings) if h.kind != "derivative"):
         problems.append("component without weight, market value, quantity value or notional")
     coverage = sum((p for _, p in pairs), ZERO) if pairs else None
     if coverage is not None and coverage > ONE + WEIGHT_TOLERANCE:
@@ -334,6 +335,7 @@ class Composer:
             instrument = InstrumentKey(r["ikind"], r["venue"], r["symbol"]) if r["ikind"] else \
                 InstrumentKey("unresolved", "ETF", r["component_key"])
             derivative = r["kind"] == "derivative"
+            marker = derivative and (r["raw_name"] or "").startswith(UNMAPPED)
             exposure, physical = weights(r["kind"], _dec(r["weight"]), _dec(r["market_value"]), _dec(r["notional"]),
                                          _dec(r["quantity"]), _dec(r["price"]), r["currency"], _dec(r["fx_rate"]),
                                          net_assets, currency)
@@ -342,12 +344,16 @@ class Composer:
             if jump:
                 self.flags.add(f"possible_corporate_action:{_key_text(key)}:{_key_text(instrument)}")
             if derivative:
-                quantity, price_krw = _dec(r["notional"]), self.market.to_krw(ONE, currency)
+                quantity = None if marker else _dec(r["notional"])
+                price_krw = self.market.to_krw(ONE, currency)
             else:
                 quote = self.market.prices.get(instrument)
                 quantity = _dec(r["quantity"])
                 price_krw = self.market.to_krw(quote.price, quote.currency) if quote is not None else None
-            components.append(Component(instrument, r["kind"], exposure or ZERO, price_return, jump,
+            if marker:
+                exposure = None
+            weight = exposure if derivative else exposure or ZERO
+            components.append(Component(instrument, r["kind"], weight, price_return, jump,
                                         physical if derivative else None, quantity, price_krw))
         fund_quote = self.market.prices.get(key)
         close = _dec(version["fund_close"])

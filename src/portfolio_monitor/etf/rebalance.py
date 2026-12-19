@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from portfolio_monitor.etf.versions import FULL_SOURCES, weights
+from portfolio_monitor.etf.versions import FULL_SOURCES, UNMAPPED, weights
 from portfolio_monitor.market.book import VENUE_MARKET
 from portfolio_monitor.market.feeds import Session
 from portfolio_monitor.models import dumps, iso, parse_iso
@@ -277,7 +277,12 @@ def holdings_of(conn, version) -> dict[str, Decimal]:
                               _dec(version["fund_net_assets"]), version["currency"])
         key = f"{r['ikind']}:{r['venue']}:{r['symbol']}" if r["ikind"] else \
             f"cash:{r['component_key']}" if r["kind"] == "cash" else f"unresolved:{r['component_key']}"
-        out[key] = out.get(key, Decimal(0)) + (exposure or Decimal(0))
+        if r["kind"] == "derivative" and (r["raw_name"] or "").startswith(UNMAPPED):
+            exposure = None
+        if exposure is None or (key in out and out[key] is None):
+            out[key] = None
+        else:
+            out[key] = out.get(key, Decimal(0)) + exposure
     return out
 
 
@@ -303,6 +308,9 @@ def match_version(changes: dict, version, held: dict[str, Decimal]) -> tuple[str
         key = item.get("instrument")
         if key is None:
             unresolved.append(item["name"])
+            weights_unresolved = True
+        elif key in held and held[key] is None:
+            unresolved.append(key)
             weights_unresolved = True
         elif key in held and abs(held[key] - Decimal(item["weight"])) <= WEIGHT_TOLERANCE:
             matched.append(f"weight:{key}")
