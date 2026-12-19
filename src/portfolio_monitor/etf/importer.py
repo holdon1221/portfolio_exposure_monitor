@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import csv
 import io
 import json
@@ -11,9 +12,13 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
+import httpx
+
+from portfolio_monitor.adapters.common import ProviderError
 from portfolio_monitor.config import ConfigError, load_settings
 from portfolio_monitor.etf.rebalance import AnnouncementError, parse_announcement, record_announcement
-from portfolio_monitor.etf.versions import SOURCE_KINDS, Holding, Parsed, store_version
+from portfolio_monitor.etf.sec import USER_AGENT_ENV, SecClient, SecError, parse_nport, user_agent
+from portfolio_monitor.etf.versions import SOURCE_KINDS, Holding, Parsed, store_version, validate
 from portfolio_monitor.market.book import VENUE_MARKET
 from portfolio_monitor.market.feeds import Session
 from portfolio_monitor.models import InstrumentKey, iso, parse_iso
@@ -153,12 +158,16 @@ def main(argv: list[str] | None = None) -> int:
     imp.add_argument("--effective-at")
     imp.add_argument("--published-at")
     imp.add_argument("--source-url")
+    check = sub.add_parser("sec-check")
+    check.add_argument("--ticker", required=True)
     ann = sub.add_parser("announce")
     ann.add_argument("--config", type=Path, required=True)
     ann.add_argument("--file", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.command == "announce":
         return announce(args.config, args.file)
+    if args.command == "sec-check":
+        return asyncio.run(sec_check(args.ticker))
     try:
         etf = instrument(args.etf, 0)
         if etf is None:
@@ -180,6 +189,30 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     print(f"version {version}: {status}")
     return 0 if not status.startswith(("failed", "deferred")) else 1
+
+
+async def sec_check(ticker: str) -> int:
+    try:
+        agent = user_agent()
+        if agent is None:
+            raise SecError(f"set {USER_AGENT_ENV} first")
+        client = SecClient(agent)
+        try:
+            series = await client.series_for(ticker)
+            filing = await client.latest_filing(series) if series else None
+            if filing is None:
+                print(f"{ticker}: no N-PORT series or filing found")
+                return 1
+            found, parsed = parse_nport(await client.document(filing))
+        finally:
+            await client.aclose()
+        status, coverage, problems = validate(parsed, None)
+    except (SecError, ProviderError, httpx.HTTPError, PermissionError, KeyError, ValueError) as exc:
+        print(f"sec-check error: {exc}", file=sys.stderr)
+        return 2
+    print(f"{ticker}: series {found}, filing {filing.accession} filed {filing.filed}, as of {parsed.as_of_date}, "
+          f"{len(parsed.holdings)} holdings, coverage {coverage}, validation {status} {'; '.join(problems)}")
+    return 0 if status == "complete" else 1
 
 
 def announce(config: Path, path: Path) -> int:
