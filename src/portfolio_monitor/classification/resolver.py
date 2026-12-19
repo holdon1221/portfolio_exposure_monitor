@@ -36,12 +36,12 @@ def rule_classification(key: InstrumentKey) -> Classification | None:
 
 def classification_row(taxonomy: Taxonomy, asset_class: str, source: str, valid_from: datetime,
                        confidence: Decimal, sub_industry: str | None = None, entity: str | None = None,
-                       fund: bool = False, evidence: dict | None = None) -> dict:
+                       fund: bool = False, evidence: dict | None = None, prefix: tuple[str, ...] = ()) -> dict:
     if asset_class not in ASSET_CLASSES:
         raise TaxonomyError(f"asset class {asset_class!r} cannot be assigned by a source")
-    if asset_class == EQUITY and sub_industry is None and not fund:
+    if asset_class == EQUITY and sub_industry is None and not fund and not prefix:
         raise TaxonomyError("equity classifications need a sub-industry unless the instrument is a fund")
-    path = taxonomy.path(sub_industry) if sub_industry else (None, None, None, None)
+    path = taxonomy.path(sub_industry) if sub_industry else taxonomy.prefix(prefix) if prefix else (None,) * 4
     return {"taxonomy_version": taxonomy.version, "asset_class": asset_class, "sector": path[0],
             "industry_group": path[1], "industry": path[2], "sub_industry": path[3],
             "themes": taxonomy.themes.get(sub_industry, ()) if sub_industry else (), "source": source,
@@ -143,21 +143,27 @@ def load_toss_mapping(taxonomy: Taxonomy, path: Path = DEFAULT_TOSS_MAPPING) -> 
 
 
 
+def toss_targets(sectors: dict, members: dict, mapping: dict, key: InstrumentKey) -> tuple[list, list, set]:
+    market = VENUE_MARKETS.get(key.venue)
+    paths = sorted(p for p in (sector_path(sectors, sid) for sid in members.get((market, key.symbol), ())) if p)
+    if not paths:
+        return paths, [], set()
+    deepest = max(p.count("/") for p in paths)
+    unknown = [p for p in paths if p not in mapping and p.count("/") == deepest]
+    return paths, unknown, {mapping[p] for p in paths if p.count("/") == deepest and mapping.get(p) is not None}
+
+
 def toss_rows(taxonomy: Taxonomy, sectors: dict, members: dict, mapping: dict, held: list[InstrumentKey],
               now: datetime) -> tuple[dict, dict]:
     rows, problems = {}, {}
     for key in held:
-        market = VENUE_MARKETS.get(key.venue)
-        if key.kind != "stock" or market is None:
+        if key.kind != "stock" or VENUE_MARKETS.get(key.venue) is None:
             continue
-        paths = sorted(p for p in (sector_path(sectors, sid) for sid in members.get((market, key.symbol), ())) if p)
+        paths, unknown, targets = toss_targets(sectors, members, mapping, key)
         if not paths:
             problems[key] = "not_in_toss_sectors"
             continue
-        unknown = [p for p in paths if p not in mapping]
-        deepest = max(p.count("/") for p in paths)
-        targets = {mapping[p] for p in paths if p.count("/") == deepest and p in mapping and mapping[p] is not None}
-        if any(p.count("/") == deepest for p in unknown):
+        if unknown:
             problems[key] = "unmapped_toss_sector"
         elif len(targets) > 1:
             problems[key] = "conflicting_toss_sectors"
@@ -169,10 +175,11 @@ def toss_rows(taxonomy: Taxonomy, sectors: dict, members: dict, mapping: dict, h
     return rows, problems
 
 
-def sync_toss(conn: sqlite3.Connection, rows: dict, problems: dict, now: datetime, taxonomy_version: str) -> int:
+def sync_toss(conn: sqlite3.Connection, rows: dict, problems: dict, now: datetime, taxonomy_version: str,
+              source: str = "toss", enqueue: bool = True) -> int:
     written = 0
     with write_tx(conn):
-        current = repo.latest_by_source(conn, "toss")
+        current = repo.latest_by_source(conn, source)
         for key, row in rows.items():
             instrument = repo.instrument_id(conn, key, now)
             if not _same(current.get((key.kind, key.venue, key.symbol)), row):
@@ -183,11 +190,13 @@ def sync_toss(conn: sqlite3.Connection, rows: dict, problems: dict, now: datetim
             instrument = repo.instrument_id(conn, key, now)
             existing = current.get((key.kind, key.venue, key.symbol))
             if existing is not None and existing["asset_class"] != repo.REVOKED:
-                revoke = {"taxonomy_version": taxonomy_version, "asset_class": repo.REVOKED, "source": "toss",
+                revoke = {"taxonomy_version": taxonomy_version, "asset_class": repo.REVOKED, "source": source,
                           "evidence": {"reason": reason}, "confidence": Decimal(1),
                           "valid_from": max(now, parse_iso(existing["valid_from"])), "fund": False}
                 repo.insert_classification_row(conn, instrument, revoke, now)
                 written += 1
+            if not enqueue:
+                continue
             conn.execute("""INSERT INTO reclassification_queue
                               (instrument_id, reason, first_at, last_attempt_at, attempts)
                             VALUES (?, ?, ?, NULL, 0)
