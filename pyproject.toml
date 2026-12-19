@@ -4,12 +4,16 @@ version = "0.1.0"
 description = "Read-only portfolio NAV and exposure monitor"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "fastapi>=0.115",
     "httpx>=0.28",
+    "uvicorn>=0.32",
 ]
 
 [project.scripts]
 pem-probe = "portfolio_monitor.probe:main"
 pem-collector = "portfolio_monitor.collector:main"
+pem-api = "portfolio_monitor.api:main"
+pem-passwd = "portfolio_monitor.auth:main"
 pem-mcp-bridge = "portfolio_monitor.adapters.mcp_bridge:main"
 
 [dependency-groups]
