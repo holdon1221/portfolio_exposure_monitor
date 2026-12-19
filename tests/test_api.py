@@ -282,6 +282,9 @@ def test_backup_scan_tolerates_vanishing_files(tmp_path, monkeypatch):
             self.inner = real(path)
 
         def __enter__(self):
+            return self
+
+        def __iter__(self):
             return (Vanishing(e) for e in self.inner)
 
         def __exit__(self, *exc):
