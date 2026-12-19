@@ -1,0 +1,284 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import fcntl
+import logging
+import random
+import signal
+import sys
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import httpx
+
+from portfolio_monitor.adapters import build_adapter, check_distinct_credentials
+from portfolio_monitor.adapters.common import ProviderError, guarded_fetch
+from portfolio_monitor.adapters.toss import TossAdapter
+from portfolio_monitor.classification.resolver import load_overrides, sync_overrides
+from portfolio_monitor.classification.taxonomy import load_taxonomy
+from portfolio_monitor.config import AccountConfig, ConfigError, Settings, load_secrets, load_settings
+from portfolio_monitor.market.book import QuoteBook, ReplayRequired
+from portfolio_monitor.market.feeds import PublicFeeds, toss_prices, toss_sessions, toss_usd_krw
+from portfolio_monitor.models import AccountFetch, FetchStatus, iso, minute_floor, parse_iso, utc_now
+from portfolio_monitor.snapshot import compute_snapshot, describe, write_snapshot
+from portfolio_monitor.storage import repo
+from portfolio_monitor.storage.db import connect, migrate
+
+MAX_ATTEMPTS = 3
+LATE_INTERVAL = timedelta(seconds=10)
+BOOK_WINDOW = timedelta(minutes=15)
+WARM_WINDOW = timedelta(days=8)
+EPSILON = timedelta(microseconds=1)
+CALENDAR_INTERVAL = timedelta(hours=1)
+log = logging.getLogger("portfolio_monitor.collector")
+
+
+class AlreadyRunning(RuntimeError):
+    pass
+
+
+def acquire_lock(path: Path):
+    handle = path.open("a")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        raise AlreadyRunning(f"another collector holds {path}") from None
+    return handle
+
+
+def due(account: AccountConfig, minute: datetime) -> bool:
+    return int(minute.timestamp() // 60) % (account.poll_seconds // 60) == 0
+
+
+class Collector:
+    def __init__(self, settings: Settings, conn, adapters: dict, toss_market: TossAdapter | None,
+                 feeds: PublicFeeds | None, book: QuoteBook, compose=lambda key: None,
+                 clock: Callable[[], datetime] = utc_now, sleep=asyncio.sleep):
+        self.settings, self.conn, self.adapters = settings, conn, adapters
+        self.accounts = [a for a in settings.accounts if a.enabled]
+        self.toss_market, self.feeds, self.book, self.compose = toss_market, feeds, book, compose
+        self.clock, self.sleep = clock, sleep
+        self.inflight: dict[str, asyncio.Task] = {}
+        self.market_task: asyncio.Task | None = None
+        self.snapshotted: set[datetime] = set()
+        self.calendars_at: datetime | None = None
+        self.stopping = False
+
+    def cutoff(self, minute: datetime) -> datetime:
+        return minute + timedelta(seconds=self.settings.scheduler.cutoff_seconds)
+
+    def timeout(self, account: AccountConfig) -> float:
+        return float(account.timeout_seconds or self.settings.scheduler.fetch_timeout_seconds)
+
+    def _record(self, fetch: AccountFetch, minute: datetime) -> None:
+        repo.record_fetch(self.conn, fetch, minute, repo.next_attempt(self.conn, fetch.account_id, minute),
+                          self.clock())
+
+    async def collect_account(self, account: AccountConfig, minute: datetime) -> AccountFetch:
+        adapter = self.adapters[account.id]
+        for attempt in range(MAX_ATTEMPTS):
+            timeout = self.timeout(account)
+            if attempt:
+                remaining = (self.cutoff(minute) - self.clock()).total_seconds()
+                if remaining <= 0:
+                    break
+                timeout = min(timeout, remaining)
+            fetch = await guarded_fetch(account.id, timeout, adapter.fetch, now=self.clock)
+            self._record(fetch, minute)
+            if fetch.status is FetchStatus.OK:
+                repo.resolve_alert(self.conn, f"auth:{account.id}", self.clock())
+                repo.resolve_alert(self.conn, f"fetch:{account.id}", self.clock())
+                return fetch
+            if fetch.status is FetchStatus.AUTH_FAILED:
+                repo.raise_alert(self.conn, f"auth:{account.id}", "critical",
+                                 f"{account.label}: authentication failed ({fetch.error_code})", self.clock())
+                return fetch
+            delay = 2 ** attempt + random.uniform(0, 1)
+            if attempt + 1 >= MAX_ATTEMPTS or self.clock() + timedelta(seconds=delay) >= self.cutoff(minute):
+                break
+            await self.sleep(delay)
+        repo.raise_alert(self.conn, f"fetch:{account.id}", "warning",
+                         f"{account.label}: fetch failed ({fetch.error_code})", self.clock())
+        return fetch
+
+    def start_minute(self, minute: datetime) -> None:
+        for account in self.accounts:
+            if not due(account, minute):
+                continue
+            task = self.inflight.get(account.id)
+            if task is not None and not task.done():
+                self._record(AccountFetch(account_id=account.id, status=FetchStatus.SKIPPED_INFLIGHT,
+                                          requested_at=self.clock(), error_code="inflight"), minute)
+                continue
+            self.inflight[account.id] = asyncio.create_task(self.collect_account(account, minute))
+        if self.market_task is None or self.market_task.done():
+            self.market_task = asyncio.create_task(self.refresh_market())
+
+    async def refresh_market(self) -> None:
+        jobs = []
+        if self.toss_market is not None:
+            held = repo.latest_position_keys(self.conn, [a.id for a in self.accounts], self.clock())
+            stocks = sorted((k for k in held if k.kind == "stock"), key=lambda k: (k.venue, k.symbol))
+            jobs += [("toss-prices", lambda: toss_prices(self.toss_market, stocks)),
+                     ("toss-fx", lambda: toss_usd_krw(self.toss_market))]
+        if self.feeds is not None:
+            jobs += [("okx", self.feeds.okx_spot), ("upbit", self.feeds.upbit_usdt_krw)]
+        for name, job in jobs:
+            try:
+                self.book.record(self.conn, await job(), self.clock())
+                repo.resolve_alert(self.conn, f"market:{name}", self.clock())
+            except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError) as exc:
+                repo.raise_alert(self.conn, f"market:{name}", "warning",
+                                 f"market data {name} failed ({getattr(exc, 'code', type(exc).__name__)})", self.clock())
+        now = self.clock()
+        if self.toss_market is not None and (self.calendars_at is None or now - self.calendars_at >= CALENDAR_INTERVAL):
+            try:
+                for market in ("KR", "US"):
+                    sessions = await toss_sessions(self.toss_market, market)
+                    self.book.record_calendar(self.conn, market, sessions, self.clock())
+                self.calendars_at = now
+            except (ProviderError, httpx.HTTPError, ValueError, KeyError) as exc:
+                repo.raise_alert(self.conn, "market:calendar", "warning",
+                                 f"market calendar failed ({getattr(exc, 'code', type(exc).__name__)})", now)
+
+    def snapshot(self, minute: datetime, kind: str, knowledge: datetime) -> bool:
+        s = self.settings.scheduler
+        boundary = self.cutoff(minute)
+        try:
+            snap = compute_snapshot(self.conn, self.accounts, self.book, minute, boundary, knowledge, self.compose,
+                                    timedelta(seconds=s.stale_after_seconds), timedelta(seconds=s.drop_after_seconds))
+            written = write_snapshot(self.conn, snap, kind, boundary, self.clock())
+        except ReplayRequired:
+            log.warning("quote history trimmed for %s; snapshot skipped", minute)
+            return False
+        except Exception:
+            log.exception("snapshot %s for %s failed", kind, minute)
+            if kind == "timely":
+                repo.raise_alert(self.conn, "snapshot", "critical", "snapshot computation failed", self.clock())
+            return False
+        if written is not None:
+            log.info("snapshot %s rev %s %s", kind, written[1], describe(snap))
+        if kind != "timely":
+            return True
+        repo.resolve_alert(self.conn, "snapshot", self.clock())
+        for account_id in snap.totals["missing_accounts"]:
+            repo.raise_alert(self.conn, f"missing:{account_id}", "warning", f"account {account_id} missing or "
+                             "indeterminate in NAV", self.clock())
+        for account_id, state in snap.accounts.items():
+            if state["status"] == "fresh" and state.get("nav_quality") != "indeterminate":
+                repo.resolve_alert(self.conn, f"missing:{account_id}", self.clock())
+        return True
+
+    def committed(self, minute: datetime) -> bool:
+        return self.conn.execute("SELECT 1 FROM portfolio_snapshots WHERE minute = ? LIMIT 1",
+                                 (iso(minute),)).fetchone() is not None
+
+    async def tick(self, state: dict) -> float:
+        now = self.clock()
+        minute = minute_floor(now)
+        if state.get("started") != minute:
+            state["started"] = minute
+            self.start_minute(minute)
+        boundary = self.cutoff(minute)
+        if now >= boundary and minute not in self.snapshotted:
+            if self.committed(minute):
+                self.snapshotted.add(minute)
+            else:
+                if repo.latest_committed_minute(self.conn) is None and state.get("first") and state["first"] < minute:
+                    repo.record_gap_range(self.conn, state["first"], minute - timedelta(minutes=1), "skipped", now)
+                repo.record_gap(self.conn, minute, "skipped", now)
+                if self.snapshot(minute, "timely", boundary):
+                    self.snapshotted.add(minute)
+        if state.get("late_at") is None or now - state["late_at"] >= LATE_INTERVAL:
+            state["late_at"] = now
+            window = timedelta(seconds=self.settings.scheduler.late_window_seconds)
+            for m in sorted(self.snapshotted):
+                if now - m < window:
+                    self.snapshot(m, "late", now)
+                else:
+                    self.snapshot(m, "late", m + window - EPSILON)
+                    self.snapshotted.discard(m)
+            self.book.trim(now - BOOK_WINDOW)
+            repo.heartbeat(self.conn, "collector", now, {"inflight": sum(not t.done() for t in self.inflight.values())})
+        next_minute = minute + timedelta(minutes=1)
+        targets = [t for t in (boundary, next_minute, now + LATE_INTERVAL) if t > now]
+        return max(0.05, (min(targets) - now).total_seconds())
+
+    async def run(self) -> None:
+        now = self.clock()
+        repo.record_gap(self.conn, minute_floor(now), "restart", now)
+        window = timedelta(seconds=self.settings.scheduler.late_window_seconds)
+        beat = self.conn.execute("SELECT at FROM heartbeats WHERE component = 'collector'").fetchone()
+        anchors = [minute_floor(now), parse_iso(beat["at"]) if beat else None, repo.latest_committed_minute(self.conn)]
+        since = min(a for a in anchors if a is not None) - window - LATE_INTERVAL
+        self.snapshotted = set(repo.committed_minutes(self.conn, since))
+        state: dict = {"first": minute_floor(now)}
+        try:
+            while not self.stopping:
+                try:
+                    delay = await self.tick(state)
+                except Exception:
+                    log.exception("collector tick failed")
+                    delay = 1.0
+                await self.sleep(delay)
+        finally:
+            tasks = [t for t in list(self.inflight.values()) + [self.market_task] if t is not None]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def serve(config: Path) -> None:
+    settings = load_settings(config)
+    secrets = load_secrets(settings.secrets_file)
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    lock = acquire_lock(settings.data_dir / "collector.lock")
+    conn = connect(settings.db_path)
+    migrate(conn)
+    now = utc_now()
+    accounts = [a for a in settings.accounts if a.enabled]
+    check_distinct_credentials(accounts, secrets)
+    for account in settings.accounts:
+        repo.register_account(conn, account, now)
+    taxonomy = load_taxonomy()
+    sync_overrides(conn, load_overrides(taxonomy, now), now, taxonomy.version)
+    adapters = {a.id: build_adapter(a, secrets) for a in accounts}
+    toss = next((a for a in accounts if a.provider == "toss"), None)
+    toss_market = adapters[toss.id] if toss else None
+    book = QuoteBook()
+    book.warm(conn, now - WARM_WINDOW)
+    book.trim(now - BOOK_WINDOW)
+    collector = Collector(settings, conn, adapters, toss_market, PublicFeeds(), book)
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, lambda: setattr(collector, "stopping", True))
+    try:
+        await collector.run()
+    finally:
+        for adapter in adapters.values():
+            await adapter.aclose()
+        await collector.feeds.aclose()
+        conn.close()
+        lock.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="pem-collector")
+    parser.add_argument("--config", type=Path, required=True)
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    for noisy in ("httpx", "httpcore"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    try:
+        asyncio.run(serve(args.config))
+    except (ConfigError, AlreadyRunning, OSError) as exc:
+        print(f"collector error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -44,7 +44,7 @@ class QuoteBook:
     def __init__(self):
         self._rows: dict[tuple[str, str], list[Stored]] = {}
         self.floor: datetime | None = None
-        self.sessions: dict[str, list[Session]] = {}
+        self.calendars: dict[str, list[tuple[datetime, int, list[Session]]]] = {}
         self._batches: set[int] = set()
 
     def add(self, batch: Batch, recorded_at: datetime, batch_id: int) -> None:
@@ -79,6 +79,23 @@ class QuoteBook:
         for row in repo.recent_price_batches(conn, since):
             batch = Batch(row["kind"], row["source"], row["received_at"], from_payload(row["payload"]))
             self.add(batch, row["recorded_at"], row["batch_id"])
+        for row in repo.calendar_versions_since(conn, since):
+            sessions = [Session(parse_iso(s), parse_iso(e)) for s, e in row["sessions"]]
+            self.set_calendar(row["market"], sessions, row["recorded_at"], row["version_id"])
+
+    def set_calendar(self, market: str, sessions: list[Session], recorded_at: datetime, version_id: int) -> None:
+        versions = self.calendars.setdefault(market, [])
+        versions.append((recorded_at, version_id, sessions))
+        versions.sort(key=lambda v: (v[0], v[1]))
+
+    def record_calendar(self, conn: sqlite3.Connection, market: str, sessions: list[Session], now: datetime) -> int:
+        version_id = repo.insert_calendar_version(conn, market, [[iso(s.start), iso(s.end)] for s in sessions], now)
+        self.set_calendar(market, sessions, now, version_id)
+        return version_id
+
+    def _calendar(self, market: str, knowledge: datetime) -> tuple[datetime, int, list[Session]] | None:
+        eligible = [v for v in self.calendars.get(market, ()) if v[0] <= knowledge]
+        return eligible[-1] if eligible else None
 
     def _pick(self, kind: str, key: str, boundary: datetime, knowledge: datetime) -> Stored | None:
         if self.floor is not None and boundary < self.floor:
@@ -91,12 +108,13 @@ class QuoteBook:
         return max((r for r in eligible if SOURCE_PRIORITY.get(r.source, 9) == best_priority),
                    key=lambda r: (r.observed_at, r.recorded_at, r.batch_id))
 
-    def _quality(self, kind: str, key: str, row: Stored, boundary: datetime) -> str:
+    def _quality(self, kind: str, key: str, row: Stored, boundary: datetime,
+                 calendar: tuple[datetime, int, list[Session]] | None) -> str:
         age = boundary - row.observed_at
         market = VENUE_MARKET.get(key.split(":")[1]) if kind == "price" else None
         if market is None:
             return "live" if age <= LIVE_WINDOW else "stale"
-        sessions = self.sessions.get(market)
+        sessions = calendar[2] if calendar else None
         if not sessions:
             return "stale"
         if any(s.start <= boundary < s.end for s in sessions):
@@ -112,19 +130,28 @@ class QuoteBook:
         return "stale"
 
     def market(self, keys: list[InstrumentKey], boundary: datetime,
-               knowledge: datetime) -> tuple[Market, list[tuple[str, str]], list[str]]:
+               knowledge: datetime) -> tuple[Market, list[tuple[str, str]], list[str], datetime | None]:
         prices: dict[InstrumentKey, Quote] = {}
         fx: dict[str, Decimal] = {"KRW": ONE}
         refs: list[tuple[str, str]] = []
         stale: list[str] = []
+        recorded: list[datetime] = []
+        used_calendars: set[str] = set()
         for key in keys:
             text = key_string(key)
             row = self._pick("price", text, boundary, knowledge)
             if row is None:
                 continue
-            quality = self._quality("price", text, row, boundary)
+            market = VENUE_MARKET.get(key.venue)
+            calendar = self._calendar(market, knowledge) if market else None
+            if calendar is not None and market not in used_calendars:
+                used_calendars.add(market)
+                refs.append(("calendar", str(calendar[1])))
+                recorded.append(calendar[0])
+            quality = self._quality("price", text, row, boundary, calendar)
             prices[key] = Quote(row.entry.price, row.entry.currency, quality)
             refs.append(("price", f"{row.batch_id}#{text}"))
+            recorded.append(row.recorded_at)
             if quality in ("stale", "extended"):
                 stale.append(text)
         for kind, currency in sorted(k for k in self._rows if k[0] == "fx"):
@@ -133,6 +160,7 @@ class QuoteBook:
                 continue
             fx[currency] = row.entry.price
             refs.append(("fx", f"{row.batch_id}#{currency}"))
-            if self._quality("fx", currency, row, boundary) == "stale":
+            recorded.append(row.recorded_at)
+            if self._quality("fx", currency, row, boundary, None) == "stale":
                 stale.append(f"fx:{currency}")
-        return Market(prices, fx), refs, stale
+        return Market(prices, fx), refs, stale, max(recorded, default=None)

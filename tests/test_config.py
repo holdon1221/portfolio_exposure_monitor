@@ -93,3 +93,15 @@ def test_secrets_symlink_is_rejected(tmp_path):
     link.symlink_to(target)
     with pytest.raises(ConfigError):
         load_secrets(link)
+
+
+def test_parent_cycles_rejected_and_parents_first(tmp_path):
+    a = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    b = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    child = f'[[accounts]]\nid = "{b}"\nprovider = "okx"\ntype = "sub"\nlabel = "B"\nsecret = "b"\nparent = "{a}"\n'
+    parent = f'[[accounts]]\nid = "{a}"\nprovider = "okx"\ntype = "main"\nlabel = "A"\nsecret = "a"\n'
+    s = load_settings(write(tmp_path / "c.toml", settings_text(child + parent)))
+    assert [x.id for x in s.accounts] == [a, b]
+    cyclic = parent.replace('secret = "a"\n', f'secret = "a"\nparent = "{b}"\n')
+    with pytest.raises(ConfigError):
+        load_settings(write(tmp_path / "d.toml", settings_text(child + cyclic)))
