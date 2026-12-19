@@ -118,7 +118,11 @@ def _payload(conn: sqlite3.Connection, snapshot_id: int, account: str, budget: l
 
 
 def _common(conn: sqlite3.Connection) -> dict:
-    row = conn.execute("SELECT * FROM portfolio_snapshots ORDER BY minute DESC, revision DESC LIMIT 1").fetchone()
+    return _envelope_or_empty(
+        conn.execute("SELECT * FROM portfolio_snapshots ORDER BY minute DESC, revision DESC LIMIT 1").fetchone())
+
+
+def _envelope_or_empty(row: sqlite3.Row | None) -> dict:
     if row is None:
         return {"as_of": None, "retrieved_at": None, "revision": None, "revision_kind": None,
                 "quality": "unavailable", "completeness": "partial", "missing_accounts": [], "stale_sources": []}
@@ -369,8 +373,8 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                                  currency, fx_rate FROM etf_holdings WHERE version_id = ?
                                ORDER BY component_key LIMIT ? OFFSET ?""",
                             (version["version_id"], limit, offset)).fetchall()
-        return {**(_envelope(snap) if snap else _common(conn)), "version": dict(version), "holdings": [dict(r) for r in rows], "limit": limit,
-                "offset": offset}
+        return {**_envelope_or_empty(snap), "version": dict(version), "holdings": [dict(r) for r in rows],
+                "limit": limit, "offset": offset}
 
     @app.get("/v1/rebalance-events", dependencies=[Depends(user)])
     def rebalance_events(limit: int = Query(200, ge=1, le=2000), conn=Depends(db)) -> dict:
