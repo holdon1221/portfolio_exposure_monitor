@@ -315,3 +315,37 @@ def test_manual_row_with_same_url_does_not_hide_sec_filing(tmp_path):
     registry = {IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
     client = SecClient(AGENT, transport=transport([]))
     assert asyncio.run(collect(conn, client, registry, lambda: NOW)) == {"stock:US:IVV": "new"}
+
+
+def test_discover_held_funds_only(tmp_path):
+    from portfolio_monitor.etf.sec import discover
+    held = [IVV, K("stock", "US", "NOTAFUND"), K("stock", "XKRX", "005930"), K("asset", "CRYPTO", "BTC")]
+    client = SecClient(AGENT, transport=transport([]))
+    found = asyncio.run(discover(client, {}, held))
+    assert list(found) == [IVV] and found[IVV].source == "sec_nport" and found[IVV].source_ref == "IVV"
+    assert asyncio.run(discover(client, {IVV: found[IVV]}, held)) == {}
+
+
+def test_collector_registers_discovered_funds(tmp_path, monkeypatch):
+    from portfolio_monitor.collector import Collector
+    from portfolio_monitor.config import AccountConfig, Settings
+    from portfolio_monitor.market.book import QuoteBook
+    from portfolio_monitor.models import AccountFetch, CashQuality, FetchStatus, NavQuality, Position
+
+    monkeypatch.setenv("PEM_SEC_USER_AGENT", AGENT)
+    conn = connect(tmp_path / "c.db")
+    migrate(conn)
+    account = AccountConfig(id="dddddddd-dddd-4ddd-8ddd-dddddddddddd", provider="toss", type="brokerage", label="T",
+                            secret="t")
+    repo.register_account(conn, account, NOW)
+    fetch = AccountFetch(account_id=account.id, status=FetchStatus.OK, requested_at=NOW, received_at=NOW, cash={},
+                         cash_quality=CashQuality.EXACT, nav_quality=NavQuality.EXACT,
+                         positions=[Position("p", IVV, D(1))])
+    repo.record_fetch(conn, fetch, NOW, 0, NOW)
+    c = Collector(Settings(data_dir=tmp_path, secrets_file=tmp_path / "s.toml", accounts=(account,)), conn, {}, None,
+                  None, QuoteBook(), clock=lambda: NOW)
+    c.registry = {}
+    c.sec = SecClient(AGENT, transport=transport([]))
+    asyncio.run(c.refresh_sec(NOW))
+    assert conn.execute("SELECT COUNT(*) FROM etf_versions").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM classifications WHERE fund = 1").fetchone()[0] == 1

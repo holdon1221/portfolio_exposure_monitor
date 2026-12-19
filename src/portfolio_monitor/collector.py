@@ -22,7 +22,7 @@ from portfolio_monitor.adapters.toss import TossAdapter
 from portfolio_monitor.classification.resolver import load_overrides, sync_overrides
 from portfolio_monitor.classification.taxonomy import load_taxonomy
 from portfolio_monitor.etf.rebalance import load_rules, maintain as maintain_rebalance
-from portfolio_monitor.etf.sec import USER_AGENT_ENV, SecClient, SecError, collect, user_agent
+from portfolio_monitor.etf.sec import USER_AGENT_ENV, SecClient, SecError, collect, discover, user_agent
 from portfolio_monitor.etf.versions import component_keys, load_registry, sync_registry
 from portfolio_monitor.config import AccountConfig, ConfigError, Settings, load_secrets, load_settings
 from portfolio_monitor.market.book import QuoteBook, ReplayRequired
@@ -78,6 +78,7 @@ class Collector:
         self.sec_at: datetime | None = None
         self.sec: SecClient | None = None
         self.registry = load_registry()
+        self.taxonomy = load_taxonomy()
         self.rules = load_rules()
         self.stopping = False
 
@@ -172,8 +173,6 @@ class Collector:
             await self.refresh_sec(now)
 
     async def refresh_sec(self, now: datetime) -> None:
-        if not any(e.source == "sec_nport" for e in self.registry.values()):
-            return
         try:
             agent = user_agent()
         except SecError as exc:
@@ -187,7 +186,11 @@ class Collector:
         if self.sec is None:
             self.sec = SecClient(agent)
         try:
-            results = await collect(self.conn, self.sec, self.registry, self.clock)
+            held = repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now)
+            found = await discover(self.sec, self.registry, sorted(held, key=lambda k: (k.kind, k.venue, k.symbol)))
+            if found:
+                sync_registry(self.conn, found, self.taxonomy, now)
+            results = await collect(self.conn, self.sec, {**found, **self.registry}, self.clock)
         except (SecError, ProviderError, httpx.HTTPError, PermissionError, sqlite3.Error, KeyError,
                 ValueError) as exc:
             repo.raise_alert(self.conn, "sec:holdings", "warning",
