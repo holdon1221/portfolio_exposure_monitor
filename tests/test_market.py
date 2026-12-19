@@ -311,3 +311,17 @@ def test_malformed_integrated_session_rejected():
     body = {"result": {"previousBusinessDay": {"integrated": "closed"}, "today": {}, "nextBusinessDay": {}}}
     with pytest.raises(ParseError):
         asyncio.run(toss_sessions(toss(lambda r: httpx.Response(200, json=body)), "KR"))
+
+
+def test_retry_of_trimmed_batch_is_not_reinserted(tmp_path):
+    conn = connect(tmp_path / "r.db")
+    migrate(conn)
+    book = QuoteBook()
+    old = NOW - timedelta(hours=3)
+    first = batch("price", old, **{"asset:CRYPTO:BTC": Entry(D(1), "USDT", old)})
+    book.record(conn, first, old)
+    book.record(conn, batch("price", NOW, **{"asset:CRYPTO:BTC": Entry(D(2), "USDT", NOW - timedelta(hours=2))}), NOW)
+    book.trim(NOW - timedelta(hours=1))
+    assert len(book._rows[("price", "asset:CRYPTO:BTC")]) == 1
+    book.record(conn, first, NOW)
+    assert len(book._rows[("price", "asset:CRYPTO:BTC")]) == 1

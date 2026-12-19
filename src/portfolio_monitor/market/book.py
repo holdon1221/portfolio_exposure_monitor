@@ -45,8 +45,12 @@ class QuoteBook:
         self._rows: dict[tuple[str, str], list[Stored]] = {}
         self.floor: datetime | None = None
         self.sessions: dict[str, list[Session]] = {}
+        self._batches: set[int] = set()
 
     def add(self, batch: Batch, recorded_at: datetime, batch_id: int) -> None:
+        if batch_id in self._batches:
+            return
+        self._batches.add(batch_id)
         for key, entry in batch.entries.items():
             observed = entry.quote_time or batch.received_at
             self._rows.setdefault((batch.kind, key), []).append(
@@ -68,8 +72,7 @@ class QuoteBook:
     def record(self, conn: sqlite3.Connection, batch: Batch, now: datetime) -> int:
         batch_id, recorded_at = repo.insert_price_batch(conn, batch.kind, batch.source, batch.received_at,
                                                         to_payload(batch), now)
-        if not any(r.batch_id == batch_id for rows in self._rows.values() for r in rows):
-            self.add(batch, recorded_at, batch_id)
+        self.add(batch, recorded_at, batch_id)
         return batch_id
 
     def warm(self, conn: sqlite3.Connection, since: datetime) -> None:
