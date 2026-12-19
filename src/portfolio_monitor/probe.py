@@ -6,7 +6,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from portfolio_monitor.adapters import build_adapter
+from portfolio_monitor.adapters import build_adapter, check_distinct_credentials
 from portfolio_monitor.adapters.common import guarded_fetch
 from portfolio_monitor.config import ConfigError, load_secrets, load_settings
 from portfolio_monitor.models import AccountFetch, dumps, iso
@@ -49,6 +49,7 @@ async def probe(config: Path, account_ids: list[str], show_values: bool) -> int:
     if not accounts:
         print("no matching accounts", file=sys.stderr)
         return 2
+    check_distinct_credentials(settings.accounts, secrets)
     failures = 0
     for account in accounts:
         adapter = build_adapter(account, secrets)

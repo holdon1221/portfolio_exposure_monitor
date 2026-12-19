@@ -14,10 +14,14 @@ from portfolio_monitor.adapters.common import (
     AuthError,
     ParseError,
     ProviderError,
+    ProviderTimeout,
     RateLimitError,
     ReadOnlyClient,
     Spacing,
-    redact,
+    num,
+    opt_num,
+    provider_code,
+    prune,
 )
 from portfolio_monitor.models import (
     AccountFetch,
@@ -30,7 +34,7 @@ from portfolio_monitor.models import (
     utc_now,
 )
 
-BASE_URL = "https://www.okx.com"
+ORIGINS = ("https://www.okx.com", "https://my.okx.com", "https://app.okx.com")
 BALANCE = "/api/v5/account/balance"
 POSITIONS = "/api/v5/account/positions"
 FUNDING = "/api/v5/asset/balances"
@@ -39,27 +43,46 @@ VALUATION = "/api/v5/asset/asset-valuation"
 INSTRUMENTS = "/api/v5/public/instruments"
 ALLOW = {("GET", p, None) for p in (BALANCE, POSITIONS, FUNDING, SAVINGS, VALUATION, INSTRUMENTS)}
 RATE_LIMIT_CODES = {"50011", "50061"}
+TIMEOUT_CODES = {"50004"}
 VALUATION_CCY = "USDT"
+DERIVATIVES = {"SWAP", "FUTURES", "OPTION"}
 SPEC_TTL = timedelta(hours=24)
 SPEC_FIELDS = ("ctVal", "ctMult", "ctValCcy", "ctType", "settleCcy", "uly", "instFamily")
-REDACT_KEYS = frozenset({"uid", "mainUid", "acctId", "label", "ip", "apiKey"})
+REL_TOLERANCE = Decimal("0.0005")
+ABS_TOLERANCE = Decimal("1")
+PUBLIC_SPACING = Spacing(0.12)
+RAW_KEEP = frozenset({
+    "code", "data", "details", "ccy", "eq", "eqUsd", "cashBal", "upl", "liab", "totalEq", "bal", "availBal",
+    "frozenBal", "amt", "earnings", "totalBal", "ts", "funding", "trading", "earn", "classic", "instType",
+    "instId", "posId", "posSide", "pos", "posCcy", "liabCcy", "mgnMode", "markPx", "notionalUsd", "imr", "margin",
+    "lever", "deltaBS", "deltaPA", "uTime",
+})
 FIAT = frozenset({
     "USD", "EUR", "GBP", "KRW", "JPY", "AUD", "BRL", "TRY", "AED", "HKD", "SGD", "CHF", "CAD", "PLN", "ZAR",
     "MXN", "ARS", "IDR", "VND", "PHP", "THB", "INR", "CZK", "RON", "HUF", "SEK", "NOK", "DKK", "NZD", "UAH",
 })
 
 
-def _dec(value) -> Decimal | None:
-    if value is None or value == "":
-        return None
-    return Decimal(value)
-
-
 def _inst_family(inst_id: str) -> str:
     parts = inst_id.split("-")
     if len(parts) < 2:
-        raise ParseError("bad_inst_id", inst_id)
+        raise ParseError("bad_inst_id")
     return "-".join(parts[:2])
+
+
+def _close(a: Decimal, b: Decimal) -> bool:
+    return abs(a - b) <= max(ABS_TOLERANCE, abs(b) * REL_TOLERANCE)
+
+
+def _valid_spec(inst_type: str, spec: dict | None) -> bool:
+    if not spec or not spec.get("ctValCcy"):
+        return False
+    try:
+        if num(spec.get("ctVal")) <= 0 or num(spec.get("ctMult")) <= 0:
+            return False
+    except ParseError:
+        return False
+    return inst_type == "OPTION" or spec.get("ctType") in ("linear", "inverse")
 
 
 class OkxAdapter:
@@ -71,11 +94,11 @@ class OkxAdapter:
         self._key = creds["api_key"]
         self._secret = creds["secret_key"].encode()
         self._passphrase = creds["passphrase"]
-        self.client = ReadOnlyClient(creds.get("base_url", BASE_URL), ALLOW, transport=transport)
+        self.client = ReadOnlyClient(creds.get("base_url", ORIGINS[0]), ALLOW, ORIGINS, transport=transport)
         self.spacing = Spacing(0.2)
+        self.public_spacing = PUBLIC_SPACING
         self.clock = clock
-        self._specs: dict[str, dict] = {}
-        self._spec_loaded: dict[tuple[str, str | None], datetime] = {}
+        self._specs: dict[tuple[str, str | None], tuple[datetime, dict[str, dict]]] = {}
 
     def sign(self, timestamp: str, method: str, request_path: str, body: str = "") -> str:
         digest = hmac.new(self._secret, f"{timestamp}{method}{request_path}{body}".encode(), hashlib.sha256).digest()
@@ -94,35 +117,42 @@ class OkxAdapter:
                 "OK-ACCESS-TIMESTAMP": ts,
                 "OK-ACCESS-PASSPHRASE": self._passphrase,
             }
-        await self.spacing.wait()
+            await self.spacing.wait()
+        else:
+            await self.public_spacing.wait()
         response = await self.client.request("GET", path, params=params, headers=headers)
         try:
             body = response.json()
         except ValueError:
-            raise ParseError("invalid_json", path) from None
+            raise ParseError("invalid_json") from None
+        if not isinstance(body, dict):
+            raise ParseError("unexpected_shape")
         code = str(body.get("code"))
         if code != "0":
+            mapped = provider_code("okx", code)
             if code in RATE_LIMIT_CODES:
-                raise RateLimitError(f"okx_{code}")
+                raise RateLimitError(mapped)
+            if code in TIMEOUT_CODES:
+                raise ProviderTimeout(mapped)
             if code.startswith("501"):
-                raise AuthError(f"okx_{code}")
-            raise ProviderError(f"okx_{code}")
+                raise AuthError(mapped)
+            raise ProviderError(mapped)
         data = body.get("data")
-        if not isinstance(data, list):
-            raise ParseError("missing_data", path)
+        if not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
+            raise ParseError("unexpected_shape")
         return data, body
 
-    async def _load_specs(self, inst_type: str, family: str | None) -> None:
-        loaded = self._spec_loaded.get((inst_type, family))
-        if loaded and self.clock() - loaded < SPEC_TTL:
-            return
+    async def _specs_for(self, inst_type: str, family: str | None) -> dict[str, dict]:
+        cached = self._specs.get((inst_type, family))
+        if cached and self.clock() - cached[0] < SPEC_TTL:
+            return cached[1]
         params = {"instType": inst_type}
         if family:
             params["instFamily"] = family
         data, _ = await self._get(INSTRUMENTS, params, signed=False)
-        for item in data:
-            self._specs[item["instId"]] = {k: item.get(k) for k in SPEC_FIELDS}
-        self._spec_loaded[(inst_type, family)] = self.clock()
+        specs = {item["instId"]: {k: item.get(k) for k in SPEC_FIELDS} for item in data}
+        self._specs[(inst_type, family)] = (self.clock(), specs)
+        return specs
 
     async def fetch(self, requested_at: datetime) -> AccountFetch:
         raws = []
@@ -136,19 +166,25 @@ class OkxAdapter:
         ):
             data, body = await self._get(path, params)
             results[name] = data
-            raws.append(RawResponse(path, redact(body, REDACT_KEYS)))
+            raws.append(RawResponse(path, prune(body, RAW_KEEP)))
+        specs = {}
         for p in results["positions"]:
             inst_type = p["instType"]
-            if inst_type in ("SWAP", "FUTURES"):
-                await self._load_specs(inst_type, None)
-            elif inst_type == "OPTION":
-                await self._load_specs(inst_type, _inst_family(p["instId"]))
+            if inst_type in DERIVATIVES:
+                family = _inst_family(p["instId"]) if inst_type == "OPTION" else None
+                spec = (await self._specs_for(inst_type, family)).get(p["instId"])
+                if not _valid_spec(inst_type, spec):
+                    raise ParseError("missing_contract_spec")
+                specs[p["instId"]] = spec
         received_at = self.clock()
-        return self._build(results, raws, requested_at, received_at)
+        return self._build(results, specs, raws, requested_at, received_at)
 
-    def _build(self, results: dict, raws: list, requested_at: datetime, received_at: datetime) -> AccountFetch:
+    def _build(self, results: dict, specs: dict, raws: list, requested_at: datetime,
+               received_at: datetime) -> AccountFetch:
         if len(results["balance"]) != 1 or len(results["valuation"]) != 1:
-            raise ParseError("unexpected_shape", "balance/valuation")
+            raise ParseError("unexpected_shape")
+        balance = results["balance"][0]
+        valuation = results["valuation"][0]
         cash: dict[str, Decimal] = {}
         positions: list[Position] = []
 
@@ -160,16 +196,28 @@ class OkxAdapter:
             else:
                 positions.append(Position(key, InstrumentKey("asset", "CRYPTO", ccy), qty, ccy, extra=extra))
 
-        for d in results["balance"][0]["details"]:
-            asset(f"trading:{d['ccy']}", d["ccy"], Decimal(d["eq"]),
+        eq_usd_sum = Decimal(0)
+        for d in balance["details"]:
+            eq_usd_sum += num(d.get("eqUsd"), "eqUsd")
+            asset(f"trading:{d['ccy']}", d["ccy"], num(d["eq"], "eq"),
                   {"wallet": "trading", "cashBal": d.get("cashBal"), "upl": d.get("upl"), "liab": d.get("liab")})
         for d in results["funding"]:
-            asset(f"funding:{d['ccy']}", d["ccy"], Decimal(d["bal"]), {"wallet": "funding"})
+            asset(f"funding:{d['ccy']}", d["ccy"], num(d["bal"], "bal"), {"wallet": "funding"})
         for d in results["savings"]:
-            asset(f"earn:savings:{d['ccy']}", d["ccy"], Decimal(d["amt"]), {"wallet": "earn_savings"})
+            asset(f"earn:savings:{d['ccy']}", d["ccy"], num(d["amt"], "amt"), {"wallet": "earn_savings"})
         for p in results["positions"]:
-            positions.append(self._position(p))
-        valuation = results["valuation"][0]
+            positions.append(self._position(p, specs.get(p["instId"])))
+
+        total = num(valuation["totalBal"], "totalBal")
+        components = valuation.get("details")
+        if not isinstance(components, dict):
+            raise ParseError("unexpected_shape")
+        parts = {k: opt_num(components.get(k), k) for k in ("trading", "funding", "earn", "classic")}
+        checks = {
+            "valuation_components_sum": _close(sum(v for v in parts.values() if v is not None), total),
+            "trading_eq_usd_sum": _close(eq_usd_sum, num(balance["totalEq"], "totalEq")),
+        }
+        nav_quality = NavQuality.EXACT if all(checks.values()) else NavQuality.INDETERMINATE
         return AccountFetch(
             account_id=self.account_id,
             status=FetchStatus.OK,
@@ -177,22 +225,22 @@ class OkxAdapter:
             received_at=received_at,
             cash=cash,
             cash_quality=CashQuality.EXACT,
-            equity_reported={VALUATION_CCY: Decimal(valuation["totalBal"])},
-            nav_quality=NavQuality.EXACT,
+            equity_reported={VALUATION_CCY: total},
+            nav_quality=nav_quality,
             positions=positions,
             raw=raws,
             detail={
                 "valuation_ccy": VALUATION_CCY,
-                "valuation_components": {k: valuation.get("details", {}).get(k)
-                                         for k in ("trading", "funding", "earn", "classic")},
-                "valuation_ts": valuation.get("ts"),
-                "trading_total_eq_usd": results["balance"][0].get("totalEq"),
-                "nav_rule": "asset-valuation total; trading/funding/savings itemized; remainder is Unknown data",
+                "valuation_components": parts,
+                "reconciliation": checks,
+                "trading_total_eq_usd": num(balance["totalEq"], "totalEq"),
+                "nav_rule": "asset-valuation total; per-currency eq is net equity (cash + uPnL - liabilities) "
+                            "and sums to totalEq; trading/funding/savings itemized; remainder is Unknown data",
             },
         )
 
-    def _position(self, p: dict) -> Position:
-        pos = Decimal(p["pos"])
+    def _position(self, p: dict, spec: dict | None) -> Position:
+        pos = num(p["pos"], "pos")
         side = p.get("posSide") or "net"
         if side == "net":
             qty = pos
@@ -201,30 +249,33 @@ class OkxAdapter:
         elif side == "short":
             qty = -abs(pos)
         else:
-            raise ParseError("bad_pos_side", side)
+            raise ParseError("bad_pos_side")
         inst_type = p["instType"]
-        extra = {
-            "instType": inst_type,
-            "posSide": side,
-            "mgnMode": p.get("mgnMode"),
-            "ccy": p.get("ccy"),
-            "lever": p.get("lever"),
-            "deltaBS": p.get("deltaBS"),
-            "deltaPA": p.get("deltaPA"),
-            "notionalUsd": p.get("notionalUsd"),
-            "spec": self._specs.get(p["instId"]),
-            "balance_reflected": inst_type == "MARGIN",
-        }
+        margin_leg = inst_type == "MARGIN"
         return Position(
             position_key=f"pos:{p['posId']}",
             instrument=InstrumentKey(inst_type.lower(), "OKX", p["instId"]),
             quantity=qty,
-            currency=p.get("ccy"),
-            price=_dec(p.get("markPx")),
-            notional=_dec(p.get("notionalUsd")),
-            margin=_dec(p.get("imr")) if p.get("mgnMode") == "cross" else _dec(p.get("margin")),
-            upnl=_dec(p.get("upl")),
-            extra=extra,
+            currency=(p.get("posCcy") or p.get("ccy")) if margin_leg else p.get("ccy"),
+            price=opt_num(p.get("markPx"), "markPx"),
+            notional=opt_num(p.get("notionalUsd"), "notionalUsd"),
+            margin=opt_num(p.get("imr") if p.get("mgnMode") == "cross" else p.get("margin"), "margin"),
+            upnl=opt_num(p.get("upl"), "upl"),
+            extra={
+                "instType": inst_type,
+                "posSide": side,
+                "mgnMode": p.get("mgnMode"),
+                "ccy": p.get("ccy"),
+                "posCcy": p.get("posCcy"),
+                "liab": p.get("liab"),
+                "liabCcy": p.get("liabCcy"),
+                "lever": p.get("lever"),
+                "deltaBS": p.get("deltaBS"),
+                "deltaPA": p.get("deltaPA"),
+                "notionalUsd": p.get("notionalUsd"),
+                "spec": spec,
+                "balance_reflected": margin_leg,
+            },
         )
 
     async def aclose(self) -> None:
