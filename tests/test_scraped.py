@@ -68,7 +68,7 @@ def test_parse_amount(raw, units, expected):
 @pytest.mark.parametrize("raw,units", [
     ("", ()), ("-", ()), ("abc", ()), ("1.2.3", ()), ("NaN", ()), (None, ()), (True, ()), ("1,2,3원", ("원",)),
     ("(-1,234)", ()), ("1,23", ()), ("12,3456", ()), ("1,234 USD", ("원", "KRW")), ("100주", ()), ("+12.5%", ()),
-    ("1,234원원", ("원",)),
+    ("1,234원원", ("원",)), ("1 234", ()), ("₩5,000원", ("원", "KRW")), ("1,234 원 원", ("원",)),
 ])
 def test_parse_amount_rejects(raw, units):
     with pytest.raises(ParseError):
@@ -86,7 +86,9 @@ def test_isa_account_itemized():
     by_key = {p.position_key: p for p in fetch.positions}
     assert set(by_key) == {"domestic_stock:069500:KRW", "foreign_stock:AAPL:USD", "fund:K55101BT3740:KRW"}
     assert by_key["domestic_stock:069500:KRW"].quantity == Decimal("100")
-    assert by_key["foreign_stock:AAPL:USD"].market_value == Decimal("2387000")
+    assert by_key["foreign_stock:AAPL:USD"].market_value == Decimal("1705.00")
+    assert by_key["foreign_stock:AAPL:USD"].currency == "USD"
+    assert by_key["foreign_stock:AAPL:USD"].extra["value_krw"] == Decimal("2387000")
     assert by_key["fund:K55101BT3740:KRW"].instrument.kind == "fund"
     assert fetch.detail["non_holding_remainder_krw"] == Decimal("0")
     assert fetch.nav_quality is NavQuality.PROXY
@@ -186,3 +188,26 @@ def test_scraped_accounts_need_distinct_numbers():
     with pytest.raises(ConfigError):
         check_distinct_credentials([a, b], {"m1": {"socket": "/s", "account_number": ISA},
                                             "m2": {"socket": "/s", "account_number": ISA.replace("-", "")}})
+
+
+def test_foreign_cash_uses_native_amount_or_flags():
+    holdings = json.loads(json.dumps(HOLDINGS))
+    holdings["holdings"].append({"brokerId": B, "accountNumber": ISA, "category": "cash", "currency": "USD",
+                                 "evaluationAmountRaw": "140,000", "nativeEvaluationAmountRaw": "100.00",
+                                 "fxRateRaw": "1,400"})
+    accounts = json.loads(json.dumps(ACCOUNTS))
+    accounts["accounts"][0]["totalAssetRaw"] = "9,127,000"
+    fetch = run(make(fake_call(accounts=accounts, holdings=holdings)))
+    assert fetch.cash == {"KRW": Decimal("2000000"), "USD": Decimal("100.00")}
+    assert fetch.nav_quality is NavQuality.PROXY
+    del holdings["holdings"][-1]["fxRateRaw"]
+    fetch = run(make(fake_call(accounts=accounts, holdings=holdings)))
+    assert "USD" not in fetch.cash and fetch.nav_quality is NavQuality.INDETERMINATE
+
+
+def test_native_amount_mistaken_for_krw_is_flagged():
+    holdings = json.loads(json.dumps(HOLDINGS))
+    holdings["holdings"][1].update(evaluationAmountRaw="0.50", nativeEvaluationAmountRaw="0.50", fxRateRaw="1")
+    fetch = run(make(fake_call(holdings=holdings)))
+    assert fetch.detail["reconciliation"]["foreign_values_in_krw"] is False
+    assert fetch.nav_quality is NavQuality.INDETERMINATE
