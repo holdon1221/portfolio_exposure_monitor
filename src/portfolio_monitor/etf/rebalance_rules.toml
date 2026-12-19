@@ -1,0 +1,26 @@
+[[rule]]
+index_id = "S&P 500"
+months = [3, 6, 9, 12]
+weekday = 4
+nth = 3
+close_local = "16:00"
+timezone = "America/New_York"
+market = "US"
+
+[[rule]]
+index_id = "NASDAQ-100"
+months = [3, 6, 9, 12]
+weekday = 4
+nth = 3
+close_local = "16:00"
+timezone = "America/New_York"
+market = "US"
+
+[[rule]]
+index_id = "KOSPI 200"
+months = [6, 12]
+weekday = 3
+nth = 2
+close_local = "15:30"
+timezone = "Asia/Seoul"
+market = "KR"

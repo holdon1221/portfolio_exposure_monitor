@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from portfolio_monitor.classification.resolver import classifier_at
 from portfolio_monitor.config import AccountConfig
+from portfolio_monitor.etf.rebalance import carried_forward
 from portfolio_monitor.etf.versions import Composer, component_keys
 from portfolio_monitor.exposure.aggregate import aggregate
 from portfolio_monitor.exposure.valuation import AccountValuation, value_account
@@ -65,7 +66,8 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
     market, refs, stale_quotes, quotes_recorded = book.market(keys, boundary, knowledge)
     inputs.extend(refs)
     if compose is None:
-        compose = Composer(conn, market, boundary, knowledge)
+        compose = Composer(conn, market, boundary, knowledge,
+                           lambda etf_id: carried_forward(conn, etf_id, boundary, knowledge))
     if quotes_recorded is not None:
         recorded.append(quotes_recorded)
     classify = classifier_at(conn, boundary, knowledge)

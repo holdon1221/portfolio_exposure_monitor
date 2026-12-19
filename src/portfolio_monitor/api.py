@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from portfolio_monitor.auth import COOKIE_NAME, SESSION_SECONDS, LoginLimiter, Sessions, verify_password
 from portfolio_monitor.exposure.aggregate import DIMENSIONS
+from portfolio_monitor.etf.rebalance import status_of
 from portfolio_monitor.etf.versions import version_at
 from portfolio_monitor.models import InstrumentKey, iso, minute_floor, parse_iso, utc_now
 from portfolio_monitor.storage.db import connect
@@ -382,10 +383,13 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                               (limit,)).fetchall()
         out = []
         for e in events:
-            obs = conn.execute("""SELECT observed_at, recorded_at, kind, announced_at, effective_at, source_url
-                                  FROM rebalance_observations WHERE event_id = ? ORDER BY recorded_at DESC LIMIT 100""",
-                               (e["event_id"],)).fetchall()
-            out.append({**dict(e), "observations": [dict(o) for o in obs]})
+            obs = conn.execute("""SELECT observation_id, observed_at, recorded_at, kind, announced_at, effective_at,
+                                    source_url,
+                                    announced_changes, evidence FROM rebalance_observations WHERE event_id = ?
+                                  ORDER BY recorded_at, observation_id""", (e["event_id"],)).fetchall()
+            recent = [{**dict(o), "announced_changes": json.loads(o["announced_changes"] or "null"),
+                       "evidence": json.loads(o["evidence"])} for o in obs[-100:]]
+            out.append({**dict(e), "status": status_of(obs, utc_now()), "observations": recent[::-1]})
         return {**_common(conn), "events": out}
 
     @app.get("/v1/health", dependencies=[Depends(user)])
