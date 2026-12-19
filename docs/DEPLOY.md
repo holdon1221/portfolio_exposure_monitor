@@ -6,6 +6,7 @@ Private, single-host deployment. Every step that touches credentials or real acc
 
 ```
 useradd --system --home /var/lib/portfolio-monitor --shell /usr/sbin/nologin pem
+useradd --system --no-create-home --shell /usr/sbin/nologin -U pem-egress
 for b in shinhansec miraeasset; do
   groupadd --system pem-$b-sock
   useradd --system --home /var/lib/pem-$b --shell /usr/sbin/nologin -g pem-$b-sock pem-$b
@@ -15,10 +16,11 @@ for b in shinhansec miraeasset; do
   install -d -o pem-egress-$b -g pem-egress-$b -m 0711 /var/lib/pem-egress-$b
 done
 install -d -o pem -g pem -m 0750 /var/lib/portfolio-monitor
+install -d -o pem -g pem -m 0700 /var/lib/portfolio-monitor/backups
 install -d -o root -g root -m 0711 /etc/portfolio-monitor /etc/portfolio-monitor/policy
 ```
 
-Both socket groups must exist even if a broker is not used, because the collector unit lists them. Each broker's bridge socket is reachable only by that bridge and the collector; each egress proxy runs under its own user and owns its own state.
+`pem` runs the collector, the API and backups; `pem-egress` runs the collector's CONNECT-only egress proxy. The API shares the `pem` user because SQLite's WAL mode needs the database writer and readers to share access. Its unit hides `secrets.toml`, the backup key, `collector.env`, the bridge credentials, the bridge sockets and the backups from the API's file system view, denies debugging, mount and privileged system calls, removes all capabilities, limits it to loopback and loads only its own `[app]` secrets file. This is hardening, not a security boundary: a process running as `pem` that gains code execution in the API can modify or delete the database, can use the loopback egress proxy to reach the allowed hosts, and can see the collector process; whether it can read the collector's memory depends on the host's ptrace policy (keep `kernel.yama.ptrace_scope` at 1 or higher). Moving the API to its own user or host with a read replica is the open option for full credential separation. The backup job writes `backup-status.json`, which the API reads for health. Both socket groups must exist even if a broker is not used, because the collector unit lists them. Each broker's bridge socket is reachable only by that bridge and the collector; each egress proxy runs under its own user and owns its own state.
 
 ## 2. Application
 
@@ -55,7 +57,41 @@ secret_key = "..."
 passphrase = "..."
 ```
 
-Store an offline copy of `backup.key`; backups cannot be restored without it. The API runs as `pem` (SQLite readers of a WAL database must be able to create its shared-memory file) but with its own sandbox and loopback-only network.
+Store an offline copy of `backup.key`; backups cannot be restored without it.
+
+The API gets its own configuration and a secrets file with only the `[app]` section (copy `hash_key`, `password_hash` and `session_key` from `secrets.toml`):
+
+```
+install -o pem -g pem -m 0600 /dev/null /etc/portfolio-monitor/api-secrets.toml
+sudoedit /etc/portfolio-monitor/api-secrets.toml      # [app] hash_key, password_hash, session_key only
+printf '[service]\ndata_dir = "/var/lib/portfolio-monitor"\nsecrets_file = "/etc/portfolio-monitor/api-secrets.toml"\n' \
+  > /etc/portfolio-monitor/api.toml && chmod 0644 /etc/portfolio-monitor/api.toml
+```
+
+The collector reaches the internet only through `pem-egress-connect`. Two layers enforce it: systemd limits the collector unit to loopback, and nftables limits the `pem` user to the proxy port (the collector refuses to start without that rule; Unix sockets to the bridges are unaffected):
+
+```
+install -d -m 0755 /etc/nftables.d
+install -m 0644 /opt/pem/app/deploy/nftables/pem.nft /etc/nftables.d/pem.nft
+grep -q 'nftables.d/pem.nft' /etc/nftables.conf || echo 'include "/etc/nftables.d/pem.nft"' >> /etc/nftables.conf
+systemctl enable --now nftables && nft -f /etc/nftables.d/pem.nft
+/opt/pem/app/.venv/bin/pem-egress-connect --check-firewall pem --listen 127.0.0.1:3128 && echo firewall ok
+```
+
+The check (also run before every collector start) requires an output-hook filter chain in which the `pem` accept rule for loopback port 3128 precedes the `pem` drop rule, requiring besides it exactly one rule for the API's established-connection replies from loopback port 8787, with no broader accept, jump, goto or return ahead of them. The rules persist across reboots through `nftables.service`; the file deletes and recreates `table inet pem` atomically, so reloading it replaces the rules instead of appending to them.
+
+The proxy allows CONNECT to exact `host:443` pairs (OKX, Toss, Kiwoom, Upbit, SEC) and never decrypts traffic, so credentials never pass through it in clear text. Point the collector at it in `/etc/portfolio-monitor/collector.env` (create it with `install -o root -g pem -m 0640 /dev/null /etc/portfolio-monitor/collector.env`):
+
+```
+HTTPS_PROXY=http://127.0.0.1:3128
+NO_PROXY=127.0.0.1,localhost
+```
+
+Broker keys that cannot be limited to read-only (Toss, Kiwoom) are further protected by:
+
+- Toss: register the server's fixed public IP under 설정 > Open API > 허용 IP 관리; calls from other IPs get 403. Reissue the client secret if it may have leaked (the old token is revoked immediately).
+- Kiwoom: register the server IP if the app-key settings offer it, and use a key dedicated to this server.
+- All: keep keys only in `secrets.toml` (owner `pem`, 0600); never on a laptop or in shell history. The proxy only decides which `host:443` the collector may reach; it cannot see methods or paths inside TLS. Method and path limits come from the collector's own allowlists, so a compromised dependency running inside the collector could still call an order endpoint on an allowed broker host with the key it can read. That residual risk is why the broker-side IP allowlist matters and why keys live only on this host.
 
 ## 4. Scraped brokers (only after the terms decision)
 
@@ -68,11 +104,10 @@ Shinhan and Mirae stay disabled until the user records that automated access is 
 5. In `secrets.toml`, each scraped account gets `socket = "/run/pem-$b/bridge.sock"` and its `account_number`.
 6. Restrict the bridge to its own proxy port, default-deny for everything else including UDP (systemd address filters cannot select ports):
    ```
-   nft add table inet pem
-   nft add chain inet pem out '{ type filter hook output priority 0; }'
-   nft add rule inet pem out meta skuid pem-$b oif lo tcp dport <port> accept
-   nft add rule inet pem out meta skuid pem-$b drop
+   meta skuid "pem-$b" oif "lo" tcp dport <port> accept
+   meta skuid "pem-$b" drop
    ```
+   Add these two lines inside `chain out` of `/etc/nftables.d/pem.nft` (with `$b` and `<port>` filled in), then run `nft -f /etc/nftables.d/pem.nft`.
    Persist the rules with the distribution's nftables service. `pem-mcp@$b` refuses to start when the drop rule for its user is not loaded.
 7. Install the units (section 5), then start `pem-egress@$b` first: it creates its CA under `/var/lib/pem-egress-$b/mitmproxy`. Make the public certificate readable: `chmod 0755 /var/lib/pem-egress-$b/mitmproxy && chmod 0644 /var/lib/pem-egress-$b/mitmproxy/mitmproxy-ca-cert.pem` (the private key stays owner-only). Then start `pem-mcp@$b`.
 8. Denied requests are logged as digit-masked path-only lines; review them before extending the policy file.
@@ -82,7 +117,7 @@ Shinhan and Mirae stay disabled until the user records that automated access is 
 ```
 cp /opt/pem/app/deploy/systemd/*.service /opt/pem/app/deploy/systemd/*.timer /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now pem-collector pem-api pem-backup.timer
+systemctl enable --now pem-egress-connect pem-collector pem-api pem-backup.timer
 ```
 
 Enable `pem-egress@<b>` and `pem-mcp@<b>` only for brokers set up in section 4.
@@ -102,7 +137,7 @@ Verify the restriction: from a tailnet device without `tag:pem-client`, `curl -m
 
 ## 7. Gate 0
 
-Run `sudo -u pem /opt/pem/app/.venv/bin/pem-probe --config /etc/portfolio-monitor/config.toml` per account (add `--show-values` only to compare against the broker screen yourself). Follow ARCHITECTURE.md section 1.1; set `nav_confirmed = true` per account only after the reconciliation passes.
+Run `sudo -u pem sh -c 'set -a; . /etc/portfolio-monitor/collector.env; exec /opt/pem/app/.venv/bin/pem-probe --config /etc/portfolio-monitor/config.toml'` per account (the `pem` user can only reach the internet through the proxy settings in `collector.env`) (add `--show-values` only to compare against the broker screen yourself). Follow ARCHITECTURE.md section 1.1; set `nav_confirmed = true` per account only after the reconciliation passes.
 
 ## 8. Backups and restore drill
 
@@ -120,8 +155,7 @@ The restore never overwrites an existing file, authenticates every chunk, and ch
 Registry entries with `source = "sec_nport"` (see `src/portfolio_monitor/etf/registry.toml`) are collected every six hours from the fund's latest public N-PORT filing on SEC EDGAR, whose fair-access policy allows automated clients that identify themselves and stay under 10 requests per second (the collector sends at most 4). SEC asks for a contact in the User-Agent, so collection stays off, with a warning alert, until you set it:
 
 ```
-install -o root -g pem -m 0640 /dev/null /etc/portfolio-monitor/collector.env
-echo 'PEM_SEC_USER_AGENT="YourName your-email@example.com"' > /etc/portfolio-monitor/collector.env
+echo 'PEM_SEC_USER_AGENT="YourName your-email@example.com"' >> /etc/portfolio-monitor/collector.env
 sudo -u pem sh -c 'set -a; . /etc/portfolio-monitor/collector.env; exec /opt/pem/app/.venv/bin/pem-etf sec-check --ticker IVV'
 systemctl restart pem-collector
 ```

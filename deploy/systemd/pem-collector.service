@@ -1,13 +1,15 @@
 [Unit]
 Description=Portfolio Exposure Monitor collector
-After=network-online.target
+After=network-online.target pem-egress-connect.service
 Wants=network-online.target
+Requires=pem-egress-connect.service
 
 [Service]
 User=pem
 Group=pem
 SupplementaryGroups=pem-shinhansec-sock pem-miraeasset-sock
 EnvironmentFile=-/etc/portfolio-monitor/collector.env
+ExecStartPre=+/opt/pem/app/.venv/bin/pem-egress-connect --check-firewall pem --listen 127.0.0.1:3128
 ExecStart=/opt/pem/app/.venv/bin/pem-collector --config /etc/portfolio-monitor/config.toml
 Restart=always
 RestartSec=5
@@ -24,6 +26,8 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
 ReadWritePaths=/var/lib/portfolio-monitor
 CapabilityBoundingSet=
 SystemCallArchitectures=native

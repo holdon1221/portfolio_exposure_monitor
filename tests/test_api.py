@@ -260,39 +260,14 @@ def test_history_envelope_is_range_scoped(client):
     assert empty["as_of"] is None and empty["points"] == [] and empty["quality"] == "unavailable"
 
 
-def test_backup_scan_tolerates_vanishing_files(tmp_path, monkeypatch):
+def test_backup_time_reads_status_file(tmp_path):
     from portfolio_monitor import api
-    d = tmp_path / "backups"
-    d.mkdir()
-    (d / "a.enc").write_text("x")
-    (d / "b.enc").write_text("y")
-    real = api.os.scandir
-
-    class Vanishing:
-        def __init__(self, entry):
-            self.entry, self.name = entry, entry.name
-
-        def stat(self):
-            if self.name == "a.enc":
-                raise FileNotFoundError(self.name)
-            return self.entry.stat()
-
-    class Scan:
-        def __init__(self, path):
-            self.inner = real(path)
-
-        def __enter__(self):
-            return self
-
-        def __iter__(self):
-            return (Vanishing(e) for e in self.inner)
-
-        def __exit__(self, *exc):
-            self.inner.close()
-
-    monkeypatch.setattr(api.os, "scandir", Scan)
-    assert api._latest_mtime(d) == (d / "b.enc").stat().st_mtime
-    assert api._latest_mtime(tmp_path / "missing") is None
+    status = tmp_path / "backup-status.json"
+    assert api._backup_time(status) is None
+    status.write_text('{"at": "2026-12-01T06:17:00.000000Z", "file": "x.enc"}')
+    assert api._backup_time(status) == datetime(2026, 12, 1, 6, 17, tzinfo=timezone.utc)
+    status.write_text("not json")
+    assert api._backup_time(status) is None
 
 
 def test_exposure_rate_and_flow_metric_eligibility(client):
