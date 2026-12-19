@@ -14,7 +14,7 @@ from portfolio_monitor.adapters.toss import CALENDARS, EXCHANGE_RATE, PRICES, SE
 from portfolio_monitor.models import InstrumentKey, utc_now
 
 MAX_SYMBOLS = 200
-KR_SYMBOL_RE = re.compile(r"[0-9A-Z]{6}")
+KR_SYMBOL_RE = re.compile(r"[0-9][0-9A-Z]{5}")
 US_SYMBOL_RE = re.compile(r"[A-Z][A-Z0-9.\-]{0,11}")
 OKX_ORIGINS = ("https://www.okx.com", "https://my.okx.com", "https://app.okx.com")
 OKX_TICKERS = "/api/v5/market/tickers"
