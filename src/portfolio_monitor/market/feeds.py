@@ -10,11 +10,11 @@ from decimal import Decimal
 import httpx
 
 from portfolio_monitor.adapters.common import ParseError, ProviderError, ReadOnlyClient, Spacing, num, provider_code
-from portfolio_monitor.adapters.toss import CALENDARS, EXCHANGE_RATE, PRICES, TossAdapter
+from portfolio_monitor.adapters.toss import CALENDARS, EXCHANGE_RATE, PRICES, SECTORS, TossAdapter
 from portfolio_monitor.models import InstrumentKey, utc_now
 
 MAX_SYMBOLS = 200
-KR_SYMBOL_RE = re.compile(r"[0-9A-Z]{6}")
+KR_SYMBOL_RE = re.compile(r"[0-9][0-9A-Z]{5}")
 US_SYMBOL_RE = re.compile(r"[A-Z][A-Z0-9.\-]{0,11}")
 OKX_ORIGINS = ("https://www.okx.com", "https://my.okx.com", "https://app.okx.com")
 OKX_TICKERS = "/api/v5/market/tickers"
@@ -190,3 +190,56 @@ class PublicFeeds:
     async def aclose(self) -> None:
         await self.okx.aclose()
         await self.upbit.aclose()
+
+
+async def toss_sectors(adapter: TossAdapter, markets=("KR", "US")) -> tuple[dict, dict]:
+    body = await adapter.get(SECTORS)
+    rows = body["result"].get("sectors") if isinstance(body["result"], dict) else None
+    if not isinstance(rows, list):
+        raise ParseError("sectors_shape")
+    sectors = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ParseError("sector_row")
+        sid, name, parent = row.get("sectorId"), row.get("name"), row.get("parentSectorId")
+        if not isinstance(sid, str) or not sid.isdigit() or not isinstance(name, str) or not name \
+                or not (parent is None or isinstance(parent, str)):
+            raise ParseError("sector_row")
+        if sid in sectors:
+            raise ParseError("sector_duplicate")
+        sectors[sid] = (name, parent)
+    for sid in sectors:
+        seen, current = set(), sid
+        while current is not None:
+            if current in seen or current not in sectors:
+                raise ParseError("sector_hierarchy")
+            seen.add(current)
+            current = sectors[current][1]
+    children = {parent for _, parent in sectors.values() if parent}
+    members: dict[tuple[str, str], set[str]] = {}
+    for sid in sorted(s for s in sectors if s not in children):
+        for market in markets:
+            result = (await adapter.get(f"{SECTORS}/{sid}/stocks", {"marketCountry": market}))["result"]
+            stocks = result.get("stocks") if isinstance(result, dict) else None
+            if not isinstance(stocks, list):
+                raise ParseError("sector_stocks_shape")
+            for stock in stocks:
+                symbol = stock.get("symbol") if isinstance(stock, dict) else None
+                pattern = KR_SYMBOL_RE if market == "KR" else US_SYMBOL_RE
+                if not isinstance(symbol, str) or not pattern.fullmatch(symbol):
+                    raise ParseError("sector_stock_row")
+                members.setdefault((market, symbol), set()).add(sid)
+    if not sectors or not members:
+        raise ParseError("sectors_empty")
+    return sectors, members
+
+
+def sector_path(sectors: dict, sid: str) -> str | None:
+    names, seen = [], set()
+    while sid is not None:
+        if sid in seen or sid not in sectors:
+            return None
+        seen.add(sid)
+        names.append(sectors[sid][0])
+        sid = sectors[sid][1]
+    return "/".join(reversed(names))
