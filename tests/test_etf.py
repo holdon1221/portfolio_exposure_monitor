@@ -357,3 +357,52 @@ def test_derivative_on_etf_does_not_pass_notional_as_shares(conn):
     comp = composer(conn, {A: 2}, OPEN)
     out = expand("acct", FUND, D(100), "exact", lambda k: EQ, comp, shares=D(10))
     assert [leaf.exposure for leaf in out.leaves if leaf.path[-1] == "stock:US:AAA"] == [D(-5000)]
+
+
+def test_failed_correction_does_not_break_the_chain(conn):
+    v1, _ = store(conn, full(effective_at=OPEN + timedelta(hours=2)), T0)
+    bad = full(a="0.1", effective_at=OPEN + timedelta(hours=1))
+    v2, s2 = store(conn, bad, T0 + timedelta(hours=1))
+    assert s2.startswith("failed:")
+    v3, s3 = store(conn, full(a="0.61", b="0.39", effective_at=OPEN), T0 + timedelta(hours=2))
+    assert s3 == "correction"
+    assert conn.execute("SELECT supersedes_version_id FROM etf_versions WHERE version_id = ?", (v3,)).fetchone()[0] == v1
+    late = OPEN + timedelta(days=1)
+    assert version_at(conn, FUND, late, late)["version_id"] == v3
+
+
+def test_partial_fund_return_keeps_undisclosed_part_flat(conn):
+    parsed = Parsed(DAY, "partial", [Holding("AAA", "security", A, weight=D("0.4"), price=D(10), currency="USD")],
+                    currency="USD")
+    store(conn, parsed, T0)
+    out = expand("acct", FUND, D(1200), "exact", lambda k: EQ, composer(conn, {A: 15}, OPEN))
+    values = {leaf.path[-1]: leaf.exposure for leaf in out.leaves}
+    assert values["stock:US:AAA"] == D(600)
+
+
+def test_implausible_estimated_fund_return_is_not_used(conn):
+    parsed = Parsed(DAY, "issuer_full", [Holding("AAA", "security", A, weight=D("10"), price=D(10), currency="USD"),
+                                         Holding("BBB", "security", B, weight=D("-9"), price=D(10), currency="USD")],
+                    currency="USD")
+    store(conn, parsed, T0)
+    out = expand("acct", FUND, D(100), "exact", lambda k: EQ, composer(conn, {A: 10, B: D("11.1")}, OPEN))
+    values = {leaf.path[-1]: leaf.exposure for leaf in out.leaves}
+    assert values == {"stock:US:AAA": D(1000), "stock:US:BBB": D(-900)}
+
+
+def test_migration_backfills_origin_and_index(tmp_path):
+    from portfolio_monitor.storage.db import MIGRATIONS_DIR
+    c = connect(tmp_path / "old.db")
+    for sql in sorted(MIGRATIONS_DIR.glob("*.sql"))[:4]:
+        c.executescript(sql.read_text())
+    c.execute("PRAGMA user_version = 4")
+    c.execute("INSERT INTO instruments (kind, venue, symbol, created_at) VALUES ('stock', 'US', 'IVV', 'x')")
+    c.execute("INSERT INTO etf_metadata (instrument_id, index_id, updated_at) VALUES (1, 'S&P 500', 'x')")
+    c.execute("""INSERT INTO etf_versions (etf_id, as_of_date, effective_at, effective_basis, retrieved_at, recorded_at,
+                   source_kind, source_url, sha256, completeness) VALUES (1, '2026-09-30', 'x', 'rule', 'x', 'x',
+                   'issuer_full', 'https://www.sec.gov/Archives/edgar/data/1/000000000000000001/primary_doc.xml',
+                   'h', 'complete')""")
+    migrate(c)
+    assert c.execute("SELECT origin, index_id FROM etf_versions").fetchone()[:] == ("sec", "S&P 500")
+    with pytest.raises(Exception):
+        c.execute("UPDATE etf_versions SET origin = 'manual'")

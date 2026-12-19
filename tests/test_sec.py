@@ -301,3 +301,17 @@ def test_unchanged_filing_keeps_unmapped_derivative_status(tmp_path):
     second = asyncio.run(collect(conn, client, registry, lambda: NOW))["stock:US:IVV"]
     assert first == "new; 1 derivatives without mapped notional"
     assert second == "unchanged; 1 derivatives without mapped notional"
+
+
+def test_manual_row_with_same_url_does_not_hide_sec_filing(tmp_path):
+    from portfolio_monitor.etf.sec import document_url, parse_filing_feed
+    from portfolio_monitor.etf.versions import Holding as H, Parsed as P, store_version
+    conn = connect(tmp_path / "s.db")
+    migrate(conn)
+    url = document_url(parse_filing_feed(FEED))
+    manual = P(date(2026, 9, 30), "issuer_full", [H("X", "security", None, weight=D(1))],
+               effective_at=datetime(2026, 10, 1, tzinfo=timezone.utc))
+    store_version(conn, IVV, manual, url, NOW, [], NOW)
+    registry = {IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
+    client = SecClient(AGENT, transport=transport([]))
+    assert asyncio.run(collect(conn, client, registry, lambda: NOW)) == {"stock:US:IVV": "new"}

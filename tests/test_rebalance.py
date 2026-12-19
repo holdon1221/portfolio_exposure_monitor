@@ -418,3 +418,22 @@ def test_carried_forward_uses_index_snapshot_of_version(conn):
     assert row["index_id"] == "S&P 500" and carried_forward(conn, row, later, later)
     conn.execute("UPDATE etf_metadata SET index_id = 'OTHER'")
     assert carried_forward(conn, row, later, later)
+
+
+def test_contradicting_correction_withdraws_confirmation(conn):
+    record_announcement(conn, announcement(additions=[{"instrument": "stock:US:CCC"}]), NOW)
+    version(conn, date(2026, 12, 21), ["AAA", "CCC"], recorded=datetime(2026, 12, 21, 23, tzinfo=timezone.utc))
+    evaluate(conn, datetime(2026, 12, 22, tzinfo=timezone.utc))
+    at = datetime(2026, 12, 22, 2, tzinfo=timezone.utc)
+    version(conn, date(2026, 12, 21), ["AAA", "DDD"], recorded=datetime(2026, 12, 22, 1, tzinfo=timezone.utc))
+    evaluate(conn, at)
+    kinds = [r[0] for r in conn.execute("SELECT kind FROM rebalance_observations ORDER BY observation_id")]
+    assert "confirmed" in kinds and kinds[-1] == "evidence_withdrawn"
+    assert list(statuses(conn, at).values()) == ["effective_announced"]
+
+
+def test_cash_rows_do_not_block_deletion_proof():
+    from portfolio_monitor.etf.rebalance import match_version
+    changes = {"additions": [], "deletions": [{"instrument": "stock:US:BBB"}], "weights": []}
+    held = {"stock:US:AAA": D("0.9"), "cash:USD": D("0.1")}
+    assert match_version(changes, {"version_id": 1, "source_kind": "issuer_full"}, held)[0] == "confirmed"
