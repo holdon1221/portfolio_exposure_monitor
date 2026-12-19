@@ -37,18 +37,18 @@ index 9283449..1ec1d49 100644
              "User-Agent": HTTP_USER_AGENT,
              ...(options.cookies?.length
 diff --git a/src/lib/browser.ts b/src/lib/browser.ts
-index 2b48655..7793f53 100644
+index 2b48655..e96f159 100644
 --- a/src/lib/browser.ts
 +++ b/src/lib/browser.ts
 @@ -3,6 +3,7 @@ import { access } from "node:fs/promises";
  import { chromium, type Browser, type BrowserContext } from "playwright";
  
  import type { AppConfig } from "../config.js";
-+import { egressProxy, installRequestPolicy, loadRequestPolicy } from "./request-policy.js";
++import { egressProxy, installRequestPolicy, loadRequestPolicy, proxySpkiHash } from "./request-policy.js";
  
  export type BrowserSession = {
    browser: Browser;
-@@ -30,8 +31,10 @@ export async function createBrowserSession(
+@@ -30,8 +31,11 @@ export async function createBrowserSession(
      storageStatePath?: string;
    } = {},
  ): Promise<BrowserSession> {
@@ -56,10 +56,11 @@ index 2b48655..7793f53 100644
    const launchOptions = {
      headless: options.headless ?? config.browser.headless,
 +    proxy: { server: proxy.origin, bypass: "" },
++    args: [`--ignore-certificate-errors-spki-list=${proxySpkiHash()}`],
      ...(config.browser.executablePath
        ? { executablePath: config.browser.executablePath }
        : config.browser.channel
-@@ -39,6 +42,7 @@ export async function createBrowserSession(
+@@ -39,6 +43,7 @@ export async function createBrowserSession(
          : {}),
    };
  
@@ -67,12 +68,11 @@ index 2b48655..7793f53 100644
    const browser = await chromium.launch(launchOptions);
  
    const hasStorageState = await fileExists(options.storageStatePath);
-@@ -49,10 +53,13 @@ export async function createBrowserSession(
+@@ -49,10 +54,12 @@ export async function createBrowserSession(
        width: 1440,
        height: 1200,
      },
 +    serviceWorkers: "block" as const,
-+    ignoreHTTPSErrors: true,
      ...(hasStorageState ? { storageState: options.storageStatePath } : {}),
    };
  
@@ -83,10 +83,11 @@ index 2b48655..7793f53 100644
      browser,
 diff --git a/src/lib/request-policy.ts b/src/lib/request-policy.ts
 new file mode 100644
-index 0000000..19c6486
+index 0000000..50e8030
 --- /dev/null
 +++ b/src/lib/request-policy.ts
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,183 @@
++import { createHash, X509Certificate } from "node:crypto";
 +import { readFileSync } from "node:fs";
 +import { request as httpRequest } from "node:http";
 +import { Socket } from "node:net";
@@ -155,6 +156,19 @@ index 0000000..19c6486
 +  return new URL(raw);
 +}
 +
++export function proxyCa(): Buffer {
++  const file = process.env.STOCK_MCP_PROXY_CA;
++  if (!file) {
++    throw new Error("STOCK_MCP_PROXY_CA must point to the egress proxy CA certificate");
++  }
++  return readFileSync(file);
++}
++
++export function proxySpkiHash(): string {
++  const der = new X509Certificate(proxyCa()).publicKey.export({ type: "spki", format: "der" });
++  return createHash("sha256").update(der).digest("base64");
++}
++
 +export function tunnelThroughProxy(target: URL, done: (error: Error | null, socket: Duplex) => void): void {
 +  const proxy = egressProxy();
 +  const connect = httpRequest({
@@ -170,7 +184,7 @@ index 0000000..19c6486
 +      done(new Error(`egress proxy refused ${target.hostname}`), socket);
 +      return;
 +    }
-+    const secure = tlsConnect({ socket, servername: target.hostname });
++    const secure = tlsConnect({ socket, servername: target.hostname, ca: [proxyCa()], rejectUnauthorized: true });
 +    secure.once("secureConnect", () => done(null, secure));
 +    secure.once("error", (error) => done(error, secure));
 +  });
@@ -349,15 +363,18 @@ index 0000000..26a80b2
 +});
 diff --git a/tests/request-policy.test.mjs b/tests/request-policy.test.mjs
 new file mode 100644
-index 0000000..44250f9
+index 0000000..44cee0c
 --- /dev/null
 +++ b/tests/request-policy.test.mjs
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,99 @@
 +import assert from "node:assert/strict";
-+import { readFileSync } from "node:fs";
++import { execFileSync } from "node:child_process";
++import { mkdtempSync, readFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
 +import test from "node:test";
 +
-+import { egressProxy, isRequestAllowed, parseRequestPolicy } from "../dist/lib/request-policy.js";
++import { egressProxy, isRequestAllowed, parseRequestPolicy, proxySpkiHash } from "../dist/lib/request-policy.js";
 +
 +const policy = parseRequestPolicy(JSON.stringify({
 +  rules: [
@@ -429,5 +446,23 @@ index 0000000..44250f9
 +  } finally {
 +    if (saved === undefined) delete process.env.STOCK_MCP_EGRESS_PROXY;
 +    else process.env.STOCK_MCP_EGRESS_PROXY = saved;
++  }
++});
++
++test("proxy SPKI pin is derived from the configured CA", () => {
++  const saved = process.env.STOCK_MCP_PROXY_CA;
++  const dir = mkdtempSync(join(tmpdir(), "proxy-ca-"));
++  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=ca",
++    "-keyout", join(dir, "k.pem"), "-out", join(dir, "c.pem"), "-days", "1"], { stdio: "ignore" });
++  const expected = execFileSync("sh", ["-c",
++    `openssl x509 -in ${join(dir, "c.pem")} -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64`]).toString().trim();
++  try {
++    delete process.env.STOCK_MCP_PROXY_CA;
++    assert.throws(() => proxySpkiHash());
++    process.env.STOCK_MCP_PROXY_CA = join(dir, "c.pem");
++    assert.equal(proxySpkiHash(), expected);
++  } finally {
++    if (saved === undefined) delete process.env.STOCK_MCP_PROXY_CA;
++    else process.env.STOCK_MCP_PROXY_CA = saved;
 +  }
 +});

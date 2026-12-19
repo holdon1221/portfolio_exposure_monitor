@@ -110,3 +110,27 @@ def test_invalid_policies_rejected(bad):
 def test_shipped_policies_parse(name):
     rules = parse_policy((ROOT / "deploy/oh-my-stock-mcp/policy" / f"{name}.json").read_text())
     assert rules and all(r.port == 443 for r in rules)
+
+
+def test_exceptions_fail_closed(monkeypatch):
+    import portfolio_monitor.adapters.egress_proxy as mod
+
+    def boom(*args, **kwargs):
+        raise ValueError("bad target")
+
+    monkeypatch.setattr(mod, "request_allowed", boom)
+    monkeypatch.setattr(mod, "host_allowed", boom)
+    a = addon()
+    f = flow()
+    a.requestheaders(f)
+    c = flow(method="CONNECT", path="")
+    a.http_connect(c)
+    assert f.response.status_code == 403 and c.response.status_code == 403
+
+
+def test_raw_tcp_and_udp_are_killed():
+    for make in (tflow.ttcpflow, tflow.tudpflow):
+        f = make()
+        hook = EgressPolicy().tcp_start if make is tflow.ttcpflow else EgressPolicy().udp_start
+        hook(f)
+        assert f.error is not None
