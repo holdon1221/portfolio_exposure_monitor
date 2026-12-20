@@ -18,6 +18,7 @@ CREATE TABLE nav_history_compacted (
     usd_first_at TEXT,
     usd_last_at TEXT,
     usd_quality TEXT CHECK (usd_quality IS NULL OR usd_quality IN ('exact', 'proxy', 'stale')),
+    minutes INTEGER CHECK (minutes IS NULL OR minutes BETWEEN 1 AND 31),
     PRIMARY KEY (bucket, span_minutes)
 );
 
