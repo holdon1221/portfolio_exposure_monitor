@@ -6,7 +6,7 @@ const STALE_SNAPSHOT_MS = 3 * 60 * 1000;
 const state = {
   authenticated: false, view: "overview", latest: null, currency: "KRW", timer: null, charts: {},
   controller: null, account: null, etf: null, etfOffset: 0, parentClass: null, open: new Set(), period: null, seq: 0,
-  events: [],
+  events: [], generation: 0, inflight: false,
 };
 const $ = (id) => document.getElementById(id);
 
@@ -22,25 +22,29 @@ function el(tag, attrs = {}, ...children) {
 }
 
 class AuthError extends Error {}
+class Superseded extends Error {}
 
-async function api(path) {
+async function api(path, guarded = true) {
+  const generation = state.generation;
   const response = await fetch(path, { credentials: "same-origin", cache: "no-store", signal: state.controller.signal });
   if (response.status === 401) {
     endSession();
     throw new AuthError("login required");
   }
   if (!response.ok) throw new Error(`${path} ${response.status}`);
-  return response.json();
+  const body = await response.json();
+  if (guarded && generation !== state.generation) throw new Superseded(path);
+  return body;
 }
 
-function money(value, rate) {
+function money(value, rate, currency = state.currency) {
   if (value === null || value === undefined) return "자료 없음";
   let n = Number(value);
-  if (state.currency === "USD") {
+  if (currency === "USD") {
     if (!rate) return "USD 환율 없음";
     n /= Number(rate);
   }
-  return `${state.currency} ${n.toLocaleString("ko-KR", { maximumFractionDigits: state.currency === "USD" ? 2 : 0 })}`;
+  return `${currency} ${n.toLocaleString("ko-KR", { maximumFractionDigits: currency === "USD" ? 2 : 0 })}`;
 }
 
 const pct = (v) => (v === null || v === undefined ? "정의되지 않음" : `${Number(v).toFixed(2)}%`);
@@ -53,7 +57,10 @@ function chart(id) {
   if (!window.echarts) return null;
   const node = $(id);
   const existing = state.charts[id];
-  if (existing && existing.getDom() === node) return existing;
+  if (existing && existing.getDom() === node) {
+    existing.resize();
+    return existing;
+  }
   if (existing) existing.dispose();
   state.charts[id] = echarts.init(node, "dark");
   return state.charts[id];
@@ -300,7 +307,7 @@ async function positions() {
     $("positions").replaceChildren(el("h3", {}, account.label), el("p", { class: "muted" },
       `포지션 기준 ${data.positions_as_of} · NAV ${data.nav_quality} · 현금 ${cash} (${data.cash_quality})`), table);
   } catch (error) {
-    if (!(error instanceof AuthError) && seq === state.seq) {
+    if (!(error instanceof AuthError) && !(error instanceof Superseded) && seq === state.seq) {
       $("positions").replaceChildren(el("h3", {}, account.label), errorBox(error));
     }
   }
@@ -357,43 +364,167 @@ async function holdings() {
       + ` · 확보 ${v.retrieved_at} · 커버리지 ${v.coverage ?? "—"} · 레버리지 ${e.leverage ?? "없음"}`),
     el("h4", {}, "리밸런싱"), related.length ? eventList : el("p", { class: "muted" }, "추적 중인 이벤트 없음"), table, pager);
   } catch (error) {
-    if (!(error instanceof AuthError) && seq === state.seq) {
+    if (!(error instanceof AuthError) && !(error instanceof Superseded) && seq === state.seq) {
       $("holdings").replaceChildren(el("h3", {}, e.symbol), errorBox(error));
     }
   }
 }
 
+const MINUTES = { "1m": 1, "5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440, "1w": 10080 };
+const MAX_BARS = 1500;
+const MIN_SLOT_PX = 6;
+const utc = (s) => (s ? `${s.slice(0, 10)} ${s.slice(11, 16)}` : "—");
+
+function candleWindow(c, data) {
+  const span = Date.parse(data.to) - Date.parse(data.from);
+  const bar = data.bars.length ? Date.parse(data.bars[0].end) - Date.parse(data.bars[0].start) : span;
+  const plot = c.getWidth() * 0.86;
+  const visible = Math.min(span, Math.floor(plot / MIN_SLOT_PX) * bar);
+  return { bar, visible, span, width: (b0, b1) => Math.min(24, Math.max(3, Math.floor(plot * (bar / (b1 - b0)) * 0.7))) };
+}
+
+const windowText = (a, b) => `화면 표시 ${utc(new Date(a).toISOString())} ~ ${utc(new Date(b).toISOString())} UTC`;
+let historyZoom = null;
+const selectionKey = () => `${$("range").value}|${$("interval").value}|${state.currency}`;
+
+function currentWindow() {
+  const z = chart("history-chart")?.getOption().dataZoom?.[0];
+  return z ? windowText(z.startValue, z.endValue) : "";
+}
+
+function drawCandles(id, data, key) {
+  const c = chart(id);
+  if (!c) return null;
+  const currency = state.currency;
+  const usd = currency === "USD";
+  const rate = usd ? "1" : null;
+  const bars = data.bars.map((b) => (usd ? (b.usd ? { ...b, ...b.usd } : null) : b)).filter((b) => b);
+  const value = (v) => convert(v, rate);
+  const from = Date.parse(data.from);
+  const to = Date.parse(data.to);
+  const ohlc = bars.map((b) => {
+    const mid = (Math.max(from, Date.parse(b.start)) + Math.min(to, Date.parse(b.end))) / 2;
+    const item = { value: [mid, value(b.open), value(b.close), value(b.low), value(b.high)] };
+    if (!b.closed) item.itemStyle = { opacity: 0.5, borderType: "dashed" };
+    return item;
+  });
+  const w = candleWindow(c, data);
+  const zoomed = w.visible < w.span;
+  const anchor = bars.length ? Math.min(to, Date.parse(bars[bars.length - 1].end)) : to;
+  let zs = Math.max(from, anchor - w.visible);
+  let ze = Math.min(to, zs + w.visible);
+  if (zoomed && historyZoom) ({ start: zs, end: ze } = historyZoom);
+  const zoom = zoomed ? [{ type: "inside", startValue: zs, endValue: ze },
+    { type: "slider", startValue: zs, endValue: ze, height: 16, bottom: 4, labelFormatter: () => "" }] : [];
+  c.setOption({
+    useUTC: true, animation: false, grid: { left: 8, right: 8, top: 12, bottom: zoomed ? 40 : 8, containLabel: true },
+    tooltip: {
+      trigger: "axis", axisPointer: { type: "cross" },
+      formatter: (items) => {
+        const b = bars[items[0].dataIndex];
+        return [`${utc(b.start)} ~ ${utc(b.end)} UTC${b.closed ? "" : " (진행 중)"}`, `시가 ${money(b.open, rate, currency)}`,
+          `고가 ${money(b.high, rate, currency)}`, `저가 ${money(b.low, rate, currency)}`, `종가 ${money(b.close, rate, currency)}`,
+          `관측 ${b.samples}회 (${utc(b.first_at)} ~ ${utc(b.last_at)} UTC) · 품질 ${b.quality}`].join("<br>");
+      },
+    },
+    dataZoom: zoom,
+    xAxis: { type: "time", min: data.from, max: data.to },
+    yAxis: { type: "value", scale: true, position: "right", splitLine: { lineStyle: { color: "#1f2a3c" } },
+      axisLabel: { formatter: (v) => v.toLocaleString("ko-KR", { notation: "compact", maximumFractionDigits: 3 }) } },
+    series: [{ name: "NAV", type: "candlestick", large: false, barWidth: w.width(zs, ze),
+      encode: { x: 0, y: [1, 2, 3, 4] }, data: ohlc,
+      itemStyle: { color: "#e5484d", color0: "#3b82f6", borderColor: "#e5484d", borderColor0: "#3b82f6" } }],
+  }, true);
+  c.off("datazoom");
+  c.on("datazoom", () => {
+    const z = c.getOption().dataZoom[0];
+    if (!z || key !== selectionKey()) return;
+    historyZoom = { key, start: z.startValue, end: z.endValue };
+    c.setOption({ series: [{ barWidth: w.width(z.startValue, z.endValue) }] });
+    const label = $("history-window");
+    if (label) label.textContent = windowText(z.startValue, z.endValue);
+  });
+  return { shown: bars.length, open: bars.filter((b) => !b.closed).length, zoomed, currency };
+}
+
+let historyRequest = 0;
+let cashFlow = null;
+
+function cashFlowLine(key, start, end) {
+  if (!cashFlow || cashFlow.key !== key || cashFlow.failed) {
+    const entry = cashFlow = { key, text: null, failed: false };
+    const since = new Date(Math.max(start.getTime(), end.getTime() - 365 * 86400000));
+    api(`/v1/portfolio/history?from=${since.toISOString()}&to=${end.toISOString()}&resolution=1d`, false).then((hist) => {
+      entry.text = hist.cash_flows_complete ? "현금흐름 조정 수익률/MDD를 계산할 수 있습니다."
+        : `현금흐름 조정 수익률/MDD 미표시: ${hist.metrics_reason}`;
+    }, (error) => {
+      entry.failed = true;
+      entry.text = error instanceof AuthError ? "" : "현금흐름 지표를 불러오지 못했습니다.";
+    }).then(() => {
+      const line = $("history-metrics");
+      if (cashFlow === entry && line) line.textContent = entry.text;
+    });
+  }
+  return el("p", { class: "muted", id: "history-metrics" }, cashFlow.text ?? "현금흐름 조정 수익률/MDD 확인 중");
+}
+
 async function history() {
+  const request = ++historyRequest;
   const days = Number($("range").value);
+  const interval = $("interval").value;
+  const key = selectionKey();
+  if (historyZoom && historyZoom.key !== key) historyZoom = null;
   const end = new Date();
   const start = new Date(end.getTime() - days * 86400000);
-  const resolution = days <= 1 ? "1m" : days <= 7 ? "15m" : days <= 30 ? "1h" : "1d";
-  const hist = await api(`/v1/portfolio/history?from=${start.toISOString()}&to=${end.toISOString()}&resolution=${resolution}`);
-  drawNav("history-chart", hist);
-  const partial = hist.points.filter((p) => p.completeness === "partial").length;
-  $("history-notes").replaceChildren(
-    el("p", { class: "muted" }, `공백 구간 ${hist.gaps.length}개 · 부분 NAV 점 ${partial}개`),
-    el("p", { class: "muted" }, hist.cash_flows_complete
-      ? "현금흐름 조정 수익률/MDD를 계산할 수 있습니다."
-      : `현금흐름 조정 수익률/MDD 미표시: ${hist.metrics_reason}`));
+  const expected = MINUTES[interval] ? Math.ceil(days * 1440 / MINUTES[interval]) : 0;
+  if (expected > MAX_BARS) {
+    chart("history-chart")?.clear();
+    $("history-notes").replaceChildren(el("p", { class: "error" },
+      `${$("range").selectedOptions[0].text} 기간의 ${$("interval").selectedOptions[0].text} 봉은 약 ${expected.toLocaleString("ko-KR")}개로 `
+      + `표시 한도 ${MAX_BARS.toLocaleString("ko-KR")}개를 넘습니다. 더 긴 봉 단위나 더 짧은 기간을 선택하세요.`));
+    return;
+  }
+  const data = await api(`/v1/portfolio/ohlc?from=${start.toISOString()}&to=${end.toISOString()}&interval=${interval}`);
+  if (request !== historyRequest) return;
+  const drawn = drawCandles("history-chart", data, key);
+  const open = drawn ? drawn.open : 0;
+  const noRate = drawn && drawn.currency === "USD"
+    ? data.bars.reduce((n, b) => n + b.samples - (b.usd ? b.usd.samples : 0), 0) : 0;
+  const notes = [`${utc(data.from)} ~ ${utc(data.to)} UTC · 봉 ${drawn ? drawn.shown : 0}개`
+    + (open ? ` (진행 중 ${open}개, 점선)` : "")];
+  if (!data.earliest) notes.push("기록된 NAV가 없습니다");
+  else if (Date.parse(data.earliest) > Date.parse(data.from)) notes.push(`기록은 ${utc(data.earliest)} UTC부터 있어 선택 기간 중 일부만 표시`);
+  if (data.excluded_minutes) notes.push(`계좌 누락 등으로 전체 NAV를 확인할 수 없는 ${data.excluded_minutes.toLocaleString("ko-KR")}분 제외`);
+  if (noRate) notes.push(`환율이 없는 ${noRate.toLocaleString("ko-KR")}분은 USD 봉에서 제외`);
+  if (data.coarser_rows_omitted) notes.push(`5분으로 압축된 구간 ${data.coarser_rows_omitted}개는 1분 봉에서 제외`);
+  $("history-notes").replaceChildren(el("p", { class: "muted" }, notes.join(" · ")),
+    drawn && drawn.zoomed ? el("p", { class: "muted" }, el("span", { id: "history-window" }, currentWindow()),
+      " — 봉이 많아 일부 구간만 표시, 아래 슬라이더나 드래그로 전체 기간 이동") : "",
+    cashFlowLine(key, start, end));
 }
 
 const views = { overview, exposure, accounts, etf, history };
 
-async function refresh() {
-  if (!state.authenticated) return;
+async function refresh(poll = false) {
+  if (!state.authenticated || (poll === true && state.inflight)) return;
+  const generation = ++state.generation;
+  historyRequest += 1;
+  state.inflight = true;
   try {
     state.latest = await api("/v1/portfolio/latest");
     await views[state.view]();
-    banners(false);
+    if (generation === state.generation) banners(false);
   } catch (error) {
-    if (!(error instanceof AuthError) && error.name !== "AbortError") banners(true);
+    if (generation === state.generation && !(error instanceof AuthError) && !(error instanceof Superseded)
+      && error.name !== "AbortError") banners(true);
+  } finally {
+    if (generation === state.generation) state.inflight = false;
   }
 }
 
 function schedule() {
   clearInterval(state.timer);
-  state.timer = state.authenticated && document.visibilityState === "visible" ? setInterval(refresh, 10000) : null;
+  state.timer = state.authenticated && document.visibilityState === "visible" ? setInterval(() => refresh(true), 10000) : null;
 }
 
 function clearData() {
@@ -404,6 +535,7 @@ function clearData() {
   state.open = new Set();
   state.period = null;
   state.events = [];
+  cashFlow = null;
   state.seq += 1;
   $("account").replaceChildren(el("option", { value: "*" }, "전체 계좌"));
   for (const c of Object.values(state.charts)) c.dispose();
@@ -465,12 +597,23 @@ for (const button of document.querySelectorAll("nav button")) {
 }
 $("level").addEventListener("change", () => { state.period = null; state.parentClass = null; refresh(); });
 $("account").addEventListener("change", () => { state.period = null; refresh(); });
-for (const id of ["measure", "at", "range"]) $(id).addEventListener("change", refresh);
-$("currency").addEventListener("change", () => { state.currency = $("currency").value; refresh(); });
+for (const id of ["measure", "at"]) $(id).addEventListener("change", () => refresh());
+function selectionChanged() {
+  state.currency = $("currency").value;
+  historyZoom = null;
+  cashFlow = null;
+  refresh();
+}
+for (const id of ["range", "interval", "currency"]) $(id).addEventListener("change", selectionChanged);
 document.addEventListener("visibilitychange", () => { schedule(); if (document.visibilityState === "visible") refresh(); });
-window.addEventListener("online", refresh);
+window.addEventListener("online", () => refresh());
 window.addEventListener("offline", () => banners(true));
-window.addEventListener("resize", () => Object.values(state.charts).forEach((c) => c.resize()));
+let resizeTimer = null;
+window.addEventListener("resize", () => {
+  Object.values(state.charts).forEach((c) => c.resize());
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(refresh, 300);
+});
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
 state.controller = new AbortController();
 start();

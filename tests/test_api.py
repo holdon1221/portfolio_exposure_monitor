@@ -303,6 +303,65 @@ def test_share_denominators_require_positive_nav():
     assert d["nav"] is None and d["gross"] is None and d["nav_ratios_defined"] is False
 
 
+def test_ohlc_skips_partial_minutes_and_validates(client):
+    login(client)
+    r = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:00:00Z", "to": "2026-12-01T00:03:00Z",
+                                                  "interval": "1m"})
+    bars = r.json()["bars"]
+    assert [b["start"][11:16] for b in bars] == ["00:00", "00:02"]
+    r = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:01:00Z", "to": "2026-12-01T00:02:00Z",
+                                                  "interval": "1h"})
+    body = r.json()
+    assert body["from"].startswith("2026-12-01T00:01") and body["to"].startswith("2026-12-01T00:02")
+    assert body["bars"] == [] and body["excluded_minutes"] == 1
+    r = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:00:00Z", "to": "2026-12-01T00:03:00Z",
+                                                  "interval": "1h"})
+    body = r.json()
+    bar = body["bars"][0]
+    assert body["from"].startswith("2026-12-01T00:00") and body["to"].startswith("2026-12-01T00:03")
+    assert bar["start"].startswith("2026-12-01T00:00") and bar["end"].startswith("2026-12-01T01:00")
+    assert bar["samples"] == 2 and bar["low"] == bar["open"] and D(bar["close"]) - D(bar["open"]) == 2
+    assert body["excluded_minutes"] == 1 and body["earliest"].startswith("2026-12-01T00:00")
+    late = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:02:00Z", "to": "2026-12-01T00:03:00Z",
+                                                     "interval": "1y"}).json()
+    assert [b["samples"] for b in late["bars"]] == [1] and late["bars"][0]["open"] == late["bars"][0]["close"]
+    day = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:00:00Z", "to": "2026-12-02T00:00:00Z",
+                                                    "interval": "1m"})
+    assert day.status_code == 200 and len(day.json()["bars"]) == 2 and day.json()["excluded_minutes"] == 1
+    for params in ({"from": "2026-12-01T00:00:00Z", "to": "2026-12-03T00:00:00Z", "interval": "1m"},
+                   {"from": "2025-01-01T00:00:00Z", "to": "2026-12-01T00:00:00Z", "interval": "1h"},
+                   {"from": "2026-12-01T00:00:00Z", "to": "2026-12-01T00:03:00Z", "interval": "2h"}):
+        assert client.get("/v1/portfolio/ohlc", params=params).status_code in (400, 422)
+    assert client.get("/v1/portfolio/ohlc", params={"from": "2017-01-01T00:00:00Z", "to": "2026-12-01T00:00:00Z",
+                                                     "interval": "1y"}).status_code == 200
+
+
+def test_ohlc_reads_one_snapshot(client, monkeypatch, tmp_path):
+    import portfolio_monitor.api as api_module
+
+    original = api_module._common
+
+    def read_then_write(conn):
+        result = original(conn)
+        writer = connect(tmp_path / "m.db")
+        writer.execute("""INSERT INTO portfolio_snapshots (minute, revision, kind, valuation_at, knowledge_at, computed_at,
+            inputs_sha256, nav_quality, completeness, missing_accounts, stale_sources, calculation_version)
+            VALUES ('2026-12-01T00:04:00.000000Z', 0, 'timely', 'x', 'x', 'x', 'x', 'partial', 'partial', '[]', '[]',
+            'test')""")
+        writer.close()
+        return result
+
+    login(client)
+    monkeypatch.setattr(api_module, "_common", read_then_write)
+    body = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:00:00Z", "to": "2026-12-01T01:00:00Z",
+                                                     "interval": "1h"}).json()
+    assert body["excluded_minutes"] == 1
+    monkeypatch.setattr(api_module, "_common", original)
+    after = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:00:00Z", "to": "2026-12-01T01:00:00Z",
+                                                      "interval": "1h"}).json()
+    assert after["excluded_minutes"] == 2
+
+
 def test_category_level_cash_total_and_history(client):
     login(client)
     body = client.get("/v1/exposures", params={"level": "category"}).json()
