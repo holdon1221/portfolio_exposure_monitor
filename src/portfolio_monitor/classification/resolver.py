@@ -15,7 +15,7 @@ from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.db import write_tx
 
 STABLECOIN_CODES = frozenset({"USDT", "USDC", "DAI", "FDUSD", "TUSD", "USDE", "PYUSD", "USDP", "USDD", "USD1",
-                              "RLUSD"})
+                              "RLUSD", "USDG"})
 FIAT_CODES = frozenset({"KRW", "USD", "EUR", "JPY", "GBP", "CNY", "HKD", "SGD", "AUD", "CAD", "CHF"})
 ASSET_CLASSES = frozenset({EQUITY, OTHER, "Fixed Income", "Commodities"})
 DEFAULT_OVERRIDES = Path(__file__).with_name("overrides.toml")
