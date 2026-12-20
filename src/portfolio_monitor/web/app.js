@@ -193,7 +193,7 @@ async function drawPeriod() {
     to: end.toISOString(), resolution: "1h" });
   const data = await api(`/v1/exposures/history?${params}`);
   $("exposure-period").hidden = false;
-  $("exposure-period-title").textContent = `${ko(p.key)} · 7일 Gross/Net`;
+  $("exposure-period-title").textContent = `${ko(p.key, p.level)} · 7일 Gross/Net`;
   const c = chart("exposure-period-chart");
   if (!c) return;
   const pick = (field) => data.points.map((x) => [x.as_of, x.bucket ? convert(x.bucket[field], x.usd_krw) : null]);
@@ -209,14 +209,14 @@ async function exposure() {
   const data = await api(`/v1/exposures?${params}`);
   const rate = data.usd_krw;
   const rows = data.buckets.filter((r) => inScope(r, data.level));
-  const scope = [state.parentClass, state.parent].filter(Boolean).map(ko).join(" · ");
+  const scope = [state.parentClass, state.parent].filter(Boolean).map((s) => ko(s)).join(" · ");
   $("exposure-path").replaceChildren(scope ? el("button", { class: "link", type: "button",
     onclick: () => { state.parent = null; state.parentClass = null; refresh(); } }, `필터: ${scope} ✕`) : "필터 없음");
   const c = chart("exposure-chart");
   if (c) {
     const top = rows.slice(0, 20);
     c.setOption({ tooltip: {}, grid: { left: 150 }, xAxis: { type: "value" },
-      yAxis: { type: "category", inverse: true, data: top.map((r) => ko(r.label)) },
+      yAxis: { type: "category", inverse: true, data: top.map((r) => ko(r.label, data.level)) },
       series: [{ type: "bar", data: top.map((r) => convert(r.value, rate)) }] }, true);
   }
   const table = el("table", {}, el("tr", {}, el("th", {}, "항목"), el("th", {}, "Long"), el("th", {}, "Short"),
@@ -224,7 +224,7 @@ async function exposure() {
     el("th", {}, "품질"), el("th", {}, "")));
   for (const r of rows) {
     table.append(el("tr", {},
-      el("td", {}, el("button", { class: "link", type: "button", onclick: () => drill(r) }, ko(r.label))),
+      el("td", {}, el("button", { class: "link", type: "button", onclick: () => drill(r) }, ko(r.label, data.level))),
       el("td", {}, money(r.long, rate)), el("td", {}, money(r.short, rate)), el("td", {}, money(r.net, rate)),
       el("td", {}, money(r.gross, rate)), el("td", {}, pct(r[`${data.measure}_pct`])),
       el("td", {}, pct(r.share_of_gross_pct)), el("td", {}, badge(r.quality)),

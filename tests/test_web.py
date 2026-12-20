@@ -86,3 +86,16 @@ def test_korean_labels_cover_taxonomy_and_load_before_app():
     assert '"/labels.js"' in re.search(r"const ASSETS = \[(.*?)\];", (WEB / "sw.js").read_text(), re.S).group(1)
     for forbidden in ("innerHTML", "eval(", "localStorage"):
         assert forbidden not in labels
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_korean_labels_skip_entities_and_inherited_names():
+    script = (WEB / "labels.js").read_text() + """
+const out = [ko("Health Care > unspecified"), ko("Cash", "entity"), ko("Example > Equity", "entity"),
+             ko("constructor"), ko("toString > Health Care"), ko(null)];
+console.log(JSON.stringify(out));"""
+    result = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+    assert json.loads(result.stdout) == ["헬스케어 > 세부 미확인", "Cash", "Example > Equity", "constructor",
+                                         "toString > 헬스케어", None]
+    js = (WEB / "app.js").read_text()
+    assert "ko(r.label, data.level)" in js and "ko(p.key, p.level)" in js
