@@ -99,3 +99,8 @@ console.log(JSON.stringify(out));"""
                                          "toString > 헬스케어", None]
     js = (WEB / "app.js").read_text()
     assert "ko(r.label, data.level)" in js and "ko(p.key, p.level)" in js
+
+
+def test_currency_tables_label_the_selected_display_currency():
+    js = (WEB / "app.js").read_text()
+    assert 'state.currency === "USD" ? "USD 환산" : "원화 환산"' in js and "원화 환산\"]" not in js

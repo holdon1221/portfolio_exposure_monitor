@@ -69,7 +69,7 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
                                and leaf.classification.sector is None), ZERO)
     classified_abs = total_abs - unknown_abs - unclassified_equity
     return {
-        "currencies": {key: {**row, "pct_nav": _ratio(row["krw"], ratio_nav)}
+        "currencies": {key: {**row, "pct_nav": None if row["krw"] is None else _ratio(row["krw"], ratio_nav)}
                        for key, row in sorted((currencies or {}).items())},
         "currency_complete": currency_complete and nav_complete,
         "fx_legs": list(fx_legs),
