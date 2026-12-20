@@ -14,7 +14,6 @@ from portfolio_monitor.models import InstrumentKey
 DEFAULT_SIC_MAPPING = Path(__file__).with_name("sic_sectors.toml")
 LEVELS = ("sector", "industry_group", "industry", "sub_industry")
 CODE_RE = re.compile(r"\d{4}")
-CONFLICT = "conflicting_toss_sectors"
 
 
 def load_sic_mapping(taxonomy: Taxonomy, path: Path = DEFAULT_SIC_MAPPING) -> dict[str, tuple[str, ...]]:
@@ -55,7 +54,7 @@ def sic_rows(taxonomy: Taxonomy, problems: dict[InstrumentKey, str], candidates:
         if levels is None:
             continue
         evidence = {"sic": code, "toss_problem": reason}
-        if reason == CONFLICT:
+        if candidates.get(key):
             options = sorted(t for t in candidates.get(key, ()) if taxonomy.path(t)[:len(levels)] == levels)
             if not options:
                 continue

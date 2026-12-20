@@ -72,6 +72,7 @@ class SecClient:
                                          ("GET", ARCHIVE_RE, None), ("GET", COMPANIES_PATH, None)}, (WWW,),
                                    timeout=60, transport=transport)
         self._companies: dict[str, str] | None = None
+        self._malformed: set[str] = set()
         self._companies_at = 0.0
         self._companies_failed_at = -FAILURE_BACKOFF
         self.spacing = Spacing(MIN_INTERVAL)
@@ -116,15 +117,20 @@ class SecClient:
                 pairs = [(str(r["ticker"]).upper(), r["cik_str"]) for r in rows]
             except (ValueError, KeyError, TypeError, AttributeError):
                 raise SecError("unexpected company map format") from None
-            mapping = {t: f"{c:010d}" for t, c in pairs if isinstance(c, int) and not isinstance(c, bool)
-                       and 0 < c < 10 ** 10 and TICKER_RE.fullmatch(t)}
+            valid = [(t, c) for t, c in pairs if TICKER_RE.fullmatch(t)]
+            mapping = {t: f"{c:010d}" for t, c in valid if isinstance(c, int) and not isinstance(c, bool)
+                       and 0 < c < 10 ** 10}
             if not mapping:
                 raise SecError("company map has no valid entries")
             self._companies = mapping
+            self._malformed = {t for t, _ in valid} - set(mapping)
             self._companies_at = monotonic()
             self._companies_failed_at = -FAILURE_BACKOFF
-        symbol = ticker.upper()
-        return self._companies.get(symbol) or self._companies.get(symbol.replace(".", "-"))
+        symbols = (ticker.upper(), ticker.upper().replace(".", "-"))
+        found = next((self._companies[s] for s in symbols if s in self._companies), None)
+        if found is None and any(s in self._malformed for s in symbols):
+            raise SecError("malformed company map entry")
+        return found
 
     async def sic_for(self, cik: str) -> str | None:
         if not CIK_RE.fullmatch(cik):
