@@ -126,3 +126,19 @@ def test_upgrade_from_version_eight_keeps_rows_and_allows_compaction(tmp_path):
     write(c, CUT - timedelta(minutes=9), 110)
     assert compact_history(c, NOW)["minutes"] == 2
     c.close()
+
+
+def test_a_retry_never_overwrites_the_verified_backup(tmp_path):
+    from portfolio_monitor.storage.backup import BackupError
+    db = tmp_path / "monitor.db"
+    c = connect(db)
+    migrate(c)
+    write(c, CUT - timedelta(minutes=10), 100)
+    c.close()
+    key_path = tmp_path / "backup.key"
+    create_key(key_path)
+    first = compact_with_backup(db, tmp_path / "backups", load_key(key_path), NOW)
+    saved = (tmp_path / "backups" / first["backup"]).read_bytes()
+    with pytest.raises(BackupError):
+        compact_with_backup(db, tmp_path / "backups", load_key(key_path), NOW)
+    assert (tmp_path / "backups" / first["backup"]).read_bytes() == saved
