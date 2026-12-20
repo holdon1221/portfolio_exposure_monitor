@@ -39,7 +39,7 @@ EARLIEST = datetime(2000, 1, 1).astimezone()
 LATEST = datetime(2100, 1, 1).astimezone()
 MAX_RANGE = timedelta(days=366)
 MAX_CALENDAR_RANGE = timedelta(days=3660)
-MAX_BARS = 1000
+MAX_BARS = 1500
 ACCOUNT_KEY = r"^(\*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
 TOTAL_FIELDS = ("nav_krw", "usd_krw", "cash", "stablecoins", "long", "short", "net", "gross")
 LEVEL = "^(" + "|".join(DIMENSIONS) + ")$"
@@ -301,9 +301,13 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         rows = conn.execute("SELECT * FROM nav_history WHERE bucket >= ? AND bucket < ? ORDER BY bucket",
                             (iso(a), iso(b))).fetchall()
         bars, omitted = build_bars(rows, interval, utc_now())
+        minutes = conn.execute("SELECT COUNT(DISTINCT minute) FROM portfolio_snapshots WHERE minute >= ? AND minute < ?",
+                               (iso(a), iso(b))).fetchone()[0]
+        earliest = conn.execute("SELECT MIN(bucket) FROM nav_history").fetchone()[0]
         return jsonable({**_common(conn), "from": iso(a), "to": iso(b), "interval": interval,
                          "last_bar_at": bars[-1]["last_at"] if bars else None, "bars": bars,
-                         "coarser_rows_omitted": omitted})
+                         "coarser_rows_omitted": omitted, "earliest": earliest,
+                         "excluded_minutes": max(0, minutes - sum(r["samples"] for r in rows))})
 
     @app.get("/v1/exposures", dependencies=[Depends(user)])
     def exposures(level: str = Query("sector", pattern=LEVEL), account: str = Query("*", pattern=ACCOUNT_KEY),
