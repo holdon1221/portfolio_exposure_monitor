@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -16,7 +17,8 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from portfolio_monitor.adapters.common import ProviderError, ReadOnlyClient, Spacing
-from portfolio_monitor.etf.versions import BALANCING_KEYS, BALANCING_SUFFIX, UNMAPPED, Holding, Parsed, RegistryEntry, store_version
+from portfolio_monitor.etf.versions import BALANCING_KEYS, BALANCING_SUFFIX, INDEX_SWAP, UNMAPPED, Holding, Parsed, \
+    RegistryEntry, store_version
 from portfolio_monitor.market.feeds import Session
 from portfolio_monitor.models import InstrumentKey, iso, parse_iso
 
@@ -35,10 +37,13 @@ MIN_INTERVAL = 0.25
 TICKER_MAP_AGE = 86400
 FAILURE_BACKOFF = 600
 ATOM = "{http://www.w3.org/2005/Atom}"
-CASH_CATEGORIES = ("STIV",)
+CASH_CATEGORIES = ("STIV", "RA")
 DERIVATIVE_CATEGORIES = ("DCO", "DCR", "DE", "DFE", "DIR", "DO")
 NEW_YORK = ZoneInfo("America/New_York")
 MAX_OTHER_ASSETS = Decimal("0.05")
+PARSER_REVISION = "nport-3"
+FINANCING_RATES = frozenset({"FEDL01", "SOFR", "SOFRRATE", "OBFR01"})
+PLAIN = (False, None, None)
 TOTALS_TOLERANCE = Decimal("0.02")
 
 
@@ -205,6 +210,36 @@ def _notional(item: ET.Element) -> Decimal | None:
     return -abs(amount) if profile == "short" else abs(amount)
 
 
+def _index_swap(item: ET.Element) -> tuple[Decimal | None, str | None]:
+    amount, name, identifier = _index_swap_terms(item)
+    if amount is None:
+        return None, None
+    ref = hashlib.sha256(f"{identifier or ''}\x00{name}".encode()).hexdigest()[:16]
+    return amount, f"{ref} {name.replace('|', '/')[:100]}"
+
+
+def _index_swap_terms(item: ET.Element) -> tuple[Decimal | None, str | None, str | None]:
+    info = _child(item, "derivativeInfo")
+    swap = _child(info, "swapDeriv") if info is not None else None
+    ref = _child(swap, "descRefInstrmnt") if swap is not None else None
+    basket = _child(ref, "indexBasketInfo") if ref is not None else None
+    if basket is None:
+        return None, None, None
+    name, identifier = _text(basket, "indexName"), _text(basket, "indexIdentifier")
+    receive, pay = _child(swap, "floatingRecDesc"), _child(swap, "floatingPmntDesc")
+    amount, currency = _number(_text(swap, "notionalAmt")), _text(swap, "curCd")
+    if not name or receive is None or pay is None or amount is None or amount <= 0 or currency != "USD":
+        return None, None, None
+    if any(leg.get("fixedOrFloating") != "Floating" for leg in (receive, pay)):
+        return None, None, None
+    rates = [leg.get("floatingRtIndex") or "" for leg in (receive, pay)]
+    valid = all(r == "N/A" or r in FINANCING_RATES for r in rates)
+    if sorted(r == "N/A" for r in rates) != [False, True] or not valid:
+        return None, None, None
+    identifier = None if _placeholder(identifier) else identifier
+    return (amount if rates[1] != "N/A" else -amount), name, identifier
+
+
 def _placeholder(value: str | None) -> bool:
     return value is None or set(value) <= {"0"} or value.upper() in ("N/A", "NONE")
 
@@ -249,13 +284,18 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
         if derivative:
             kind = "derivative"
             if notional is None:
+                notional, index_name = _index_swap(item)
+                if notional is not None:
+                    name_prefix = INDEX_SWAP + index_name + " | "
+            if notional is None:
                 name_prefix = UNMAPPED
         else:
             kind = "cash" if category in CASH_CATEGORIES else \
                 "security" if instrument is not None or category in ("EC", "EP", "DBT", "ABS-O", "ABS-MBS") else "other"
-        name = ((name_prefix if derivative and notional is None and name_prefix else "")
+        name = ((name_prefix if derivative and name_prefix else "")
                 + (_text(item, "name") or "unnamed"))[:200]
-        known = notional is not None
+        known = (notional is not None, name_prefix if name_prefix.startswith(INDEX_SWAP) else None,
+                 notional < 0 if notional is not None and name_prefix.startswith(INDEX_SWAP) else None)
         key = (identity, kind, instrument, known) if identity else (f"{name[:40]}#{index}", kind, instrument, known)
         shares = instrument is not None and _text(item, "units") == "NS"
         row = merged.setdefault(key, {"value": Decimal(0), "notional": None, "name": name,
@@ -271,7 +311,7 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
             row["quantity"] += -abs(balance) if short else balance
     cash = _number(_text(fund, "cshNotRptdInCorD"))
     if cash:
-        merged[("cash-not-reported", "cash", None, False)] = {"value": cash, "notional": None, "quantity": None,
+        merged[("cash-not-reported", "cash", None, PLAIN)] = {"value": cash, "notional": None, "quantity": None,
                                                          "name": "Cash not reported in parts C or D"}
     total_assets, total_liabilities = _number(_text(fund, "totAssets")), _number(_text(fund, "totLiabs"))
     if total_assets is not None and total_liabilities is not None:
@@ -285,7 +325,7 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
             for key, amount, name in ((BALANCING_KEYS[0], other_assets, "Receivables and other assets"),
                                       (BALANCING_KEYS[1], -other_liabilities, "Payables and other liabilities")):
                 if amount:
-                    merged[(key, "cash", None, False)] = {"value": amount, "notional": None, "quantity": None,
+                    merged[(key, "cash", None, PLAIN)] = {"value": amount, "notional": None, "quantity": None,
                                                           "name": name + BALANCING_SUFFIX}
     holdings = []
     used: set[str] = set()
@@ -326,17 +366,20 @@ async def collect_one(conn: sqlite3.Connection, client: SecClient, key: Instrume
     if filing is None:
         return "not_found"
     url = document_url(filing)
-    known = conn.execute("""SELECT v.completeness FROM etf_versions v
+    known = conn.execute("""SELECT v.version_id, v.completeness, v.parser_revision FROM etf_versions v
                             JOIN instruments i ON i.instrument_id = v.etf_id
-                            WHERE i.kind = ? AND i.venue = ? AND i.symbol = ? AND v.source_url = ?
-                              AND v.origin = 'sec'
-                            ORDER BY v.recorded_at DESC LIMIT 1""", (key.kind, key.venue, key.symbol, url)).fetchone()
-    if known is not None and known["completeness"] != "failed":
-        status = "unchanged"
-        unmapped = conn.execute("""SELECT COUNT(*) AS n FROM etf_holdings h JOIN etf_versions v USING (version_id)
-                                   WHERE v.source_url = ? AND h.raw_name LIKE ?""",
-                                (url, UNMAPPED + "%")).fetchone()["n"]
-        return f"{status}; {unmapped} derivatives without mapped notional" if unmapped else status
+                            WHERE i.kind = ? AND i.venue = ? AND i.symbol = ? AND v.origin = 'sec'
+                              AND (v.source_url = ? OR v.version_id IN (SELECT r.version_id FROM etf_retrievals r
+                                                                         WHERE r.etf_id = v.etf_id
+                                                                           AND r.source_url = ?))
+                            ORDER BY v.recorded_at DESC, v.version_id DESC LIMIT 1""",
+                         (key.kind, key.venue, key.symbol, url, url)).fetchone()
+    if known is not None and known["parser_revision"] == PARSER_REVISION:
+        if known["completeness"] == "failed":
+            return "failed: unchanged"
+        unmapped = conn.execute("SELECT COUNT(*) FROM etf_holdings WHERE version_id = ? AND raw_name LIKE ?",
+                                (known["version_id"], UNMAPPED + "%")).fetchone()[0]
+        return f"unchanged; {unmapped} derivatives without mapped notional" if unmapped else "unchanged"
     found, parsed = parse_nport(await client.document(filing))
     if found != series:
         raise SecError("filing belongs to a different series")
@@ -346,6 +389,7 @@ async def collect_one(conn: sqlite3.Connection, client: SecClient, key: Instrume
            ORDER BY recorded_at DESC, version_id DESC""", (iso(now),))]
     parsed.effective_at, parsed.effective_basis = effective_for(parsed.as_of_date, calendars)
     parsed.origin = "sec"
+    parsed.parser_revision = PARSER_REVISION
     status = store_version(conn, key, parsed, url, now, [], now)[1]
     unmapped = sum(1 for h in parsed.holdings if h.raw_name and h.raw_name.startswith(UNMAPPED))
     return f"{status}; {unmapped} derivatives without mapped notional" if unmapped else status
