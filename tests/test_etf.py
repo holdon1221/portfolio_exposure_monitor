@@ -202,10 +202,9 @@ def test_derivatives_cash_partial_and_unresolved(conn):
     got = {(leaf.path[-1], leaf.classification.asset_class, leaf.reason): leaf.exposure for leaf in out.leaves}
     assert got == {("stock:US:AAA", "Equity", None): D(3000),
                    ("cash:USD", "Cash (ETF-internal)", None): D(1000),
-                   ("unresolved:ETF:SWAP", "Unknown data", "unclassified"): D(-5000),
                    ("unresolved:ETF:ZZZ", "Unknown data", "unclassified"): D(1000),
                    ("stock:US:FUND", "Unknown data", "holdings_incomplete"): D(4900)}
-    assert out.residuals == []
+    assert out.residuals == [] and out.unvalued == ["stock:US:FUND/unresolved:ETF:SWAP"]
 
 
 def test_full_source_has_no_uncovered_leaf(conn):
@@ -500,8 +499,8 @@ def test_index_swap_notional_counts_as_unknown_exposure_named_by_index(conn):
     out = expand("acct", FUND, D(1000), "exact", lambda k: EQ if k == A else None, composer(conn, {}, OPEN))
     got = {(leaf.path[-1], leaf.classification.asset_class): leaf.exposure for leaf in out.leaves}
     assert got[("stock:US:AAA", "Equity")] == D(300)
-    assert got[("index:SWAP:Synthetic Index [0123456789abcdef]", "Unknown data")] == D(1600)
-    assert out.unvalued == [] and out.residuals == []
+    assert ("index:SWAP:Synthetic Index [0123456789abcdef]", "Unknown data") not in got
+    assert out.unvalued == ["stock:US:FUND/index:SWAP:Synthetic Index [0123456789abcdef]"] and out.residuals == []
 
 
 
@@ -565,7 +564,7 @@ def test_three_times_fund_counts_physical_plus_swap_notional_once(conn):
     store(conn, parsed, T0)
     out = expand("acct", FUND, D(1000), "exact", lambda k: EQ if k == A else None, composer(conn, {}, OPEN))
     risk = sum(leaf.exposure for leaf in out.leaves if leaf.classification.asset_class != "Cash (ETF-internal)")
-    assert risk == D(3000) and out.unvalued == [] and out.residuals == []
+    assert risk == D(500) and len(out.unvalued) == 1 and out.residuals == []
 
 
 def test_regression_opposite_index_swaps_add_to_gross_not_cancel(conn):
@@ -580,7 +579,8 @@ def test_regression_opposite_index_swaps_add_to_gross_not_cancel(conn):
     store(conn, parsed, T0)
     out = expand("acct", FUND, D(1000), "exact", lambda k: EQ if k == A else None, composer(conn, {}, OPEN))
     totals = aggregate(out.leaves, D(1000), True)["totals"]
-    assert (totals["long"], totals["short"], totals["gross"], totals["net"]) == (D(2600), D(1600), D(4200), D(1000))
+    assert (totals["long"], totals["short"], totals["gross"], totals["net"]) == (D(1000), D(0), D(1000), D(1000))
+    assert len(out.unvalued) == 2
 
 
 def test_regression_cash_reclassification_across_parser_revisions_keeps_count_check_sane(conn):
