@@ -316,7 +316,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
             earliest = conn.execute("SELECT MIN(bucket) FROM nav_history").fetchone()[0]
             gaps = [dict(r) for r in conn.execute(
                 """SELECT from_minute, to_minute, reason FROM collection_gaps WHERE to_minute >= ? AND from_minute < ?
-                   ORDER BY from_minute LIMIT 1000""", (iso(a), iso(b)))]
+                   ORDER BY from_minute""", (iso(a), iso(b)))]
         finally:
             conn.execute("COMMIT")
         bars, omitted = build_bars(rows, interval, utc_now())
