@@ -340,6 +340,12 @@ async function holdings() {
   }
 }
 
+function candleWidth(c, data) {
+  const span = Date.parse(data.to) - Date.parse(data.from);
+  const bar = data.bars.length ? Date.parse(data.bars[0].end) - Date.parse(data.bars[0].start) : span;
+  return Math.max(1, Math.floor(c.getWidth() * 0.8 * (bar / span) * 0.7));
+}
+
 function drawCandles(id, data) {
   const c = chart(id);
   if (!c) return;
@@ -364,8 +370,8 @@ function drawCandles(id, data) {
           `표본 ${b.samples}개 · 품질 ${b.quality}`, `관측 ${b.first_at} ~ ${b.last_at}`].join("<br>");
       },
     },
-    xAxis: { type: "time" }, yAxis: { type: "value", scale: true },
-    series: [{ name: "NAV", type: "candlestick", large: false, barMaxWidth: 12, encode: { x: 0, y: [1, 2, 3, 4] }, data: ohlc,
+    xAxis: { type: "time", min: data.from, max: data.to }, yAxis: { type: "value", scale: true },
+    series: [{ name: "NAV", type: "candlestick", large: false, barWidth: candleWidth(c, data), encode: { x: 0, y: [1, 2, 3, 4] }, data: ohlc,
       itemStyle: { color: "#d63b3b", color0: "#2f6fdb", borderColor: "#d63b3b", borderColor0: "#2f6fdb" } }],
   }, true);
 }
