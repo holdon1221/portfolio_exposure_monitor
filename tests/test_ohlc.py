@@ -10,8 +10,9 @@ def t(*args):
     return datetime(*args, tzinfo=UTC)
 
 
-def row(bucket, o, h, low, c, n=1, span=1, quality="exact"):
-    return {"bucket": bucket.strftime("%Y-%m-%dT%H:%M:%S.000000Z"), "span_minutes": span, "open": str(o),
+def row(bucket, o, h, low, c, n=1, span=1, quality="exact", rate=None, usd=None):
+    return {"usd_krw": rate, "usd_open": usd and str(usd[0]), "usd_high": usd and str(usd[1]),
+            "usd_low": usd and str(usd[2]), "usd_close": usd and str(usd[3]), "usd_samples": usd[4] if usd else 0,"bucket": bucket.strftime("%Y-%m-%dT%H:%M:%S.000000Z"), "span_minutes": span, "open": str(o),
             "high": str(h), "low": str(low), "close": str(c), "first_at": bucket.isoformat(),
             "last_at": (bucket + timedelta(minutes=span - 1)).isoformat(), "samples": n, "quality": quality}
 
@@ -46,3 +47,16 @@ def test_compacted_rows_feed_coarser_bars_but_not_one_minute_bars():
     assert omitted == 0 and bars[0]["samples"] == 9 and (bars[0]["high"], bars[0]["low"], bars[0]["close"]) == (D(130), D(80), D(100))
     bars, _ = build_bars(rows, "1M", t(2026, 9, 15))
     assert bars[0]["start"][:10] == "2026-09-01" and not bars[0]["closed"]
+
+
+def test_usd_bars_use_each_minute_rate_and_skip_minutes_without_one():
+    rows = [row(t(2026, 12, 2, 0, 0), 1400, 1400, 1400, 1400, rate="1400"),
+            row(t(2026, 12, 2, 0, 1), 1500, 1500, 1500, 1500, rate="1500"),
+            row(t(2026, 12, 2, 0, 2), 700, 700, 700, 700),
+            row(t(2026, 12, 2, 0, 3), 2800, 2800, 2800, 2800, rate="1400"),
+            row(t(2026, 12, 2, 0, 5), 10, 20, 5, 15, n=5, span=5, usd=(D("0.5"), D(3), D("0.25"), D(1), 4))]
+    bars, _ = build_bars(rows, "1h", t(2026, 12, 3))
+    usd = bars[0]["usd"]
+    assert (usd["open"], usd["high"], usd["low"], usd["close"], usd["samples"]) == (D(1), D(3), D("0.25"), D(1), 7)
+    assert bars[0]["low"] == D(5) and bars[0]["samples"] == 9
+    assert build_bars(rows[2:3], "1m", t(2026, 12, 3))[0][0]["usd"] is None
