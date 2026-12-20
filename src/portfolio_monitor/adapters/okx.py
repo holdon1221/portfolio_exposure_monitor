@@ -257,6 +257,7 @@ class OkxAdapter:
             positions=positions,
             raw=raws,
             detail={
+                "crypto_exchange": True,
                 "valuation_ccy": VALUATION_CCY,
                 "valuation_components": parts,
                 "reconciliation": checks,

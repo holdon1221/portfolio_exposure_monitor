@@ -360,8 +360,9 @@ def test_unclassified_instrument_is_unknown_not_other():
 
 
 def test_liabilities_fiat_cash_and_crypto_short():
-    result = value_account(fetch([], cash={"KRW": D(1000)}, liabilities={"KRW": D(300), "ETH": D("0.5")}),
-                           Market({}, {"KRW": ONE, "ETH": D(6_000_000)}), classify, compose)
+    okx = fetch([], cash={"KRW": D(1000)}, liabilities={"KRW": D(300), "ETH": D("0.5")})
+    okx.detail["crypto_exchange"] = True
+    result = value_account(okx, Market({}, {"KRW": ONE, "ETH": D(6_000_000)}), classify, compose)
     agg = aggregate(result.leaves, result.nav_krw, True)
     assert agg["totals"]["cash"] == D(700)
     assert agg["dimensions"]["entity"]["ETH"]["short"] == D(3_000_000)
@@ -469,7 +470,7 @@ def test_currency_composition_uses_holding_currency_and_sums_to_nav():
 
 def test_futures_and_leverage_do_not_inflate_currency_totals():
     result = value_account(fetch([eth_swap("5")], cash={"USDT": D(100)}), market(), classify, compose)
-    assert set(result.currencies) == {"USDT|stablecoin"} and result.currencies["USDT|stablecoin"]["native"] == D(100)
+    assert set(result.currencies) == {"USDT|unknown"} and result.currencies["USDT|unknown"]["native"] == D(100)
 
 
 def test_explicit_fx_position_has_two_legs_and_counts_once_in_gross():
@@ -499,7 +500,7 @@ def test_regression_cash_and_liabilities_classify_like_holdings_and_keep_native_
                            Market({}, {"USDT": D(1400)}), classify, compose)
     rows = result.currencies
     assert rows["NZD|fiat"]["native"] == D(10) and rows["NZD|fiat"]["krw"] is None
-    assert rows["USDT|stablecoin"]["peg"] == "USD" and rows["USDT|stablecoin"]["native"] == D(3)
+    assert rows["USDT|unknown"]["native"] == D(3) and rows["USDT|unknown"]["currency_kind"] is None
     assert not result.currency_complete
 
 
@@ -578,8 +579,9 @@ def test_regression_token_attribution_requires_a_token_valuation():
 
 
 def test_regression_cash_and_liabilities_share_one_currency_rule():
-    result = value_account(fetch([], cash={"NZD": D(10)}, liabilities={"NZD": D(2), "BTC": D("0.001")}),
-                           Market({}, {"KRW": ONE}), classify, compose)
+    okx = fetch([], cash={"NZD": D(10)}, liabilities={"NZD": D(2), "BTC": D("0.001")})
+    okx.detail["crypto_exchange"] = True
+    result = value_account(okx, Market({}, {"KRW": ONE}), classify, compose)
     assert result.currencies["NZD|fiat"]["native"] == D(8) and "NZD|crypto" not in result.currencies
     assert result.currencies["BTC|crypto"]["native"] == D("-0.001")
 
@@ -615,3 +617,33 @@ def test_regression_currency_metadata_on_every_row_and_leg_and_version_bump():
     legs = {leg["currency"]: leg for leg in result.fx_legs}
     assert legs["CNH"]["currency_kind"] is None and legs["XDR"]["currency_kind"] is None
     assert CALCULATION_VERSION == "calc-2026.2"
+
+
+def test_regression_unknown_and_untyped_currencies_are_incomplete_not_guessed():
+    result = value_account(fetch([], cash={"XCG": D(10), "USDT": D(5)}, liabilities={"XCG": D(2)}),
+                           Market({}, {"KRW": ONE, "XCG": D(800), "USDT": D(1400)}), classify, compose)
+    rows = result.currencies
+    assert rows["XCG|unknown"]["currency_kind"] is None and rows["USDT|unknown"]["currency_kind"] is None
+    assert "XCG|crypto" not in rows and not result.currency_complete
+    fx = Position("fx:x", K("fx", "BROKER", "USDXCG"), D(10), "USD", D(2))
+    legs = value_account(fetch([fx], cash={"KRW": D(0)}), Market({}, {"KRW": ONE, "USD": D(1400), "XCG": D(700)}),
+                         classify, compose)
+    assert not legs.currency_complete
+    okx = fetch([], liabilities={"ETH": D("0.5")})
+    okx.detail["crypto_exchange"] = True
+    crypto = value_account(okx, Market({}, {"ETH": D(6_000_000)}), classify, compose)
+    assert crypto.currencies["ETH|crypto"]["currency_kind"] == "crypto"
+
+
+def test_regression_aliases_take_precedence_consistently():
+    from portfolio_monitor.classification.resolver import rule_classification
+    from portfolio_monitor.models import CURRENCIES, configure_currencies
+    saved = (tuple(CURRENCIES["fiat"]), dict(CURRENCIES["aliases"]))
+    try:
+        configure_currencies(("KRW", "USD"), {"USDT": "USD"})
+        assert rule_classification(K("asset", "CRYPTO", "USDT")).asset_class == "Cash"
+        result = value_account(fetch([], cash={"USDT": D(5)}), Market({}, {"USDT": D(1400)}), rule_classification,
+                               compose)
+        assert result.currencies["USDT|fiat"]["iso"] == "USD"
+    finally:
+        configure_currencies(*saved)

@@ -27,10 +27,10 @@ def rule_classification(key: InstrumentKey) -> Classification | None:
         return Classification(CASH, entity=f"cash:{key.symbol}")
     if key.kind == "asset" and key.venue == "CRYPTO":
         code = key.symbol.upper()
-        if code in STABLECOIN_CODES:
-            return Classification(STABLECOINS, entity=code)
         if fiat_code(code):
             return Classification(CASH, entity=f"cash:{code}")
+        if code in STABLECOIN_CODES:
+            return Classification(STABLECOINS, entity=code)
         return Classification(CRYPTO, entity=code)
     return None
 
