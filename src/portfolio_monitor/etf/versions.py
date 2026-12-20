@@ -26,6 +26,7 @@ COUNT_DROP_LIMIT = Decimal("0.2")
 JUMP_LOW, JUMP_HIGH = Decimal("0.5"), Decimal(2)
 MAX_DEPTH = 5
 UNMAPPED = "[notional not mapped] "
+INDEX_SWAP = "[index swap] "
 BALANCING_KEYS = ("other-assets", "other-liabilities")
 BALANCING_SUFFIX = " not itemized (fund totals)"
 DEFAULT_REGISTRY = Path(__file__).with_name("registry.toml")
@@ -62,6 +63,7 @@ class Parsed:
     effective_at: datetime | None = None
     effective_basis: str = "source"
     origin: str = "manual"
+    parser_revision: str | None = None
 
 
 @dataclass(frozen=True)
@@ -121,11 +123,13 @@ def _key_text(key: InstrumentKey | None) -> str | None:
 def _digest(parsed: Parsed) -> str:
     rows = sorted(dumps([h.component_key, h.kind, _key_text(h.instrument), _text(h.quantity), _text(h.weight),
                          _text(h.market_value), _text(h.notional), _text(h.price), h.currency, _text(h.fx_rate)]
-                        + (["unmapped"] if h.raw_name and h.raw_name.startswith(UNMAPPED) else []))
+                        + (["unmapped"] if h.raw_name and h.raw_name.startswith(UNMAPPED) else [])
+                        + ([h.raw_name.split(" | ")[0]] if h.raw_name and h.raw_name.startswith(INDEX_SWAP) else []))
                   for h in parsed.holdings)
     head = [parsed.as_of_date.isoformat(), parsed.source_kind, _text(parsed.fund_net_assets),
             _text(parsed.shares_outstanding), _text(parsed.fund_close), parsed.currency, _text(parsed.multiple),
-            iso(parsed.effective_at) if parsed.effective_at else None]
+            iso(parsed.effective_at) if parsed.effective_at else None] + \
+        ([parsed.parser_revision] if parsed.parser_revision else [])
     return hashlib.sha256(dumps([head, rows]).encode()).hexdigest()
 
 
@@ -209,7 +213,7 @@ def store_version(conn: sqlite3.Connection, etf: InstrumentKey, parsed: Parsed, 
                                 (etf_id, parsed.source_kind, parsed.origin, parsed.as_of_date.isoformat())).fetchone()
         if same_day is not None and same_day["sha256"] == digest:
             status = "failed: unchanged" if same_day["completeness"] == "failed" else "unchanged"
-            _retrieval(conn, etf_id, retrieved_at, parsed, digest, same_day["version_id"], status)
+            _retrieval(conn, etf_id, retrieved_at, parsed, digest, same_day["version_id"], status, source_url)
             return same_day["version_id"], status
         prior = conn.execute("""SELECT version_id, effective_at, effective_basis FROM etf_versions
                                 WHERE etf_id = ? AND source_kind = ? AND origin = ? AND as_of_date = ?
@@ -221,16 +225,18 @@ def store_version(conn: sqlite3.Connection, etf: InstrumentKey, parsed: Parsed, 
         else:
             timing = effective_time(parsed, sessions)
         if timing is None:
-            _retrieval(conn, etf_id, retrieved_at, parsed, digest, None, "deferred: no session calendar")
+            _retrieval(conn, etf_id, retrieved_at, parsed, digest, None, "deferred: no session calendar", source_url)
             return None, "deferred"
         multiple = parsed.multiple
         if multiple is None and parsed.source_kind == "index_proxy":
             meta = conn.execute("SELECT leverage FROM etf_metadata WHERE instrument_id = ?", (etf_id,)).fetchone()
             multiple = _dec(meta["leverage"]) if meta else None
-        last = conn.execute("""SELECT version_id FROM etf_versions WHERE etf_id = ? AND source_kind = ? AND
-                               origin = ? AND completeness != 'failed' AND as_of_date < ?
+        last = conn.execute("""SELECT version_id FROM etf_versions
+                               WHERE etf_id = ? AND source_kind = ? AND origin = ? AND completeness != 'failed'
+                                 AND as_of_date < ? AND parser_revision IS ?
                                ORDER BY as_of_date DESC, recorded_at DESC, version_id DESC LIMIT 1""",
-                            (etf_id, parsed.source_kind, parsed.origin, parsed.as_of_date.isoformat())).fetchone()
+                            (etf_id, parsed.source_kind, parsed.origin, parsed.as_of_date.isoformat(),
+                             parsed.parser_revision)).fetchone()
         meta = conn.execute("SELECT index_id FROM etf_metadata WHERE instrument_id = ?", (etf_id,)).fetchone()
         previous = None if last is None else conn.execute(
             "SELECT COUNT(*) AS n FROM etf_holdings WHERE version_id = ? AND kind != 'cash'",
@@ -240,13 +246,14 @@ def store_version(conn: sqlite3.Connection, etf: InstrumentKey, parsed: Parsed, 
             """INSERT INTO etf_versions (etf_id, as_of_date, effective_at, effective_basis, published_at, retrieved_at,
                  recorded_at, source_kind, source_url, sha256, completeness, coverage, fund_net_assets,
                  shares_outstanding, supersedes_version_id, is_correction, fund_close, currency, multiple, origin,
-                 index_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                 index_id, parser_revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (etf_id, parsed.as_of_date.isoformat(), iso(timing[0]), timing[1],
              iso(parsed.published_at) if parsed.published_at else None, iso(retrieved_at), iso(now),
              parsed.source_kind, source_url, digest, completeness, _text(coverage),
              _text(parsed.fund_net_assets), _text(parsed.shares_outstanding),
              prior["version_id"] if prior else None, int(prior is not None), _text(parsed.fund_close),
-             parsed.currency, _text(multiple), parsed.origin, meta["index_id"] if meta else None))
+             parsed.currency, _text(multiple), parsed.origin, meta["index_id"] if meta else None,
+             parsed.parser_revision))
         version_id = cur.lastrowid
         if not problems:
             for h in parsed.holdings:
@@ -259,14 +266,14 @@ def store_version(conn: sqlite3.Connection, etf: InstrumentKey, parsed: Parsed, 
                      _text(h.market_value), _text(h.notional), h.raw_name, _text(h.price), h.currency,
                      _text(h.fx_rate)))
         status = "failed: " + "; ".join(problems) if problems else ("correction" if prior else "new")
-        _retrieval(conn, etf_id, retrieved_at, parsed, digest, version_id, status[:200])
+        _retrieval(conn, etf_id, retrieved_at, parsed, digest, version_id, status[:200], source_url)
     return version_id, status
 
 
-def _retrieval(conn, etf_id, retrieved_at, parsed, digest, version_id, status) -> None:
-    conn.execute("""INSERT INTO etf_retrievals (etf_id, retrieved_at, as_of_date, sha256, version_id, status)
-                    VALUES (?, ?, ?, ?, ?, ?)""",
-                 (etf_id, iso(retrieved_at), parsed.as_of_date.isoformat(), digest, version_id, status))
+def _retrieval(conn, etf_id, retrieved_at, parsed, digest, version_id, status, source_url) -> None:
+    conn.execute("""INSERT INTO etf_retrievals (etf_id, retrieved_at, as_of_date, sha256, version_id, status,
+                      source_url) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                 (etf_id, iso(retrieved_at), parsed.as_of_date.isoformat(), digest, version_id, status, source_url))
 
 
 def version_at(conn: sqlite3.Connection, etf: InstrumentKey, boundary: datetime,
@@ -341,7 +348,11 @@ class Composer:
         net_assets, currency = _dec(version["fund_net_assets"]), version["currency"]
         components = []
         for r in rows:
-            instrument = InstrumentKey(r["ikind"], r["venue"], r["symbol"]) if r["ikind"] else None
+            swap_ref = r["kind"] == "derivative" and (r["raw_name"] or "").startswith(INDEX_SWAP)
+            instrument = InstrumentKey(r["ikind"], r["venue"], r["symbol"]) if r["ikind"] and not swap_ref else None
+            if swap_ref:
+                ref, _, label = r["raw_name"][len(INDEX_SWAP):].split(" | ")[0].partition(" ")
+                instrument = InstrumentKey("index", "SWAP", f"{label[:40]} [{ref}]")
             mapped = self._isins.get(r["component_key"]) if instrument is None and r["kind"] != "cash" else None
             if mapped is not None:
                 instrument = mapped[0]
@@ -371,8 +382,9 @@ class Composer:
             if marker:
                 exposure = None
             weight = exposure if derivative else exposure or ZERO
-            components.append(Component(instrument, r["kind"], weight, price_return, jump,
-                                        physical if derivative else None, quantity, price_krw))
+            component = Component(instrument, r["kind"], weight, price_return, jump,
+                                  physical if derivative else None, quantity, price_krw)
+            components.append(component)
         fund_quote = self.market.prices.get(key)
         close = _dec(version["fund_close"])
         fund_return = fund_quote.price / close if fund_quote is not None and close and currency \

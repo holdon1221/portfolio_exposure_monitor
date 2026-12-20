@@ -490,6 +490,48 @@ def test_unmarked_holdings_keep_their_previous_digest():
     assert _digest(parsed) == hashlib.sha256(dumps([head, rows]).encode()).hexdigest()
 
 
+def test_index_swap_notional_counts_as_unknown_exposure_named_by_index(conn):
+    parsed = Parsed(DAY, "issuer_full", [Holding("AAA", "security", A, market_value=D(300)),
+                                         Holding("USD", "cash", None, market_value=D(690)),
+                                         Holding("TRS", "derivative", None, market_value=D(10), notional=D(1600),
+                                                 raw_name="[index swap] 0123456789abcdef Synthetic Index | TRS")],
+                    fund_net_assets=D(1000), currency="USD")
+    store(conn, parsed, T0)
+    out = expand("acct", FUND, D(1000), "exact", lambda k: EQ if k == A else None, composer(conn, {}, OPEN))
+    got = {(leaf.path[-1], leaf.classification.asset_class): leaf.exposure for leaf in out.leaves}
+    assert got[("stock:US:AAA", "Equity")] == D(300)
+    assert got[("index:SWAP:Synthetic Index [0123456789abcdef]", "Unknown data")] == D(1600)
+    assert out.unvalued == [] and out.residuals == []
+
+
+
+def test_index_swap_marker_changes_digest(conn):
+    base = [_q(market_value=D(1000))]
+    plain = Parsed(DAY, "issuer_full", base + [Holding("SW", "derivative", None, market_value=D(0), notional=D(5),
+                                                       raw_name="SWAP")], fund_net_assets=D(1000), currency="USD")
+    marked = Parsed(DAY, "issuer_full", base + [Holding("SW", "derivative", None, market_value=D(0), notional=D(5),
+                                                        raw_name="[index swap] 0123456789abcdef X | SWAP")],
+                    fund_net_assets=D(1000), currency="USD")
+    store(conn, plain, T0)
+    assert store(conn, marked, T0 + timedelta(hours=1))[1] == "correction"
+
+
+def test_swap_marker_wins_over_isin_mapping_and_index_name_in_digest(conn):
+    repo.save_isin_map(conn, {"US5951121038": ("US", "MU")}, T0)
+    parsed = Parsed(DAY, "issuer_full", [_q(market_value=D(1000)),
+                                         Holding("US5951121038", "derivative", None, market_value=D(0),
+                                                 notional=D(500), raw_name="[index swap] 0123456789abcdef Index A | X")],
+                    fund_net_assets=D(1000), currency="USD")
+    store(conn, parsed, T0)
+    comp = composer(conn, {}, OPEN)(FUND)
+    assert [c.key for c in comp.components if c.kind == "derivative"] == [K("index", "SWAP", "Index A [0123456789abcdef]")]
+    renamed = Parsed(DAY, "issuer_full", [_q(market_value=D(1000)),
+                                          Holding("US5951121038", "derivative", None, market_value=D(0),
+                                                  notional=D(500), raw_name="[index swap] fedcba9876543210 Index B | X")],
+                     fund_net_assets=D(1000), currency="USD")
+    assert store(conn, renamed, T0 + timedelta(hours=1))[1] == "correction"
+
+
 def test_balancing_rows_resolve_to_unitemized_keys(conn):
     def holdings():
         return [_q(market_value=D(1100)),
@@ -512,3 +554,58 @@ def test_manual_cash_with_balancing_key_stays_cash(conn):
     store(conn, manual, T0)
     cash = {c.key for c in composer(conn, {}, OPEN)(FUND).components if c.kind == "cash"}
     assert cash and all(k.kind != "unitemized" for k in cash)
+
+
+def test_three_times_fund_counts_physical_plus_swap_notional_once(conn):
+    parsed = Parsed(DAY, "issuer_full", [Holding("AAA", "security", A, market_value=D(500)),
+                                         Holding("USD", "cash", None, market_value=D(450)),
+                                         Holding("TRS", "derivative", None, market_value=D(50), notional=D(2500),
+                                                 raw_name="[index swap] 0123456789abcdef Synthetic Index | TRS")],
+                    fund_net_assets=D(1000), currency="USD", multiple=D(3))
+    store(conn, parsed, T0)
+    out = expand("acct", FUND, D(1000), "exact", lambda k: EQ if k == A else None, composer(conn, {}, OPEN))
+    risk = sum(leaf.exposure for leaf in out.leaves if leaf.classification.asset_class != "Cash (ETF-internal)")
+    assert risk == D(3000) and out.unvalued == [] and out.residuals == []
+
+
+def test_regression_opposite_index_swaps_add_to_gross_not_cancel(conn):
+    from portfolio_monitor.exposure.aggregate import aggregate
+    swap = "[index swap] 0123456789abcdef Synthetic Index | TRS"
+    parsed = Parsed(DAY, "issuer_full", [Holding("AAA", "security", A, market_value=D(1000)),
+                                         Holding("TRS", "derivative", None, market_value=D(0), notional=D(1600),
+                                                 raw_name=swap),
+                                         Holding("TRS~2", "derivative", None, market_value=D(0), notional=D(-1600),
+                                                 raw_name=swap)],
+                    fund_net_assets=D(1000), currency="USD")
+    store(conn, parsed, T0)
+    out = expand("acct", FUND, D(1000), "exact", lambda k: EQ if k == A else None, composer(conn, {}, OPEN))
+    totals = aggregate(out.leaves, D(1000), True)["totals"]
+    assert (totals["long"], totals["short"], totals["gross"], totals["net"]) == (D(2600), D(1600), D(4200), D(1000))
+
+
+def test_regression_cash_reclassification_across_parser_revisions_keeps_count_check_sane(conn):
+    old = Parsed(DAY - timedelta(days=30), "issuer_full",
+                 [Holding(f"S{i}", "security", None, market_value=D(100)) for i in range(3)]
+                 + [Holding(f"R{i}", "other", None, market_value=D(100)) for i in range(3)]
+                 + [Holding("USD", "cash", None, market_value=D(400))], fund_net_assets=D(1000), currency="USD")
+    old.origin, old.parser_revision = "sec", "nport-2"
+    store(conn, old, T0 - timedelta(days=30))
+    new = Parsed(DAY, "issuer_full", [Holding(f"S{i}", "security", None, market_value=D(100)) for i in range(3)]
+                 + [Holding(f"R{i}", "cash", None, market_value=D(100)) for i in range(3)]
+                 + [Holding("USD", "cash", None, market_value=D(400))], fund_net_assets=D(1000), currency="USD")
+    new.origin, new.parser_revision = "sec", "nport-3"
+    assert store(conn, new, T0)[1] == "new"
+
+
+def test_regression_count_check_uses_latest_same_revision_baseline_when_revisions_interleave(conn):
+    def filing(day, n, revision, kind="security"):
+        holdings = [Holding(f"S{i}", kind, None, market_value=D(900) / n) for i in range(n)]
+        parsed = Parsed(day, "issuer_full", holdings + [Holding("USD", "cash", None, market_value=D(100))],
+                        fund_net_assets=D(1000), currency="USD")
+        parsed.origin, parsed.parser_revision = "sec", revision
+        parsed.effective_at = datetime.combine(day + timedelta(days=1), datetime.min.time(), timezone.utc)
+        return parsed
+    assert store(conn, filing(DAY - timedelta(days=60), 10, "nport-3"), T0 - timedelta(days=60))[1] == "new"
+    assert store(conn, filing(DAY - timedelta(days=30), 10, "nport-2"), T0 - timedelta(days=30))[1] == "new"
+    assert store(conn, filing(DAY, 1, "nport-3"), T0)[1].startswith("failed: component count fell from 10 to 1")
+    assert store(conn, filing(DAY + timedelta(days=30), 9, "nport-3"), T0 + timedelta(days=30))[1] == "new"
