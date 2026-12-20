@@ -95,7 +95,7 @@ def test_login_cookie_flags_and_logout(client):
     out = client.post("/v1/logout")
     assert out.status_code == 200 and 'pem_session=""' in out.headers["set-cookie"]
     assert client.get("/v1/portfolio/latest").status_code == 401
-    assert client.post("/v1/logout").status_code == 401
+    assert client.post("/v1/logout").status_code == 200
 
 
 def test_rate_limited_login(client):
@@ -301,3 +301,142 @@ def test_share_denominators_require_positive_nav():
     assert d["nav_ratios_defined"] is True and d["share_sum_pct"] is None and d["gross"] == 0
     shares, d = _shares({}, {})
     assert d["nav"] is None and d["gross"] is None and d["nav_ratios_defined"] is False
+
+
+def test_ohlc_skips_partial_minutes_and_validates(client):
+    login(client)
+    r = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:00:00Z", "to": "2026-12-01T00:03:00Z",
+                                                  "interval": "1m"})
+    bars = r.json()["bars"]
+    assert [b["start"][11:16] for b in bars] == ["00:00", "00:02"]
+    r = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:01:00Z", "to": "2026-12-01T00:02:00Z",
+                                                  "interval": "1h"})
+    body = r.json()
+    assert body["from"].startswith("2026-12-01T00:01") and body["to"].startswith("2026-12-01T00:02")
+    assert body["bars"] == [] and body["excluded_minutes"] == 1
+    r = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:00:00Z", "to": "2026-12-01T00:03:00Z",
+                                                  "interval": "1h"})
+    body = r.json()
+    bar = body["bars"][0]
+    assert body["from"].startswith("2026-12-01T00:00") and body["to"].startswith("2026-12-01T00:03")
+    assert bar["start"].startswith("2026-12-01T00:00") and bar["end"].startswith("2026-12-01T01:00")
+    assert bar["samples"] == 2 and bar["low"] == bar["open"] and D(bar["close"]) - D(bar["open"]) == 2
+    assert body["excluded_minutes"] == 1 and body["earliest"].startswith("2026-12-01T00:00")
+    late = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:02:00Z", "to": "2026-12-01T00:03:00Z",
+                                                     "interval": "1y"}).json()
+    assert [b["samples"] for b in late["bars"]] == [1] and late["bars"][0]["open"] == late["bars"][0]["close"]
+    day = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:00:00Z", "to": "2026-12-02T00:00:00Z",
+                                                    "interval": "1m"})
+    assert day.status_code == 200 and len(day.json()["bars"]) == 2 and day.json()["excluded_minutes"] == 1
+    for params in ({"from": "2026-12-01T00:00:00Z", "to": "2026-12-03T00:00:00Z", "interval": "1m"},
+                   {"from": "2025-01-01T00:00:00Z", "to": "2026-12-01T00:00:00Z", "interval": "1h"},
+                   {"from": "2026-12-01T00:00:00Z", "to": "2026-12-01T00:03:00Z", "interval": "2h"}):
+        assert client.get("/v1/portfolio/ohlc", params=params).status_code in (400, 422)
+    assert client.get("/v1/portfolio/ohlc", params={"from": "2017-01-01T00:00:00Z", "to": "2026-12-01T00:00:00Z",
+                                                     "interval": "1y"}).status_code == 200
+
+
+def test_ohlc_reads_one_snapshot(client, monkeypatch, tmp_path):
+    import portfolio_monitor.api as api_module
+
+    original = api_module._common
+
+    def read_then_write(conn):
+        result = original(conn)
+        writer = connect(tmp_path / "m.db")
+        writer.execute("""INSERT INTO portfolio_snapshots (minute, revision, kind, valuation_at, knowledge_at, computed_at,
+            inputs_sha256, nav_quality, completeness, missing_accounts, stale_sources, calculation_version)
+            VALUES ('2026-12-01T00:04:00.000000Z', 0, 'timely', 'x', 'x', 'x', 'x', 'partial', 'partial', '[]', '[]',
+            'test')""")
+        writer.close()
+        return result
+
+    login(client)
+    monkeypatch.setattr(api_module, "_common", read_then_write)
+    body = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:00:00Z", "to": "2026-12-01T01:00:00Z",
+                                                     "interval": "1h"}).json()
+    assert body["excluded_minutes"] == 1
+    monkeypatch.setattr(api_module, "_common", original)
+    after = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:00:00Z", "to": "2026-12-01T01:00:00Z",
+                                                      "interval": "1h"}).json()
+    assert after["excluded_minutes"] == 2
+
+
+def test_category_level_cash_total_and_history(client):
+    login(client)
+    body = client.get("/v1/exposures", params={"level": "category"}).json()
+    assert body["buckets"]
+    assert sum(D(b["gross"]) for b in body["buckets"]) == D(body["denominators"]["gross"])
+    latest = client.get("/v1/portfolio/latest").json()
+    totals = latest["totals"]
+    assert D(latest["cash_total"]) == D(totals["cash"]) + D(totals["stablecoins"]) + D(latest["cash_equivalents"] or 0)
+    key = body["buckets"][0]["key"]
+    r = client.get("/v1/exposures/history", params={"entity": key, "level": "category",
+                                                     "from": "2026-12-01T00:00:00Z", "to": "2026-12-01T00:03:00Z",
+                                                     "resolution": "1m"})
+    assert r.status_code == 200
+    assert any(p["bucket"] is not None for p in r.json()["points"])
+    assert client.get("/v1/exposures", params={"level": "sub_industryx"}).status_code in (400, 422)
+
+
+def test_session_probe_reports_only_login_state(client):
+    assert client.get("/v1/session").json() == {"authenticated": False}
+    login(client)
+    assert client.get("/v1/session").json() == {"authenticated": True}
+    assert client.post("/v1/logout").status_code == 200
+    assert client.get("/v1/session").json() == {"authenticated": False}
+    client.cookies.set(COOKIE_NAME, "forged.token")
+    assert client.get("/v1/session").json() == {"authenticated": False}
+
+
+def test_cash_total_treats_missing_cash_equivalents_in_legacy_snapshots_as_zero(client, tmp_path):
+    conn = connect(tmp_path / "m.db")
+    payload = {"nav": D(120), "ratios_defined": True, "status": "fresh", "accounts": {},
+               "totals": {"gross": D(0), "net": D(0), "gross_pct": D(0), "net_pct": D(0)},
+               "coverage": {"ratio": None, "unvalued_positions": 0, "unknown_abs": D(0)},
+               "dimensions": {"asset_class": {}}}
+    totals = {"nav_krw": D(120), "cash": D(100), "stablecoins": D(20), "nav_quality": "exact", "completeness": "complete"}
+    at = M + timedelta(minutes=10)
+    repo.write_portfolio_revision(conn, at, "timely", at, at, at, totals, [("t", "1")], {"*": payload}, "calc-2026.1")
+    conn.close()
+    login(client)
+    body = client.get("/v1/portfolio/latest").json()
+    assert D(body["cash_total"]) == 120 and body["cash_equivalents"] is None
+
+
+def test_ohlc_returns_recorded_collection_gaps(client, tmp_path):
+    conn = connect(tmp_path / "m.db")
+    conn.execute("INSERT INTO collection_gaps VALUES ('2026-12-01T00:01:00.000000Z', '2026-12-01T00:01:00.000000Z', "
+                 "'test', '2026-12-01T00:02:00.000000Z')")
+    conn.close()
+    login(client)
+    body = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:00:00Z", "to": "2026-12-01T01:00:00Z",
+                                                     "interval": "5m"}).json()
+    assert [g["from_minute"][11:16] for g in body["gaps"]] == ["00:01"]
+    later = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:30:00Z", "to": "2026-12-01T01:00:00Z",
+                                                      "interval": "5m"}).json()
+    assert later["gaps"] == []
+
+
+def test_ohlc_returns_every_overlapping_gap(client, tmp_path):
+    conn = connect(tmp_path / "m.db")
+    start = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    conn.executemany("INSERT INTO collection_gaps VALUES (?, ?, 'test', ?)",
+                     [((start + timedelta(minutes=i)).strftime("%Y-%m-%dT%H:%M:%S.000000Z"),) * 3 for i in range(1001)])
+    conn.close()
+    login(client)
+    body = client.get("/v1/portfolio/ohlc", params={"from": "2026-11-30T00:00:00Z", "to": "2026-12-01T00:00:00Z",
+                                                     "interval": "1h"}).json()
+    assert len(body["gaps"]) == 1001
+
+
+def test_logout_marker_ends_the_session_without_the_server_at_logout_time(client):
+    login(client)
+    client.cookies.set("pem_logout", "1", domain="testserver.local")
+    assert client.get("/v1/session").json() == {"authenticated": False}
+    assert client.get("/v1/portfolio/latest").status_code == 401
+    r = login(client)
+    assert "pem_logout" in r.headers.get("set-cookie", "") and "pem_logout" not in client.cookies
+    assert client.get("/v1/portfolio/latest").status_code == 200
+    client.cookies.clear()
+    assert client.post("/v1/logout").status_code == 200
