@@ -6,7 +6,7 @@ const STALE_SNAPSHOT_MS = 3 * 60 * 1000;
 const state = {
   authenticated: false, view: "overview", latest: null, currency: "KRW", timer: null, charts: {},
   controller: null, account: null, etf: null, etfOffset: 0, parentClass: null, open: new Set(), period: null, seq: 0,
-  events: [],
+  events: [], probe: 0, startupFailed: false, pendingLogout: false,
 };
 const $ = (id) => document.getElementById(id);
 
@@ -113,8 +113,10 @@ async function overview() {
     card("Net", amount(t.net), `${pct(latest.totals_pct.net)} NAV ${exposureNote}`.trim()),
     card("Long / Short", `${amount(t.long)}`, `Short ${amount(t.short)}`),
     card("계좌", `${fresh}/${states.length}`, "최신 수집"),
-    card("분류 커버리지", latest.coverage.ratio === null ? "—" : pct(Number(latest.coverage.ratio) * 100),
-      `미분류 ${amount(latest.coverage.unknown_abs)}${unvalued ? ` · 미평가 ${unvalued}건 제외` : ""}`));
+    card(latest.coverage.partial ? "분류 커버리지 (평가분 기준)" : "분류 커버리지",
+      latest.coverage.ratio === null ? "—" : pct(Number(latest.coverage.ratio) * 100),
+      `분모: 평가된 리스크 Gross ${amount(latest.coverage.total_abs)} · 미분류 ${amount(latest.coverage.unknown_abs)}`
+        + (unvalued ? ` · 미평가 ${unvalued}건 제외` : "") + (latest.missing_accounts.length ? " · 누락 계좌 제외" : "")));
   $("overview-meta").textContent = `계산 ${utc(latest.retrieved_at)} UTC · rev ${latest.revision} (${latest.revision_kind})`;
   await Promise.all([history(), industries()]);
 }
@@ -364,7 +366,7 @@ function currentWindow() {
   return z ? windowText(z.startValue, z.endValue) : "";
 }
 
-function drawCandles(id, data, key) {
+function drawCandles(id, data, key, gaps = []) {
   const c = chart(id);
   if (!c) return null;
   const usd = state.currency === "USD";
@@ -404,6 +406,8 @@ function drawCandles(id, data, key) {
       axisLabel: { formatter: (v) => v.toLocaleString("ko-KR", { notation: "compact", maximumFractionDigits: 3 }) } },
     series: [{ name: "NAV", type: "candlestick", large: false, barWidth: w.width(zs, ze),
       encode: { x: 0, y: [1, 2, 3, 4] }, data: ohlc,
+      markArea: { silent: true, itemStyle: { color: "rgba(239,68,68,0.15)" },
+        data: gaps.map((g) => [{ xAxis: Date.parse(g.from_minute) }, { xAxis: Date.parse(g.to_minute) + 60000 }]) },
       itemStyle: { color: "#e5484d", color0: "#3b82f6", borderColor: "#e5484d", borderColor0: "#3b82f6" } }],
   }, true);
   c.off("datazoom");
@@ -436,12 +440,12 @@ async function history() {
       + `표시 한도 ${MAX_BARS.toLocaleString("ko-KR")}개를 넘습니다. 더 긴 봉 단위나 더 짧은 기간을 선택하세요.`));
     return;
   }
-  const data = await api(`/v1/portfolio/ohlc?from=${start.toISOString()}&to=${end.toISOString()}&interval=${interval}`);
-  if (request !== historyRequest) return;
-  const drawn = drawCandles("history-chart", data, key);
   const since = new Date(Math.max(start.getTime(), end.getTime() - 365 * 86400000));
-  const hist = await api(`/v1/portfolio/history?from=${since.toISOString()}&to=${end.toISOString()}&resolution=1d`);
+  const [data, hist] = await Promise.all([
+    api(`/v1/portfolio/ohlc?from=${start.toISOString()}&to=${end.toISOString()}&interval=${interval}`),
+    api(`/v1/portfolio/history?from=${since.toISOString()}&to=${end.toISOString()}&resolution=1d`)]);
   if (request !== historyRequest) return;
+  const drawn = drawCandles("history-chart", data, key, hist.gaps);
   const open = data.bars.filter((b) => !b.closed).length;
   const noRate = state.currency === "USD" ? data.bars.filter((b) => !b.usd).length : 0;
   const notes = [`${utc(data.from)} ~ ${utc(data.to)} UTC · 봉 ${drawn ? drawn.shown : data.bars.length}개`
@@ -450,6 +454,7 @@ async function history() {
   if (!data.earliest) notes.push("기록된 NAV가 없습니다");
   else if (Date.parse(data.earliest) > Date.parse(data.from)) notes.push(`기록은 ${utc(data.earliest)} UTC부터 있어 선택 기간 중 일부만 표시`);
   if (data.excluded_minutes) notes.push(`계좌 누락 등으로 전체 NAV를 확인할 수 없는 ${data.excluded_minutes.toLocaleString("ko-KR")}분 제외`);
+  if (hist.gaps.length) notes.push(`수집 공백 ${hist.gaps.length}구간 (빨간 음영)`);
   if (noRate) notes.push(`분별 환율이 없어 USD 봉 ${noRate}개 제외`);
   if (data.coarser_rows_omitted) notes.push(`5분으로 압축된 구간 ${data.coarser_rows_omitted}개는 1분 봉에서 제외`);
   $("history-notes").replaceChildren(el("p", { class: "muted" }, notes.join(" · ")),
@@ -507,6 +512,8 @@ function showLogin(message = "") {
 
 function endSession(message = "") {
   state.authenticated = false;
+  state.probe += 1;
+  state.startupFailed = false;
   if (state.controller) state.controller.abort();
   state.controller = new AbortController();
   clearInterval(state.timer);
@@ -524,17 +531,41 @@ async function start() {
 }
 
 async function boot() {
+  const probe = ++state.probe;
   try {
     const response = await fetch("/v1/session", { credentials: "same-origin", cache: "no-store" });
-    if (response.ok && (await response.json()).authenticated) return start();
+    const authenticated = response.ok && (await response.json()).authenticated;
+    if (probe !== state.probe || state.authenticated) return;
+    state.startupFailed = false;
+    if (authenticated) return start();
     showLogin();
   } catch {
+    if (probe !== state.probe || state.authenticated) return;
+    state.startupFailed = true;
     showLogin("서버에 연결할 수 없습니다.");
   }
 }
 
+async function serverLogout() {
+  try {
+    const response = await fetch("/v1/logout", { method: "POST", credentials: "same-origin" });
+    state.pendingLogout = !response.ok && response.status !== 401;
+  } catch {
+    state.pendingLogout = true;
+  }
+  return state.pendingLogout ? "서버 로그아웃 실패: 화면 데이터만 지웠습니다. 연결되면 다시 시도합니다." : "";
+}
+
+function online() {
+  if (state.pendingLogout) serverLogout();
+  else if (state.authenticated) refresh();
+  else if (state.startupFailed) boot();
+}
+
 $("login").addEventListener("submit", async (event) => {
   event.preventDefault();
+  state.probe += 1;
+  state.startupFailed = false;
   const button = $("login").querySelector("button");
   button.disabled = true;
   try {
@@ -543,6 +574,7 @@ $("login").addEventListener("submit", async (event) => {
     $("password").value = "";
     if (response.ok) {
       $("login-error").textContent = "";
+      state.pendingLogout = false;
       start();
     } else {
       $("login-error").textContent = response.status === 429 ? "시도 횟수 초과" : "로그인 실패";
@@ -554,14 +586,8 @@ $("login").addEventListener("submit", async (event) => {
   }
 });
 $("logout").addEventListener("click", async () => {
-  let message = "";
-  try {
-    const response = await fetch("/v1/logout", { method: "POST", credentials: "same-origin" });
-    if (!response.ok && response.status !== 401) message = "서버 로그아웃 실패: 화면 데이터만 지웠습니다. 다시 시도하세요.";
-  } catch {
-    message = "서버 로그아웃 실패: 화면 데이터만 지웠습니다. 다시 시도하세요.";
-  }
-  endSession(message);
+  endSession();
+  $("login-error").textContent = await serverLogout();
 });
 function show(view) {
   state.view = view;
@@ -576,7 +602,7 @@ $("account").addEventListener("change", () => { state.period = null; refresh(); 
 for (const id of ["measure", "at", "range", "interval"]) $(id).addEventListener("change", refresh);
 $("currency").addEventListener("change", () => { state.currency = $("currency").value; refresh(); });
 document.addEventListener("visibilitychange", () => { schedule(); if (document.visibilityState === "visible") refresh(); });
-window.addEventListener("online", () => (state.authenticated ? refresh() : boot()));
+window.addEventListener("online", online);
 window.addEventListener("offline", () => banners(true));
 window.addEventListener("resize", () => Object.values(state.charts).forEach((c) => c.resize()));
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
