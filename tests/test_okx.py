@@ -349,6 +349,18 @@ def test_spec_cache_is_replaced_after_ttl():
     assert by_key["pos:1"].extra["spec"]["ctVal"] == "0.001"
 
 
+def test_expired_specs_are_not_used_when_the_refresh_returns_nothing():
+    clock = {"now": NOW}
+    rec = Recorder()
+    adapter = make(rec, clock=lambda: clock["now"])
+    run(adapter)
+    rec.overrides["/api/v5/public/instruments"] = lambda r: httpx.Response(200, json=ok([]))
+    clock["now"] = NOW + timedelta(hours=25)
+    fetch = run(adapter, now=lambda: clock["now"])
+    assert fetch.status is FetchStatus.OK
+    assert next(p for p in fetch.positions if p.position_key == "pos:1").extra["spec"]["unavailable"]
+
+
 def test_margin_leg_keeps_position_and_liability_currency():
     fetch = run(make(Recorder()))
     leg = next(p for p in fetch.positions if p.position_key == "pos:6")

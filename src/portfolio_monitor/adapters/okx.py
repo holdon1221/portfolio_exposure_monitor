@@ -158,9 +158,11 @@ class OkxAdapter:
 
     def _swap_specs(self) -> tuple[dict[str, dict], str | None]:
         cached = self._specs.get("SWAP")
-        if cached:
+        if cached and self.clock() - cached[0] < SPEC_TTL:
             return cached[1], None
         task = self._spec_task
+        if cached and (task is None or task.done()):
+            return {}, "catalog_expired"
         if task is None or not task.done():
             return {}, "catalog_pending"
         exc = None if task.cancelled() else task.exception()
