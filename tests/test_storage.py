@@ -299,3 +299,41 @@ def test_account_provider_cannot_change(conn):
 def test_instrument_ids_are_stable(conn):
     key = InstrumentKey("stock", "XKRX", "005930")
     assert repo.instrument_id(conn, key, T0) == repo.instrument_id(conn, key, T0)
+
+
+def test_nav_history_follows_the_latest_revision_and_skips_partial_nav(conn):
+    T1 = T0 + timedelta(minutes=1)
+    repo.write_portfolio_revision(conn, T0, "timely", T0, T0, T0, totals(), [("run", "a")], {"*": {}}, "v1")
+    repo.write_portfolio_revision(conn, T1, "timely", T1, T1, T1, totals(nav_quality="partial"), [("run", "c")],
+                                  {"*": {}}, "v1")
+    rows = conn.execute("SELECT bucket, close, samples FROM nav_history").fetchall()
+    assert [(r["bucket"][11:16], r["samples"]) for r in rows] == [("00:00", 1)]
+    repo.write_portfolio_revision(conn, T0, "late", T0, T0, T0, totals(nav_krw=Decimal("1200")),
+                                  [("run", "a"), ("run", "b")], {"*": {}}, "v1")
+    assert conn.execute("SELECT close FROM nav_history").fetchone()["close"] == "1200"
+    repo.write_portfolio_revision(conn, T0, "late", T0, T0, T0, totals(nav_quality="partial"),
+                                  [("run", "a"), ("run", "d")], {"*": {}}, "v1")
+    assert conn.execute("SELECT COUNT(*) FROM nav_history").fetchone()[0] == 0
+
+
+def test_nav_history_migration_backfills_latest_complete_minutes(tmp_path):
+    c = connect(tmp_path / "b.db")
+    for path in sorted(MIGRATIONS_DIR.glob("*.sql"))[:7]:
+        with c:
+            for statement in path.read_text().split(";\n"):
+                if statement.strip():
+                    c.execute(statement)
+    c.execute("PRAGMA user_version = 7")
+    for minute, rev, nav, quality in (("2026-12-01T00:00:00.000000Z", 0, "100", "exact"),
+                                      ("2026-12-01T00:00:00.000000Z", 1, "110", "proxy"),
+                                      ("2026-12-01T00:01:00.000000Z", 0, "50", "partial"),
+                                      ("2026-12-01T00:02:00.000000Z", 0, None, "exact")):
+        c.execute("""INSERT INTO portfolio_snapshots (minute, revision, kind, valuation_at, knowledge_at, computed_at,
+                     inputs_sha256, nav_krw, nav_quality, completeness, missing_accounts, stale_sources,
+                     calculation_version) VALUES (?, ?, ?, ?, ?, ?, 'x', ?, ?, 'partial', '[]', '[]', 'v')""",
+                  (minute, rev, "late" if rev else "timely", minute, minute, minute, nav, quality))
+    c.commit()
+    migrate(c)
+    rows = [tuple(r) for r in c.execute("SELECT bucket, close, quality FROM nav_history")]
+    assert rows == [("2026-12-01T00:00:00.000000Z", "110", "proxy")]
+    c.close()

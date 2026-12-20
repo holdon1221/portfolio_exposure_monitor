@@ -337,16 +337,46 @@ async function holdings() {
   }
 }
 
+function drawCandles(id, data, rate) {
+  const c = chart(id);
+  if (!c) return;
+  const bars = data.bars;
+  const value = (v) => convert(v, rate);
+  const ohlc = bars.map((b) => {
+    const item = { value: [b.start, value(b.open), value(b.close), value(b.low), value(b.high)] };
+    if (!b.closed) item.itemStyle = { opacity: 0.45, borderType: "dashed" };
+    return item;
+  });
+  c.setOption({
+    tooltip: {
+      trigger: "axis", axisPointer: { type: "cross" },
+      formatter: (items) => {
+        const b = bars[items[0].dataIndex];
+        return [`${b.start} ~ ${b.end}${b.closed ? "" : " (진행 중)"}`, `시가 ${money(b.open, rate)}`,
+          `고가 ${money(b.high, rate)}`, `저가 ${money(b.low, rate)}`, `종가 ${money(b.close, rate)}`,
+          `표본 ${b.samples}개 · 품질 ${b.quality}`, `관측 ${b.first_at} ~ ${b.last_at}`].join("<br>");
+      },
+    },
+    xAxis: { type: "time" }, yAxis: { type: "value", scale: true },
+    series: [{ name: "NAV", type: "candlestick", encode: { x: 0, y: [1, 2, 3, 4] }, data: ohlc,
+      itemStyle: { color: "#d63b3b", color0: "#2f6fdb", borderColor: "#d63b3b", borderColor0: "#2f6fdb" } }],
+  }, true);
+}
+
 async function history() {
   const days = Number($("range").value);
   const end = new Date();
   const start = new Date(end.getTime() - days * 86400000);
-  const resolution = days <= 1 ? "1m" : days <= 7 ? "15m" : days <= 30 ? "1h" : "1d";
-  const hist = await api(`/v1/portfolio/history?from=${start.toISOString()}&to=${end.toISOString()}&resolution=${resolution}`);
-  drawNav("history-chart", hist);
-  const partial = hist.points.filter((p) => p.completeness === "partial").length;
+  const auto = days <= 1 ? "5m" : days <= 7 ? "1h" : days <= 30 ? "4h" : days <= 365 ? "1d" : "1w";
+  const interval = $("interval").value === "auto" ? auto : $("interval").value;
+  const data = await api(`/v1/portfolio/ohlc?from=${start.toISOString()}&to=${end.toISOString()}&interval=${interval}`);
+  drawCandles("history-chart", data, state.latest.totals.usd_krw);
+  const since = new Date(Math.max(start.getTime(), end.getTime() - 365 * 86400000));
+  const hist = await api(`/v1/portfolio/history?from=${since.toISOString()}&to=${end.toISOString()}&resolution=1d`);
+  const open = data.bars.filter((b) => !b.closed).length;
   $("history-notes").replaceChildren(
-    el("p", { class: "muted" }, `공백 구간 ${hist.gaps.length}개 · 부분 NAV 점 ${partial}개`),
+    el("p", { class: "muted" }, `UTC 기준 ${interval} 봉 ${data.bars.length}개 (진행 중 ${open}개, 점선) · 부분 NAV 분은 제외 · 빈 구간은 채우지 않음`
+      + (data.coarser_rows_omitted ? ` · 5분으로 압축된 구간 ${data.coarser_rows_omitted}개는 1분 봉에서 제외` : "")),
     el("p", { class: "muted" }, hist.cash_flows_complete
       ? "현금흐름 조정 수익률/MDD를 계산할 수 있습니다."
       : `현금흐름 조정 수익률/MDD 미표시: ${hist.metrics_reason}`));
@@ -439,7 +469,7 @@ for (const button of document.querySelectorAll("nav button")) {
 }
 $("level").addEventListener("change", () => { state.parent = null; state.parentClass = null; refresh(); });
 $("account").addEventListener("change", () => { state.period = null; refresh(); });
-for (const id of ["measure", "at", "range"]) $(id).addEventListener("change", refresh);
+for (const id of ["measure", "at", "range", "interval"]) $(id).addEventListener("change", refresh);
 $("currency").addEventListener("change", () => { state.currency = $("currency").value; refresh(); });
 document.addEventListener("visibilitychange", () => { schedule(); if (document.visibilityState === "visible") refresh(); });
 window.addEventListener("online", refresh);
