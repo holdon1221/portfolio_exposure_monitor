@@ -56,7 +56,9 @@ def test_old_minutes_become_verified_five_minute_rows_and_recent_ones_stay(conn)
     again = rows(conn)
     assert compact_history(conn, NOW, eligible_minutes(conn, NOW))["minutes"] == 0 and rows(conn) == again
     write(conn, CUT - timedelta(minutes=7), 1)
-    assert rows(conn) == again
+    rebuilt = [r for r in rows(conn) if r["span_minutes"] == 5][0]
+    assert (rebuilt["low"], rebuilt["samples"], rebuilt["minutes"]) == ("1", 5, 0b11111)
+    assert [r for r in rows(conn) if r["span_minutes"] == 1] == [r for r in again if r["span_minutes"] == 1]
 
 
 def test_partial_five_minute_bucket_at_the_cutoff_is_not_compacted(conn):
@@ -229,7 +231,7 @@ def test_upgraded_five_minute_rows_keep_usd_metadata_and_merge(tmp_path):
     c.close()
 
 
-def test_late_revisions_do_not_change_what_a_compacted_row_accounts_for(tmp_path):
+def test_late_revisions_rebuild_the_compacted_row_from_snapshots(tmp_path):
     from fastapi.testclient import TestClient
 
     from portfolio_monitor.api import create_app
@@ -255,8 +257,18 @@ def test_late_revisions_do_not_change_what_a_compacted_row_accounts_for(tmp_path
                                                          "to": (start + timedelta(minutes=b)).isoformat(),
                                                          "interval": interval}).json()
 
-    assert [b["samples"] for b in get(0, 5, "5m")["bars"]] == [2]
+    five = get(0, 5, "5m")
+    assert [b["samples"] for b in five["bars"]] == [1] and five["excluded_minutes"] == 1
+    assert five["compacted_minutes_omitted"] == 0
     minute = get(0, 5, "1m")
-    assert minute["excluded_minutes"] == 2 and minute["compacted_minutes_omitted"] == 2
+    assert minute["excluded_minutes"] == 2 and minute["compacted_minutes_omitted"] == 1
     edge = get(1, 3, "5m")
     assert edge["excluded_minutes"] == 1 and edge["compacted_minutes_omitted"] == 1
+    c = connect(db)
+    totals = {"nav_krw": D(100), "usd_krw": None, "nav_quality": "exact", "completeness": "complete"}
+    repo.write_portfolio_revision(c, start, "restatement", start, start + timedelta(hours=2),
+                                  start + timedelta(hours=2), totals, [("run", "restated")], {"*": {}}, "v1")
+    assert tuple(c.execute("SELECT minutes, samples FROM nav_history").fetchone()) == (0b101, 2)
+    c.close()
+    restated = get(0, 5, "5m")
+    assert [b["samples"] for b in restated["bars"]] == [2] and restated["excluded_minutes"] == 0

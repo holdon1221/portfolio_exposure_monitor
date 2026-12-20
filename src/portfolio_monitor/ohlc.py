@@ -106,6 +106,34 @@ def eligible_minutes(conn, now: datetime, keep: timedelta = HISTORY_RETENTION) -
                                            (iso(bucket_start(now - keep, "5m")),))]
 
 
+def five_minute_bars(rows, now: datetime) -> list[dict]:
+    bars, _ = build_bars(rows, "5m", now)
+    masks: dict[str, int] = {}
+    for r in rows:
+        minute = parse_iso(r["bucket"])
+        start = iso(bucket_start(minute, "5m"))
+        masks[start] = masks.get(start, 0) | 1 << minute.minute % 5
+    for bar in bars:
+        bar["minutes"] = masks[bar["start"]]
+    return bars
+
+
+def refresh_compacted(conn, start: datetime, now: datetime) -> None:
+    rows = [{"bucket": r["minute"], "span_minutes": 1, "open": r["nav_krw"], "high": r["nav_krw"], "low": r["nav_krw"],
+             "close": r["nav_krw"], "first_at": r["valuation_at"], "last_at": r["valuation_at"], "samples": 1,
+             "quality": r["nav_quality"], "usd_krw": r["usd_krw"]} for r in conn.execute(
+        """SELECT p.minute, p.nav_krw, p.valuation_at, p.nav_quality, p.usd_krw FROM portfolio_snapshots p
+           JOIN (SELECT minute, MAX(revision) AS revision FROM portfolio_snapshots WHERE minute >= ? AND minute < ?
+                 GROUP BY minute) latest USING (minute, revision)
+           WHERE p.nav_krw IS NOT NULL AND CAST(p.nav_krw AS REAL) != 0 AND p.nav_quality IN ('exact', 'proxy', 'stale')
+           ORDER BY p.minute""", (iso(start), iso(start + timedelta(minutes=5))))]
+    if not rows:
+        conn.execute("DELETE FROM nav_history WHERE span_minutes = 5 AND bucket = ?", (iso(start),))
+        return
+    conn.execute(f"UPDATE nav_history SET {', '.join(f'{k} = ?' for k in STORED)} WHERE span_minutes = 5 AND bucket = ?",
+                 (*_stored(five_minute_bars(rows, now)[0]), iso(start)))
+
+
 def compact_history(conn, now: datetime, backed_up: list, keep: timedelta = HISTORY_RETENTION) -> dict:
     cutoff = iso(bucket_start(now - keep, "5m"))
     with write_tx(conn):
@@ -115,14 +143,7 @@ def compact_history(conn, now: datetime, backed_up: list, keep: timedelta = HIST
                             (cutoff,)).fetchall()
         if not rows:
             return {"cutoff": cutoff, "minutes": 0, "buckets": 0}
-        bars, _ = build_bars(rows, "5m", now)
-        masks: dict[str, int] = {}
-        for r in rows:
-            minute = parse_iso(r["bucket"])
-            start = iso(bucket_start(minute, "5m"))
-            masks[start] = masks.get(start, 0) | 1 << minute.minute % 5
-        for bar in bars:
-            bar["minutes"] = masks[bar["start"]]
+        bars = five_minute_bars(rows, now)
         expected = {bar["start"]: _stored(bar) for bar in bars}
         first = bars[0]["start"]
         existing = {r[0] for r in conn.execute(
