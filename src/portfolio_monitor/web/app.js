@@ -152,7 +152,7 @@ async function overview() {
       `분모: 평가된 리스크 Gross ${amount(latest.coverage.total_abs)} · 미분류 `
         + amount(Number(latest.coverage.total_abs) - Number(latest.coverage.classified_abs))
         + (unvalued ? ` · 미평가 ${unvalued}건 제외` : "") + (latest.missing_accounts.length ? " · 누락 계좌 제외" : "")));
-  if ((latest.derivatives || []).length || Number(latest.futures_gross)) {
+  if ((latest.derivatives || []).some((d) => d.type === "SWAP")) {
     const futures = latest.futures_gross === null || latest.futures_gross === undefined ? "산출 불가"
       : amount(latest.futures_gross);
     $("overview-cards").append(card("선물 Gross", futures, latest.futures_complete === false

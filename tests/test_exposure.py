@@ -599,6 +599,18 @@ def test_regression_estimated_swap_notional_and_quote_settled_swaps():
         D(2) * D(4000) * D("0.999") * D(1400)
 
 
+def test_regression_stale_settlement_quote_and_linear_swaps_without_ctvalccy():
+    spec = {"ctVal": "1", "ctMult": "1", "ctType": "linear", "settleCcy": "USDC"}
+    usdc = Position("pos:c", K("swap", "OKX", "ETH-USDC-SWAP"), D(2), "USDC", D(4000),
+                    extra={"instType": "SWAP", "spec": spec})
+    stale = Market({K("asset", "CRYPTO", "USDC"): Quote(D("0.999"), "USDT", "delayed")}, {"KRW": ONE, "USDT": D(1400)})
+    result = value_account(fetch([usdc]), stale, classify, compose)
+    swap_leaves = [leaf for leaf in result.leaves if leaf.entity != "cash:KRW"]
+    assert result.unvalued == [] and [leaf.quality for leaf in swap_leaves] == ["estimated"]
+    agg = aggregate(result.leaves, D(1_000_000), True, result.unvalued, result.derivatives)
+    assert agg["effective_leverage"] is not None and agg["effective_leverage_complete"] is False
+
+
 def test_regression_swap_price_keys_follow_the_contract_currencies():
     from portfolio_monitor.models import AccountFetch as F, FetchStatus as S
     from portfolio_monitor.snapshot import _price_keys
