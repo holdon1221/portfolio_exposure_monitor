@@ -18,7 +18,8 @@ CREATE TABLE nav_history (
 );
 
 INSERT INTO nav_history (bucket, span_minutes, open, high, low, close, first_at, last_at, samples, quality, usd_krw)
-SELECT p.minute, 1, p.nav_krw, p.nav_krw, p.nav_krw, p.nav_krw, p.minute, p.minute, 1, p.nav_quality, p.usd_krw
+SELECT p.minute, 1, p.nav_krw, p.nav_krw, p.nav_krw, p.nav_krw, p.valuation_at, p.valuation_at, 1, p.nav_quality,
+    p.usd_krw
 FROM portfolio_snapshots p
 JOIN (SELECT minute, MAX(revision) AS revision FROM portfolio_snapshots GROUP BY minute) latest USING (minute, revision)
 WHERE p.nav_krw IS NOT NULL AND CAST(p.nav_krw AS REAL) != 0 AND p.nav_quality IN ('exact', 'proxy', 'stale');
