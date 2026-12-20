@@ -486,3 +486,34 @@ def test_regression_stablecoin_derivatives_stay_in_risk_exposure():
                            lambda k: stable if k == K("asset", "CRYPTO", "USDC") else None, lambda k: None)
     agg = aggregate(result.leaves, D(1000), True)
     assert agg["totals"]["gross"] == D(100) and agg["totals"]["stablecoins"] == 0
+
+
+def test_regression_entity_keys_with_separators_stay_separate(tmp_path):
+    f = tmp_path / "p.toml"
+    f.write_text(product("TEST:ETF", 'type = "single_sector"\nmultiple = "2"\nsector = "Health Care"')
+                 + product("ETF", 'type = "single_sector"\nmultiple = "-2"\nsector = "Health Care"')
+                 .replace('venue = "US"', 'venue = "US:TEST"'))
+    items = load_products(TAX, f)
+    leaves = []
+    for key in (K("stock", "US", "TEST:ETF"), K("stock", "US:TEST", "ETF")):
+        leaves += expand("acct", key, D(100), "exact", lambda k: None, lambda k: None, products=items.get).leaves
+    entities = aggregate(leaves, D(1000), True)["dimensions"]["entity"]
+    assert len(entities) == 2 and sorted(b["net"] for b in entities.values()) == [D(-200), D(200)]
+
+
+def test_regression_unsupported_derivatives_in_mixed_etfs_are_unvalued_not_cash():
+    usdc, fund = K("asset", "CRYPTO", "USDC"), K("stock", "US", "CASHFUND")
+    comps = {MIXED: Composition("issuer_full", (Component(X, "security", D("0.9"), D(1)),
+                                                Component(usdc, "derivative", D("0.5"), D(1), mtm_weight=D("0.05")),
+                                                Component(fund, "derivative", D("0.2"), D(1), mtm_weight=D("0.05"))),
+                                fund_return=D(1)),
+             fund: Composition("issuer_full", (Component(K("cash", "T", "USD"), "cash", D(1), D(1)),),
+                               fund_return=D(1))}
+
+    def classify(k):
+        return Classification("Stablecoins", entity="USDC") if k == usdc else \
+            Classification("Equity", "Health Care", entity="X") if k == X else None
+    out = expand("acct", MIXED, D(1000), "exact", classify, comps.get)
+    agg = aggregate(out.leaves, D(1000), True)
+    assert agg["totals"]["gross"] == D(900) and agg["totals"]["stablecoins"] == 0 and agg["totals"]["etf_cash"] == 0
+    assert len(out.unvalued) == 2

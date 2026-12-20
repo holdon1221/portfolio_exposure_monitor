@@ -86,7 +86,7 @@ def worst(a: str, b: str) -> str:
 
 
 def symbol(key: InstrumentKey) -> str:
-    return f"{key.kind}:{key.venue}:{key.symbol}"
+    return ":".join(part.replace("%", "%25").replace(":", "%3A") for part in (key.kind, key.venue, key.symbol))
 
 
 def unknown_leaf(account: str, entity: str, value: Decimal, path: tuple[str, ...], reason: str,
@@ -119,7 +119,7 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
            classify: Callable[[InstrumentKey], Classification | None],
            compose: Callable[[InstrumentKey], Composition | None],
            path: tuple[str, ...] = (), out: Expansion | None = None, shares: Decimal | None = None,
-           products: Callable[[InstrumentKey], object | None] | None = None) -> Expansion:
+           products: Callable[[InstrumentKey], object | None] | None = None, in_derivative: bool = False) -> Expansion:
     out = out if out is not None else Expansion()
     here = path + (symbol(key),)
     product = products(key) if products else None
@@ -163,6 +163,11 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
             child = value * scale * component.weight * drift
             child_quality = worst(quality, "approximated" if approximated else "estimated")
             child_shares = None
+        underlying = classify(component.key) if component.kind == "derivative" else None
+        if not unknown and ((in_derivative and component.kind == "cash")
+                            or (underlying is not None and underlying.asset_class in NON_RISK)):
+            out.unvalued.append("/".join(here + (symbol(component.key),)))
+            unknown = True
         if unknown:
             pass
         elif component.kind == "cash":
@@ -173,7 +178,7 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
                                    here + (entity,)))
         else:
             expand(account, component.key, child, child_quality, classify, compose, here, out, child_shares,
-                   products)
+                   products, in_derivative or component.kind == "derivative")
         if approximated:
             continue
         if component.kind == "derivative":
