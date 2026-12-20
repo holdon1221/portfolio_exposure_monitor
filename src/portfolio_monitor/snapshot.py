@@ -15,7 +15,7 @@ from portfolio_monitor.market.book import QuoteBook
 from portfolio_monitor.models import InstrumentKey, iso, parse_iso
 from portfolio_monitor.storage import repo
 
-CALCULATION_VERSION = "calc-2026.1"
+CALCULATION_VERSION = "calc-2026.2"
 QUALITY_ORDER = ("exact", "proxy", "stale")
 
 

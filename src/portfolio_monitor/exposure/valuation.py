@@ -121,6 +121,8 @@ def _add_currency(result: AccountValuation, code: str, kind: str, native: Decima
     row = result.currencies.setdefault(f"{code}|{kind}", {"currency": code, "kind": kind, "peg": peg,
                                                           "iso": MARKET_ALIASES.get(code, code if code in ISO_UNITS
                                                                                      else None),
+                                                          "currency_kind": None if kind in ("unknown", "unattributed")
+                                                          else currency_kind(code),
                                                           "native": Decimal(0), "krw": Decimal(0)})
     if krw is None or native is None and kind != "unattributed":
         result.currency_complete = False
@@ -139,7 +141,7 @@ def _holding_currency(p: Position, market: Market, classify) -> tuple[Decimal | 
                                                                      Decimal | None]:
     value, _, currency, native, basis = _source(_valuations(p, market))
     if p.extra.get("currency_reported") is False:
-        return value, None, "security", None, None
+        return value, None, "unknown", None, None
     if p.instrument.kind == "asset" and value is not None and basis == "quantity":
         kind, peg = _code_kind(p.instrument.symbol, classify)
         return value, p.instrument.symbol, kind, peg, p.quantity
@@ -152,10 +154,9 @@ def _fx_legs(account: str, p: Position, market: Market) -> tuple[Leaf | None, li
     if len(pair) != 6 or p.price is None or p.price <= 0 or not p.extra.get("quantity_reported", True):
         return None, []
     base_krw, quote_krw = market.to_krw(p.quantity, base), market.to_krw(-p.quantity * p.price, quote)
-    legs = [{"position": p.position_key, "pair": f"{base}/{quote}", "currency": base, "native": p.quantity,
-             "krw": base_krw},
-            {"position": p.position_key, "pair": f"{base}/{quote}", "currency": quote, "native": -p.quantity * p.price,
-             "krw": quote_krw}]
+    legs = [{"position": p.position_key, "pair": f"{base}/{quote}", "currency": code, "native": native, "krw": krw,
+             "currency_kind": currency_kind(code), "iso": MARKET_ALIASES.get(code, code if code in ISO_UNITS else None)}
+            for code, native, krw in ((base, p.quantity, base_krw), (quote, -p.quantity * p.price, quote_krw))]
     entity = f"{base}/{quote}"
     if base_krw is None or quote_krw is None:
         return None, legs

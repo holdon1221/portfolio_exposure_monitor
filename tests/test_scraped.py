@@ -82,9 +82,12 @@ def test_isa_account_itemized():
     assert [c[1] for c in calls] == ["get_normalized_accounts", "get_normalized_holdings"]
     assert calls[1][2] == {"accountNumber": ISA}
     assert fetch.equity_reported == {"KRW": Decimal("8987000")}
-    assert fetch.cash == {"KRW": Decimal("2000000")} and fetch.cash_quality is CashQuality.PROXY
+    assert fetch.cash == {} and fetch.cash_quality is CashQuality.PROXY
     by_key = {p.position_key: p for p in fetch.positions}
-    assert set(by_key) == {"domestic_stock:069500:KRW", "foreign_stock:AAPL:USD", "fund:K55101BT3740:KRW"}
+    assert set(by_key) == {"domestic_stock:069500:KRW", "foreign_stock:AAPL:USD", "fund:K55101BT3740:KRW",
+                           "cash:unreported"}
+    assert by_key["cash:unreported"].extra["value_krw"] == Decimal("2000000")
+    assert by_key["cash:unreported"].extra["currency_reported"] is False
     assert by_key["domestic_stock:069500:KRW"].quantity == Decimal("100")
     assert by_key["foreign_stock:AAPL:USD"].market_value == Decimal("1705.00")
     assert by_key["foreign_stock:AAPL:USD"].currency == "USD"
@@ -198,7 +201,7 @@ def test_foreign_cash_uses_native_amount_or_flags():
     accounts = json.loads(json.dumps(ACCOUNTS))
     accounts["accounts"][0]["totalAssetRaw"] = "9,127,000"
     fetch = run(make(fake_call(accounts=accounts, holdings=holdings)))
-    assert fetch.cash == {"KRW": Decimal("2000000"), "USD": Decimal("100.00")}
+    assert fetch.cash == {"USD": Decimal("100.00")}
     assert fetch.nav_quality is NavQuality.PROXY
     del holdings["holdings"][-1]["fxRateRaw"]
     fetch = run(make(fake_call(accounts=accounts, holdings=holdings)))
@@ -233,8 +236,11 @@ def test_regression_missing_currency_is_not_attributed_to_krw():
     by_venue = {p.instrument.venue: p for p in fetch.positions}
     assert by_venue["SCRAPED"].extra["currency_reported"] is False
     assert by_venue["XKRX"].extra["currency_reported"] is True
-    assert fetch.detail["cash_currency_reported"] is False
-    result = value_account(fetch, Market({}, {"KRW": Decimal(1), "USD": Decimal(1400)}), lambda k: None,
+    assert fetch.detail["cash_currency_reported"] is False and "KRW" not in fetch.cash
+    from portfolio_monitor.classification.resolver import rule_classification
+    result = value_account(fetch, Market({}, {"KRW": Decimal(1), "USD": Decimal(1400)}), rule_classification,
                            lambda k: None)
-    assert result.currencies["unknown|security"]["krw"] == Decimal(5000) and not result.currency_complete
-    assert "KRW|security" in result.currencies
+    assert result.currencies["unknown|unknown"]["krw"] == Decimal(2_005_000) and not result.currency_complete
+    assert "KRW|security" in result.currencies and "KRW|fiat" not in result.currencies
+    cash = [leaf for leaf in result.leaves if leaf.classification.asset_class == "Cash"]
+    assert sum(leaf.exposure for leaf in cash) == Decimal(2_000_000)

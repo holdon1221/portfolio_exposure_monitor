@@ -24,6 +24,8 @@ VENUE_MARKETS = {"XKRX": "KR", "US": "US"}
 
 
 def rule_classification(key: InstrumentKey) -> Classification | None:
+    if key.kind == "cash":
+        return Classification(CASH, entity=f"cash:{key.symbol}")
     if key.kind == "asset" and key.venue == "CRYPTO":
         code = key.symbol.upper()
         if code in STABLECOIN_CODES:
