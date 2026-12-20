@@ -53,7 +53,10 @@ function chart(id) {
   if (!window.echarts) return null;
   const node = $(id);
   const existing = state.charts[id];
-  if (existing && existing.getDom() === node) return existing;
+  if (existing && existing.getDom() === node) {
+    existing.resize();
+    return existing;
+  }
   if (existing) existing.dispose();
   state.charts[id] = echarts.init(node, "dark");
   return state.charts[id];
@@ -437,7 +440,7 @@ function drawCandles(id, data, key) {
     const label = $("history-window");
     if (label) label.textContent = windowText(z.startValue, z.endValue);
   });
-  return { shown: bars.length, zoomed };
+  return { shown: bars.length, open: bars.filter((b) => !b.closed).length, zoomed, currency };
 }
 
 let historyRequest = 0;
@@ -464,15 +467,15 @@ async function history() {
   const since = new Date(Math.max(start.getTime(), end.getTime() - 365 * 86400000));
   const hist = await api(`/v1/portfolio/history?from=${since.toISOString()}&to=${end.toISOString()}&resolution=1d`);
   if (request !== historyRequest) return;
-  const open = data.bars.filter((b) => !b.closed).length;
-  const noRate = state.currency === "USD" ? data.bars.filter((b) => !b.usd).length : 0;
-  const notes = [`${utc(data.from)} ~ ${utc(data.to)} UTC · 봉 ${drawn ? drawn.shown : data.bars.length}개`
+  const open = drawn ? drawn.open : 0;
+  const noRate = drawn && drawn.currency === "USD"
+    ? data.bars.reduce((n, b) => n + b.samples - (b.usd ? b.usd.samples : 0), 0) : 0;
+  const notes = [`${utc(data.from)} ~ ${utc(data.to)} UTC · 봉 ${drawn ? drawn.shown : 0}개`
     + (open ? ` (진행 중 ${open}개, 점선)` : "")];
-
   if (!data.earliest) notes.push("기록된 NAV가 없습니다");
   else if (Date.parse(data.earliest) > Date.parse(data.from)) notes.push(`기록은 ${utc(data.earliest)} UTC부터 있어 선택 기간 중 일부만 표시`);
   if (data.excluded_minutes) notes.push(`계좌 누락 등으로 전체 NAV를 확인할 수 없는 ${data.excluded_minutes.toLocaleString("ko-KR")}분 제외`);
-  if (noRate) notes.push(`분별 환율이 없어 USD 봉 ${noRate}개 제외`);
+  if (noRate) notes.push(`환율이 없는 ${noRate.toLocaleString("ko-KR")}분은 USD 봉에서 제외`);
   if (data.coarser_rows_omitted) notes.push(`5분으로 압축된 구간 ${data.coarser_rows_omitted}개는 1분 봉에서 제외`);
   $("history-notes").replaceChildren(el("p", { class: "muted" }, notes.join(" · ")),
     drawn && drawn.zoomed ? el("p", { class: "muted" }, el("span", { id: "history-window" }, currentWindow()),
