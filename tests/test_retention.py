@@ -111,7 +111,7 @@ def test_minutes_written_after_the_backup_abort_the_compaction(conn):
 
 def test_upgrade_from_version_eight_keeps_rows_and_allows_compaction(tmp_path):
     c = connect(tmp_path / "v8.db")
-    for path in sorted(MIGRATIONS_DIR.glob("*.sql"))[:8]:
+    for path in sorted(MIGRATIONS_DIR.glob("*.sql"))[:9]:
         with write_tx(c):
             for statement in path.read_text().split(";\n"):
                 if statement.strip():

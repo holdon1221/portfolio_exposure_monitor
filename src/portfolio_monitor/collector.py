@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import fcntl
+import hashlib
 import logging
 import random
 import shutil
@@ -19,6 +20,7 @@ import httpx
 from portfolio_monitor.adapters import build_adapter, check_distinct_credentials
 from portfolio_monitor.adapters.common import ProviderError, guarded_fetch
 from portfolio_monitor.adapters.toss import TossAdapter
+from portfolio_monitor.classification.products import ProductLookup, load_products_text, record_products
 from portfolio_monitor.classification.resolver import load_overrides, load_toss_mapping, sync_overrides, sync_toss, \
     toss_rows
 from portfolio_monitor.classification.taxonomy import load_taxonomy
@@ -248,12 +250,27 @@ class Collector:
         else:
             repo.resolve_alert(self.conn, "sec:holdings", now)
 
+    def product_lookup(self):
+        path = self.settings.products
+        try:
+            data = path.read_bytes() if path is not None else None
+            stamp = hashlib.sha256(data).hexdigest() if data is not None else None
+            if data is not None and stamp != getattr(self, "_products_stamp", None):
+                record_products(self.conn, load_products_text(self.taxonomy, data.decode()), self.clock())
+                self._products_stamp = stamp
+                repo.resolve_alert(self.conn, "classification:products", self.clock())
+        except (OSError, ValueError, ArithmeticError, sqlite3.Error) as exc:
+            repo.raise_alert(self.conn, "classification:products", "warning",
+                             f"product file could not be loaded ({type(exc).__name__})", self.clock())
+        return lambda knowledge: ProductLookup(self.conn, knowledge)
+
     def snapshot(self, minute: datetime, kind: str, knowledge: datetime) -> bool:
         s = self.settings.scheduler
         boundary = self.cutoff(minute)
         try:
             snap = compute_snapshot(self.conn, self.accounts, self.book, minute, boundary, knowledge, self.compose,
-                                    timedelta(seconds=s.stale_after_seconds), timedelta(seconds=s.drop_after_seconds))
+                                    timedelta(seconds=s.stale_after_seconds), timedelta(seconds=s.drop_after_seconds),
+                                    self.product_lookup())
             written = write_snapshot(self.conn, snap, kind, boundary, self.clock())
         except ReplayRequired:
             log.warning("quote history trimmed for %s; snapshot skipped", minute)

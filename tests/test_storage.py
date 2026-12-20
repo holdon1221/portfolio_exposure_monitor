@@ -307,6 +307,7 @@ def test_nav_history_follows_the_latest_revision_and_skips_partial_nav(conn):
     repo.write_portfolio_revision(conn, T1, "timely", T1, T1, T1, totals(nav_quality="partial"), [("run", "c")],
                                   {"*": {}}, "v1")
     rows = conn.execute("SELECT bucket, close, samples FROM nav_history").fetchall()
+    assert conn.execute("SELECT first_at FROM nav_history").fetchone()[0] == "2026-12-01T00:00:00.000000Z"
     assert [(r["bucket"][11:16], r["samples"]) for r in rows] == [("00:00", 1)]
     repo.write_portfolio_revision(conn, T0, "late", T0, T0, T0, totals(nav_krw=Decimal("1200")),
                                   [("run", "a"), ("run", "b")], {"*": {}}, "v1")
@@ -342,3 +343,34 @@ def test_nav_history_migration_backfills_latest_complete_minutes(tmp_path):
     rows = [tuple(r) for r in c.execute("SELECT bucket, close, quality FROM nav_history")]
     assert rows == [("2026-12-01T00:00:00.000000Z", "110", "proxy")]
     c.close()
+
+
+def test_duplicate_migration_numbers_stop_the_migration(tmp_path, monkeypatch):
+    import shutil
+    from portfolio_monitor.storage import db
+    copy = tmp_path / "migrations"
+    shutil.copytree(MIGRATIONS_DIR, copy)
+    (copy / "0008_duplicate.sql").write_text("CREATE TABLE never_created (x INTEGER);\n")
+    monkeypatch.setattr(db, "MIGRATIONS_DIR", copy)
+    c = connect(tmp_path / "d.db")
+    with pytest.raises(RuntimeError):
+        migrate(c)
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 0
+    c.close()
+
+
+def test_nav_history_keeps_collected_proxy_nav_and_drops_missing_accounts(conn):
+    T1 = T0 + timedelta(minutes=1)
+    repo.write_portfolio_revision(conn, T0, "timely", T0, T0, T0, totals(nav_quality="proxy", completeness="partial"),
+                                  [("run", "a")], {"*": {}}, "v1")
+    repo.write_portfolio_revision(conn, T1, "timely", T1, T1, T1,
+                                  totals(nav_quality="partial", completeness="partial", missing_accounts=[ACC]),
+                                  [("run", "b")], {"*": {}}, "v1")
+    assert [(r["bucket"][11:16], r["quality"]) for r in conn.execute("SELECT * FROM nav_history")] == [("00:00", "proxy")]
+
+
+def test_nav_history_records_the_valuation_time_as_observation(conn):
+    at = T0 + timedelta(seconds=50)
+    repo.write_portfolio_revision(conn, T0, "timely", at, at, at, totals(), [("run", "a")], {"*": {}}, "v1")
+    row = conn.execute("SELECT bucket, first_at, last_at FROM nav_history").fetchone()
+    assert row["bucket"].endswith("00:00:00.000000Z") and row["first_at"] == row["last_at"] == "2026-12-01T00:00:50.000000Z"
