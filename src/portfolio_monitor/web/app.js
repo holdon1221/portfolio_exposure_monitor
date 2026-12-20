@@ -6,7 +6,7 @@ const STALE_SNAPSHOT_MS = 3 * 60 * 1000;
 const state = {
   authenticated: false, view: "overview", latest: null, currency: "KRW", timer: null, charts: {},
   controller: null, account: null, etf: null, etfOffset: 0, parentClass: null, open: new Set(), period: null, seq: 0,
-  events: [],
+  events: [], generation: 0, inflight: false,
 };
 const $ = (id) => document.getElementById(id);
 
@@ -22,15 +22,19 @@ function el(tag, attrs = {}, ...children) {
 }
 
 class AuthError extends Error {}
+class Superseded extends Error {}
 
 async function api(path) {
+  const generation = state.generation;
   const response = await fetch(path, { credentials: "same-origin", cache: "no-store", signal: state.controller.signal });
   if (response.status === 401) {
     endSession();
     throw new AuthError("login required");
   }
   if (!response.ok) throw new Error(`${path} ${response.status}`);
-  return response.json();
+  const body = await response.json();
+  if (generation !== state.generation) throw new Superseded(path);
+  return body;
 }
 
 function money(value, rate, currency = state.currency) {
@@ -303,7 +307,7 @@ async function positions() {
     $("positions").replaceChildren(el("h3", {}, account.label), el("p", { class: "muted" },
       `포지션 기준 ${data.positions_as_of} · NAV ${data.nav_quality} · 현금 ${cash} (${data.cash_quality})`), table);
   } catch (error) {
-    if (!(error instanceof AuthError) && seq === state.seq) {
+    if (!(error instanceof AuthError) && !(error instanceof Superseded) && seq === state.seq) {
       $("positions").replaceChildren(el("h3", {}, account.label), errorBox(error));
     }
   }
@@ -360,7 +364,7 @@ async function holdings() {
       + ` · 확보 ${v.retrieved_at} · 커버리지 ${v.coverage ?? "—"} · 레버리지 ${e.leverage ?? "없음"}`),
     el("h4", {}, "리밸런싱"), related.length ? eventList : el("p", { class: "muted" }, "추적 중인 이벤트 없음"), table, pager);
   } catch (error) {
-    if (!(error instanceof AuthError) && seq === state.seq) {
+    if (!(error instanceof AuthError) && !(error instanceof Superseded) && seq === state.seq) {
       $("holdings").replaceChildren(el("h3", {}, e.symbol), errorBox(error));
     }
   }
@@ -491,21 +495,26 @@ async function history() {
 
 const views = { overview, exposure, accounts, etf, history };
 
-async function refresh() {
-  if (!state.authenticated) return;
+async function refresh(poll = false) {
+  if (!state.authenticated || (poll && state.inflight)) return;
+  const generation = ++state.generation;
   historyRequest += 1;
+  state.inflight = true;
   try {
     state.latest = await api("/v1/portfolio/latest");
     await views[state.view]();
-    banners(false);
+    if (generation === state.generation) banners(false);
   } catch (error) {
-    if (!(error instanceof AuthError) && error.name !== "AbortError") banners(true);
+    if (generation === state.generation && !(error instanceof AuthError) && !(error instanceof Superseded)
+      && error.name !== "AbortError") banners(true);
+  } finally {
+    if (generation === state.generation) state.inflight = false;
   }
 }
 
 function schedule() {
   clearInterval(state.timer);
-  state.timer = state.authenticated && document.visibilityState === "visible" ? setInterval(refresh, 10000) : null;
+  state.timer = state.authenticated && document.visibilityState === "visible" ? setInterval(() => refresh(true), 10000) : null;
 }
 
 function clearData() {
