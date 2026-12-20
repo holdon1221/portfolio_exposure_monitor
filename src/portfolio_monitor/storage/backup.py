@@ -243,7 +243,7 @@ def compact_with_backup(db_path: Path, backup_dir: Path, key: bytes, now: dateti
     conn = connect(db_path)
     try:
         if not eligible_minutes(conn, now):
-            return compact_history(conn, now)
+            return {"minutes": 0, "buckets": 0}
     finally:
         conn.close()
     path = create_backup(db_path, backup_dir, key, now)
@@ -257,7 +257,7 @@ def compact_with_backup(db_path: Path, backup_dir: Path, key: bytes, now: dateti
             check.close()
     conn = connect(db_path)
     try:
-        result = compact_history(conn, now, backed_up=backed_up)
+        result = compact_history(conn, now, backed_up)
     finally:
         conn.close()
     return {"backup": path.name, **result}

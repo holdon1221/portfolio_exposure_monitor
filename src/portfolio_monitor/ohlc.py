@@ -107,10 +107,10 @@ def eligible_minutes(conn, now: datetime, keep: timedelta = HISTORY_RETENTION) -
            WHERE span_minutes = 1 AND bucket < ? ORDER BY bucket""", (iso(bucket_start(now - keep, "5m")),))]
 
 
-def compact_history(conn, now: datetime, keep: timedelta = HISTORY_RETENTION, backed_up: list | None = None) -> dict:
+def compact_history(conn, now: datetime, backed_up: list, keep: timedelta = HISTORY_RETENTION) -> dict:
     cutoff = iso(bucket_start(now - keep, "5m"))
     with write_tx(conn):
-        if backed_up is not None and eligible_minutes(conn, now, keep) != backed_up:
+        if eligible_minutes(conn, now, keep) != backed_up:
             raise ValueError("minute rows changed after the verified backup; run the compaction again")
         rows = conn.execute("SELECT * FROM nav_history WHERE span_minutes = 1 AND bucket < ? ORDER BY bucket",
                             (cutoff,)).fetchall()
