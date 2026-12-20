@@ -359,6 +359,11 @@ function candleWindow(c, data) {
 const windowText = (a, b) => `화면 표시 ${utc(new Date(a).toISOString())} ~ ${utc(new Date(b).toISOString())} UTC`;
 let historyZoom = null;
 
+function currentWindow() {
+  const z = chart("history-chart")?.getOption().dataZoom?.[0];
+  return z ? windowText(z.startValue, z.endValue) : "";
+}
+
 function drawCandles(id, data, key) {
   const c = chart(id);
   if (!c) return null;
@@ -379,7 +384,6 @@ function drawCandles(id, data, key) {
   const anchor = bars.length ? Math.min(to, Date.parse(bars[bars.length - 1].end)) : to;
   let zs = Math.max(from, anchor - w.visible);
   let ze = Math.min(to, zs + w.visible);
-  if (historyZoom && historyZoom.key !== key) historyZoom = null;
   if (zoomed && historyZoom) ({ start: zs, end: ze } = historyZoom);
   const zoom = zoomed ? [{ type: "inside", startValue: zs, endValue: ze },
     { type: "slider", startValue: zs, endValue: ze, height: 16, bottom: 4, labelFormatter: () => "" }] : [];
@@ -411,7 +415,7 @@ function drawCandles(id, data, key) {
     const label = $("history-window");
     if (label) label.textContent = windowText(z.startValue, z.endValue);
   });
-  return { shown: bars.length, zoomed, window: windowText(zs, ze) };
+  return { shown: bars.length, zoomed };
 }
 
 let historyRequest = 0;
@@ -420,6 +424,8 @@ async function history() {
   const request = ++historyRequest;
   const days = Number($("range").value);
   const interval = $("interval").value;
+  const key = `${days}|${interval}|${state.currency}`;
+  if (historyZoom && historyZoom.key !== key) historyZoom = null;
   const end = new Date();
   const start = new Date(end.getTime() - days * 86400000);
   const expected = MINUTES[interval] ? Math.ceil(days * 1440 / MINUTES[interval]) : 0;
@@ -432,7 +438,7 @@ async function history() {
   }
   const data = await api(`/v1/portfolio/ohlc?from=${start.toISOString()}&to=${end.toISOString()}&interval=${interval}`);
   if (request !== historyRequest) return;
-  const drawn = drawCandles("history-chart", data, `${days}|${interval}|${state.currency}`);
+  const drawn = drawCandles("history-chart", data, key);
   const since = new Date(Math.max(start.getTime(), end.getTime() - 365 * 86400000));
   const hist = await api(`/v1/portfolio/history?from=${since.toISOString()}&to=${end.toISOString()}&resolution=1d`);
   if (request !== historyRequest) return;
@@ -447,7 +453,7 @@ async function history() {
   if (noRate) notes.push(`분별 환율이 없어 USD 봉 ${noRate}개 제외`);
   if (data.coarser_rows_omitted) notes.push(`5분으로 압축된 구간 ${data.coarser_rows_omitted}개는 1분 봉에서 제외`);
   $("history-notes").replaceChildren(el("p", { class: "muted" }, notes.join(" · ")),
-    drawn && drawn.zoomed ? el("p", { class: "muted" }, el("span", { id: "history-window" }, drawn.window),
+    drawn && drawn.zoomed ? el("p", { class: "muted" }, el("span", { id: "history-window" }, currentWindow()),
       " — 봉이 많아 일부 구간만 표시, 아래 슬라이더나 드래그로 전체 기간 이동") : "",
     el("p", { class: "muted" }, hist.cash_flows_complete
       ? "현금흐름 조정 수익률/MDD를 계산할 수 있습니다."
