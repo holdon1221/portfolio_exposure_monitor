@@ -23,7 +23,18 @@ NOTIONAL_TOLERANCE = Decimal("0.005")
 REMAINDER_TOLERANCE = Decimal("1000")
 PROVIDER_REL_TOLERANCE = Decimal("0.0005")
 REVALUED_REL_TOLERANCE = Decimal("0.005")
-FIAT = frozenset({"KRW", "USD", "EUR", "JPY", "GBP", "CNY", "HKD", "SGD", "AUD", "CAD", "CHF"})
+FIAT = frozenset({
+    "AED", "AFN", "ALL", "AMD", "ANG", "AOA", "ARS", "AUD", "AWG", "AZN", "BAM", "BBD", "BDT", "BGN", "BHD", "BIF",
+    "BMD", "BND", "BOB", "BRL", "BSD", "BTN", "BWP", "BYN", "BZD", "CAD", "CDF", "CHF", "CLP", "CNH", "CNY", "COP",
+    "CRC", "CUP", "CVE", "CZK", "DJF", "DKK", "DOP", "DZD", "EGP", "ERN", "ETB", "EUR", "FJD", "FKP", "GBP", "GEL",
+    "GHS", "GIP", "GMD", "GNF", "GTQ", "GYD", "HKD", "HNL", "HTG", "HUF", "IDR", "ILS", "INR", "IQD", "IRR", "ISK",
+    "JMD", "JOD", "JPY", "KES", "KGS", "KHR", "KMF", "KPW", "KRW", "KWD", "KYD", "KZT", "LAK", "LBP", "LKR", "LRD",
+    "LSL", "LYD", "MAD", "MDL", "MGA", "MKD", "MMK", "MNT", "MOP", "MRU", "MUR", "MVR", "MWK", "MXN", "MYR", "MZN",
+    "NAD", "NGN", "NIO", "NOK", "NPR", "NZD", "OMR", "PAB", "PEN", "PGK", "PHP", "PKR", "PLN", "PYG", "QAR", "RON",
+    "RSD", "RUB", "RWF", "SAR", "SBD", "SCR", "SDG", "SEK", "SGD", "SHP", "SLE", "SOS", "SRD", "SSP", "STN", "SVC",
+    "SYP", "SZL", "THB", "TJS", "TMT", "TND", "TOP", "TRY", "TTD", "TWD", "TZS", "UAH", "UGX", "USD", "UYU", "UZS",
+    "VES", "VND", "VUV", "WST", "XAF", "XCD", "XOF", "XPF", "YER", "ZAR", "ZMW", "ZWG"
+})
 
 
 @dataclass(frozen=True)
@@ -61,37 +72,38 @@ def _crypto_key(code: str) -> InstrumentKey:
     return InstrumentKey("asset", "CRYPTO", code)
 
 
-def _valuations(p: Position, market: Market) -> Iterator[tuple[Decimal | None, str, str | None, Decimal | None]]:
+def _valuations(p: Position, market: Market) -> Iterator[tuple]:
     quantity_known = p.extra.get("quantity_reported", True)
     quote = market.prices.get(p.instrument)
     if quote is not None and quantity_known:
         native = p.quantity * quote.price
         yield market.to_krw(native, quote.currency), (
-            "exact" if quote.quality in ("live", "nav") else "estimated"), quote.currency, native
+            "exact" if quote.quality in ("live", "nav") else "estimated"), quote.currency, native, "quantity"
     if p.instrument.kind == "asset" and quantity_known:
-        yield market.to_krw(p.quantity, p.instrument.symbol), "exact", p.instrument.symbol, p.quantity
+        yield market.to_krw(p.quantity, p.instrument.symbol), "exact", p.instrument.symbol, p.quantity, "quantity"
     if p.price is not None and p.currency and quantity_known:
-        yield market.to_krw(p.quantity * p.price, p.currency), "estimated", p.currency, p.quantity * p.price
+        yield (market.to_krw(p.quantity * p.price, p.currency), "estimated", p.currency, p.quantity * p.price,
+               "quantity")
     yield from _provider_values(p, market)
 
 
-def _provider_values(p: Position, market: Market) -> Iterator[tuple[Decimal | None, str, str | None, Decimal | None]]:
+def _provider_values(p: Position, market: Market) -> Iterator[tuple]:
     if p.extra.get("value_krw") is not None:
         known = p.market_value is not None and p.currency
         yield (Decimal(p.extra["value_krw"]), "estimated", p.currency if known else None,
-               p.market_value if known else None)
+               p.market_value if known else None, "provider")
     if p.market_value is not None and p.currency:
-        yield market.to_krw(p.market_value, p.currency), "estimated", p.currency, p.market_value
+        yield market.to_krw(p.market_value, p.currency), "estimated", p.currency, p.market_value, "provider"
 
 
-def _source(values) -> tuple[Decimal | None, str, str | None, Decimal | None]:
+def _source(values) -> tuple[Decimal | None, str, str | None, Decimal | None, str | None]:
     fallback = None
-    for value, quality, currency, native in values:
+    for value, quality, currency, native, basis in values:
         if value is not None:
-            return value, quality, currency, native
+            return value, quality, currency, native, basis
         if fallback is None and currency is not None:
-            fallback = (None, "missing", currency, native)
-    return fallback or (None, "missing", None, None)
+            fallback = (None, "missing", currency, native, basis)
+    return fallback or (None, "missing", None, None, None)
 
 
 def _first(values) -> tuple[Decimal | None, str]:
@@ -112,26 +124,28 @@ def _add_currency(result: AccountValuation, code: str, kind: str, native: Decima
     row["native"] = None if native is None or row["native"] is None else row["native"] + native
 
 
-def _code_kind(code: str, classify, cash: bool) -> tuple[str, str | None]:
+def _code_kind(code: str, classify) -> tuple[str, str | None]:
     cls = classify(_crypto_key(code))
     if cls is not None and cls.asset_class == STABLECOINS:
         return "stablecoin", "USD"
-    return ("fiat" if cash or code in FIAT or (cls is not None and cls.asset_class == CASH) else "crypto"), None
+    return ("fiat" if code in FIAT else "crypto"), None
 
 
 def _holding_currency(p: Position, market: Market, classify) -> tuple[Decimal | None, str | None, str, str | None,
                                                                      Decimal | None]:
-    value, _, currency, native = _source(_valuations(p, market))
-    if p.instrument.kind == "asset" and p.extra.get("quantity_reported", True):
-        kind, peg = _code_kind(p.instrument.symbol, classify, False)
-        return value, p.instrument.symbol, kind, peg, p.quantity
+    value, _, currency, native, basis = _source(_valuations(p, market))
+    if p.instrument.kind == "asset":
+        kind, peg = _code_kind(p.instrument.symbol, classify)
+        if basis == "quantity":
+            return value, p.instrument.symbol, kind, peg, p.quantity
+        return value, p.instrument.symbol, kind, peg, None
     return value, currency, "security", None, native
 
 
 def _fx_legs(account: str, p: Position, market: Market) -> tuple[Leaf | None, list[dict]]:
     pair = p.instrument.symbol.replace("/", "").upper()
     base, quote = pair[:3], pair[3:]
-    if len(pair) != 6 or p.price is None or p.price <= 0:
+    if len(pair) != 6 or p.price is None or p.price <= 0 or not p.extra.get("quantity_reported", True):
         return None, []
     base_krw, quote_krw = market.to_krw(p.quantity, base), market.to_krw(-p.quantity * p.price, quote)
     legs = [{"position": p.position_key, "pair": f"{base}/{quote}", "currency": base, "native": p.quantity,
@@ -216,10 +230,10 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
         nav = revalued
     result = AccountValuation(account, nav, fetch.nav_quality.value if nav is not None else "missing")
     for currency, amount, value in zip(fetch.cash, fetch.cash.values(), cash_values):
-        kind, peg = _code_kind(currency, classify, True)
+        kind, peg = _code_kind(currency, classify)
         _add_currency(result, currency, kind, amount, value, peg)
     for (currency, amount), value in zip(fetch.liabilities.items(), debt_values):
-        kind, peg = _code_kind(currency, classify, False)
+        kind, peg = _code_kind(currency, classify)
         _add_currency(result, currency, kind, -amount, value, peg)
     for p in nav_positions:
         value, code, kind, peg, native = _holding_currency(p, market, classify)
