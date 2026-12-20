@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from portfolio_monitor.exposure.lookthrough import CASH, EQUITY, ETF_CASH, ETF_UNITEMIZED, NON_RISK, STABLECOINS, UNKNOWN, \
-    Leaf, worst
+from portfolio_monitor.exposure.lookthrough import CASH, CASH_EQUIVALENT, EQUITY, ETF_CASH, ETF_UNITEMIZED, \
+    FIXED_INCOME, INDEX, NON_RISK, STABLECOINS, UNKNOWN, Leaf, worst
 
-DIMENSIONS = ("asset_class", "sector", "industry_group", "industry", "sub_industry", "entity")
+DIMENSIONS = ("asset_class", "sector", "industry_group", "industry", "sub_industry", "entity", "index", "country")
 LEVELS = ("sector", "industry_group", "industry", "sub_industry")
 HUNDRED = Decimal(100)
+UNASSIGNED = "unassigned"
+METHOD = "product-exposure-v2"
 ZERO = Decimal(0)
 
 
@@ -17,6 +19,11 @@ def _bucket_key(leaf: Leaf, dimension: str) -> tuple[str, str]:
         return c.asset_class, c.asset_class
     if dimension == "entity":
         return leaf.entity, leaf.entity
+    if dimension in ("index", "country"):
+        value = getattr(c, dimension) or UNASSIGNED
+        return value, value
+    if c.asset_class in (INDEX, FIXED_INCOME) and c.entity:
+        return f"{c.asset_class} > {c.entity}", c.entity
     if c.asset_class != EQUITY:
         return c.asset_class, c.asset_class
     parts: list[str] = []
@@ -68,6 +75,7 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
                                and leaf.classification.sector is None), ZERO)
     classified_abs = total_abs - unknown_abs - unclassified_equity
     return {
+        "method": METHOD,
         "nav": nav,
         "ratios_defined": nav_complete,
         "totals": {
@@ -81,6 +89,8 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
             "etf_cash": sum((leaf.exposure for leaf in leaves if leaf.classification.asset_class == ETF_CASH), ZERO),
             "etf_unitemized": sum((leaf.exposure for leaf in leaves
                                    if leaf.classification.asset_class == ETF_UNITEMIZED), ZERO),
+            "cash_equivalents": sum((leaf.exposure for leaf in leaves
+                                     if leaf.classification.asset_class == CASH_EQUIVALENT), ZERO),
             "stablecoins": sum((leaf.exposure for leaf in risk if leaf.classification.asset_class == STABLECOINS),
                                ZERO),
         },

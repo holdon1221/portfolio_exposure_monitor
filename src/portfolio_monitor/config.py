@@ -51,6 +51,7 @@ class Settings:
     scheduler: SchedulerSettings = field(default_factory=SchedulerSettings)
     accounts: tuple[AccountConfig, ...] = ()
     replica_dir: Path | None = None
+    products: Path | None = None
 
     @property
     def db_path(self) -> Path:
@@ -127,6 +128,7 @@ def load_settings(path: Path) -> Settings:
         scheduler=scheduler,
         accounts=accounts,
         replica_dir=Path(service["replica_dir"]) if service.get("replica_dir") else None,
+        products=Path(service["products"]).expanduser() if service.get("products") else None,
     )
 
 

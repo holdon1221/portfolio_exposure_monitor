@@ -13,8 +13,11 @@ CASH = "Cash"
 ETF_CASH = "Cash (ETF-internal)"
 ETF_UNITEMIZED = "Unitemized balance (ETF-internal)"
 OTHER = "Other"
+INDEX = "Index"
+FIXED_INCOME = "Fixed Income"
+CASH_EQUIVALENT = "Cash equivalents"
 UNKNOWN = "Unknown data"
-NON_RISK = frozenset({CASH, ETF_CASH, ETF_UNITEMIZED})
+NON_RISK = frozenset({CASH, ETF_CASH, ETF_UNITEMIZED, CASH_EQUIVALENT})
 MAX_DEPTH = 5
 ONE = Decimal(1)
 ZERO = Decimal(0)
@@ -31,6 +34,8 @@ class Classification:
     sub_industry: str | None = None
     entity: str | None = None
     fund: bool = False
+    country: str | None = None
+    index: str | None = None
 
 
 @dataclass(frozen=True)
@@ -72,6 +77,7 @@ class Expansion:
     leaves: list[Leaf] = field(default_factory=list)
     residuals: list[tuple[tuple[str, ...], Decimal]] = field(default_factory=list)
     unvalued: list[str] = field(default_factory=list)
+    products: set[str] = field(default_factory=set)
 
 
 def worst(a: str, b: str) -> str:
@@ -111,9 +117,15 @@ def _per_share(composition: Composition, component: Component, shares: Decimal |
 def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
            classify: Callable[[InstrumentKey], Classification | None],
            compose: Callable[[InstrumentKey], Composition | None],
-           path: tuple[str, ...] = (), out: Expansion | None = None, shares: Decimal | None = None) -> Expansion:
+           path: tuple[str, ...] = (), out: Expansion | None = None, shares: Decimal | None = None,
+           products: Callable[[InstrumentKey], object | None] | None = None) -> Expansion:
     out = out if out is not None else Expansion()
     here = path + (symbol(key),)
+    product = products(key) if products else None
+    if product is not None:
+        out.leaves.append(Leaf(account, symbol(key), product.classification, value * product.multiple, quality, here))
+        out.products.add(product.ref)
+        return out
     composition = compose(key)
     if composition is None:
         out.leaves.append(classified_leaf(account, key, classify(key), value, quality, here))
@@ -157,7 +169,8 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
                                                                    entity=entity), child, child_quality,
                                    here + (entity,)))
         else:
-            expand(account, component.key, child, child_quality, classify, compose, here, out, child_shares)
+            expand(account, component.key, child, child_quality, classify, compose, here, out, child_shares,
+                   products)
         if approximated:
             continue
         if component.kind == "derivative":

@@ -1,7 +1,8 @@
 "use strict";
 
 const LEVELS = ["asset_class", "sector", "industry_group", "industry", "sub_industry", "entity"];
-const NON_EQUITY = new Set(["Cryptocurrency", "Stablecoins", "Fixed Income", "Commodities", "Other", "Unknown data"]);
+const NON_EQUITY = new Set(["Cryptocurrency", "Stablecoins", "Fixed Income", "Commodities", "Other", "Unknown data",
+  "Index"]);
 const STALE_SNAPSHOT_MS = 3 * 60 * 1000;
 const state = {
   authenticated: false, view: "overview", latest: null, currency: "KRW", timer: null, charts: {},
@@ -168,7 +169,8 @@ function drill(bucket) {
 function inScope(row, level) {
   if (level === "entity" && (row.path === undefined || row.asset_class === undefined)) return true;
   if (state.parentClass) {
-    const cls = level === "entity" ? row.asset_class : (row.key.includes(" > ") || !NON_EQUITY.has(row.key) ? "Equity" : row.key);
+    const head = row.key.split(" > ")[0];
+    const cls = level === "entity" ? row.asset_class : (NON_EQUITY.has(head) ? head : "Equity");
     if (cls !== state.parentClass) return false;
   }
   if (!state.parent) return true;
