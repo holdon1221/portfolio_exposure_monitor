@@ -273,3 +273,25 @@ def test_regression_unlisted_scraped_cash_currency_stays_unknown():
     accounts["accounts"][0]["totalAssetRaw"] = "9,127,000"
     fetch = run(make(fake_call(accounts=accounts, holdings=holdings)))
     assert fetch.status is FetchStatus.OK and fetch.cash.get("USDT") == Decimal("100.00")
+
+
+def test_regression_scraped_rows_apply_configured_aliases():
+    from portfolio_monitor.models import CURRENCIES, configure_currencies
+    saved = (tuple(CURRENCIES["fiat"]), dict(CURRENCIES["aliases"]))
+    try:
+        configure_currencies(saved[0], {"WON": "KRW", "USX": "USD"})
+        plain = json.loads(json.dumps(HOLDINGS))
+        for h in plain["holdings"]:
+            if h["category"] == "cash" and not h.get("currency"):
+                h["currency"] = "KRW"
+        base = run(make(fake_call(holdings=plain)))
+        holdings = json.loads(json.dumps(plain))
+        for h in holdings["holdings"]:
+            h["currency"] = {"USD": "USX", "KRW": "WON"}.get(h.get("currency"), h.get("currency"))
+        aliased = run(make(fake_call(holdings=holdings)))
+        assert base.cash == aliased.cash and base.cash
+        assert aliased.nav_quality == base.nav_quality and aliased.cash_quality == base.cash_quality
+        assert {p.instrument for p in aliased.positions} >= {p.instrument for p in base.positions
+                                                             if p.extra.get("currency_reported")}
+    finally:
+        configure_currencies(*saved)

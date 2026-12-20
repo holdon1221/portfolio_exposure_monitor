@@ -9,6 +9,7 @@ from decimal import Decimal
 from portfolio_monitor.adapters.common import ParseError, ProviderError, num
 from portfolio_monitor.adapters.mcp_bridge import bridge_call
 from portfolio_monitor.models import (
+    fiat_code,
     AccountFetch,
     CashQuality,
     FetchStatus,
@@ -61,6 +62,7 @@ def _instrument(holding: dict) -> tuple[InstrumentKey, str]:
     category = holding.get("category")
     code = str(holding.get("productCode") or "").strip().upper()
     currency = str(holding.get("currency") or "KRW").strip().upper()
+    currency = fiat_code(currency) or currency
     if not CURRENCY_RE.fullmatch(currency):
         raise ParseError("unexpected_item")
     match = KR_CODE_RE.fullmatch(code)
@@ -133,6 +135,7 @@ class ScrapedAdapter:
             value = parse_amount(holding.get("evaluationAmountRaw"), "evaluationAmountRaw", KRW_UNITS)
             itemized += value
             currency = str(holding.get("currency") or "KRW").strip().upper()
+            currency = fiat_code(currency) or currency
             native = value if currency == "KRW" else self._native(holding, value, currency)
             fx_fields = any(holding.get(f) not in (None, "") for f in ("nativeEvaluationAmountRaw", "fxRateRaw"))
             ambiguous = not holding.get("currency") and fx_fields
