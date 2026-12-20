@@ -91,7 +91,7 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
                                    if leaf.classification.asset_class == ETF_UNITEMIZED), ZERO),
             "cash_equivalents": sum((leaf.exposure for leaf in leaves
                                      if leaf.classification.asset_class == CASH_EQUIVALENT), ZERO),
-            "stablecoins": sum((leaf.exposure for leaf in risk if leaf.classification.asset_class == STABLECOINS),
+            "stablecoins": sum((leaf.exposure for leaf in leaves if leaf.classification.asset_class == STABLECOINS),
                                ZERO),
         },
         "dimensions": dimensions,

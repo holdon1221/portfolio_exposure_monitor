@@ -17,7 +17,7 @@ INDEX = "Index"
 FIXED_INCOME = "Fixed Income"
 CASH_EQUIVALENT = "Cash equivalents"
 UNKNOWN = "Unknown data"
-NON_RISK = frozenset({CASH, ETF_CASH, ETF_UNITEMIZED, CASH_EQUIVALENT})
+NON_RISK = frozenset({CASH, ETF_CASH, ETF_UNITEMIZED, CASH_EQUIVALENT, STABLECOINS})
 MAX_DEPTH = 5
 ONE = Decimal(1)
 ZERO = Decimal(0)
@@ -123,7 +123,9 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
     here = path + (symbol(key),)
     product = products(key) if products else None
     if product is not None:
-        out.leaves.append(Leaf(account, symbol(key), product.classification, value * product.multiple, quality, here))
+        leaf_quality = worst(quality, "approximated") if product.type == "covered_call" else quality
+        out.leaves.append(Leaf(account, symbol(key), product.classification, value * product.multiple, leaf_quality,
+                               here))
         out.products.add(product.ref)
         return out
     composition = compose(key)

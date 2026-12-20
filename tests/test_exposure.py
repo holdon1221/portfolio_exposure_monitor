@@ -334,15 +334,15 @@ def test_valuation_falls_back_when_quantity_or_fx_missing():
     assert result.leaves[0].exposure == D(200)
 
 
-def test_cash_excluded_stablecoins_included():
+def test_cash_and_stablecoins_are_outside_risk_exposure():
     usdt = Position("trading:USDT", USDT, D(1000), "USDT")
     result = value_account(fetch([usdt], cash={"KRW": D(5_000_000)}), Market({}, {"KRW": ONE, "USDT": D(1500)}),
                            classify, compose)
     agg = aggregate(result.leaves, result.nav_krw, True)
     assert result.nav_krw == D(6_500_000)
-    assert agg["totals"]["gross"] == D(1_500_000) and agg["totals"]["stablecoins"] == D(1_500_000)
+    assert agg["totals"]["gross"] == 0 and agg["totals"]["stablecoins"] == D(1_500_000)
     assert agg["totals"]["cash"] == D(5_000_000)
-    assert agg["dimensions"]["asset_class"] == {"Stablecoins": agg["dimensions"]["asset_class"]["Stablecoins"]}
+    assert agg["dimensions"]["asset_class"] == {}
 
 
 def test_unpriced_position_is_unvalued_and_nav_unknown():
