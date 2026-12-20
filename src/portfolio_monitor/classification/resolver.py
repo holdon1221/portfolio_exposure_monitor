@@ -146,14 +146,15 @@ def load_toss_mapping(taxonomy: Taxonomy, path: Path = DEFAULT_TOSS_MAPPING) -> 
 
 
 
-def toss_targets(sectors: dict, members: dict, mapping: dict, key: InstrumentKey) -> tuple[list, list, set]:
+def toss_targets(sectors: dict, members: dict, mapping: dict, key: InstrumentKey) -> tuple[list, list, set, set]:
     market = VENUE_MARKETS.get(key.venue)
     paths = sorted(p for p in (sector_path(sectors, sid) for sid in members.get((market, key.symbol), ())) if p)
     if not paths:
-        return paths, [], set()
+        return paths, [], set(), set()
     deepest = max(p.count("/") for p in paths)
     unknown = [p for p in paths if p not in mapping and p.count("/") == deepest]
-    return paths, unknown, {mapping[p] for p in paths if p.count("/") == deepest and mapping.get(p) is not None}
+    return paths, unknown, {mapping[p] for p in paths if p.count("/") == deepest and mapping.get(p) is not None}, \
+        {mapping[p] for p in paths if mapping.get(p) is not None}
 
 
 def toss_rows(taxonomy: Taxonomy, sectors: dict, members: dict, mapping: dict, held: list[InstrumentKey],
@@ -162,7 +163,7 @@ def toss_rows(taxonomy: Taxonomy, sectors: dict, members: dict, mapping: dict, h
     for key in held:
         if key.kind != "stock" or VENUE_MARKETS.get(key.venue) is None:
             continue
-        paths, unknown, targets = toss_targets(sectors, members, mapping, key)
+        paths, unknown, targets, _ = toss_targets(sectors, members, mapping, key)
         if not paths:
             problems[key] = "not_in_toss_sectors"
             continue
@@ -179,7 +180,7 @@ def toss_rows(taxonomy: Taxonomy, sectors: dict, members: dict, mapping: dict, h
 
 
 def sync_toss(conn: sqlite3.Connection, rows: dict, problems: dict, now: datetime, taxonomy_version: str,
-              source: str = "toss", enqueue: bool = True, tx: bool = True) -> int:
+              source: str = "toss", enqueue: bool = True, tx: bool = True, evidence: dict | None = None) -> int:
     written = 0
     with write_tx(conn) if tx else nullcontext(conn):
         current = repo.latest_by_source(conn, source)
@@ -192,10 +193,14 @@ def sync_toss(conn: sqlite3.Connection, rows: dict, problems: dict, now: datetim
         for key, reason in problems.items():
             instrument = repo.instrument_id(conn, key, now)
             existing = current.get((key.kind, key.venue, key.symbol))
-            if existing is not None and existing["asset_class"] != repo.REVOKED:
+            state = {"reason": reason, **(evidence or {}).get(key, {})}
+            active = existing is not None and existing["asset_class"] != repo.REVOKED
+            changed = evidence is not None and (existing is None or json.loads(existing["evidence"]) != state)
+            if active or changed:
                 revoke = {"taxonomy_version": taxonomy_version, "asset_class": repo.REVOKED, "source": source,
-                          "evidence": {"reason": reason}, "confidence": Decimal(1),
-                          "valid_from": max(now, parse_iso(existing["valid_from"])), "fund": False}
+                          "evidence": state, "confidence": Decimal(1),
+                          "valid_from": max(now, parse_iso(existing["valid_from"])) if existing else now,
+                          "fund": False}
                 repo.insert_classification_row(conn, instrument, revoke, now)
                 written += 1
             if not enqueue:

@@ -66,6 +66,3 @@ def sic_rows(taxonomy: Taxonomy, problems: dict[InstrumentKey, str], candidates:
         rows[key] = _row(taxonomy, levels, now, evidence)
     return rows
 
-
-def sic_still_valid(evidence: dict, reason: str, candidates: set) -> bool:
-    return evidence.get("toss_problem") == reason and set(evidence.get("toss_candidates", ())) == set(candidates)
