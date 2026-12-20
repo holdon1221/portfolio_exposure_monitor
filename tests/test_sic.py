@@ -186,7 +186,7 @@ SECTORS3 = {"1": ("Bio", None), "2": ("Memory", None), "3": ("Logic", None), "4"
 MAPPING3 = {"Bio": "Biotechnology", "Memory": "Memory", "Logic": "Logic & Processors"}
 
 
-def collector_stub(conn, monkeypatch, members, sec_client, toss_ok=True, held=()):
+def collector_stub(conn, monkeypatch, members, sec_client, toss_ok=True, held=(), sectors_map=None):
     from types import MethodType, SimpleNamespace
     import portfolio_monitor.collector as collector
     from portfolio_monitor.adapters.common import ProviderError
@@ -194,7 +194,7 @@ def collector_stub(conn, monkeypatch, members, sec_client, toss_ok=True, held=()
     async def sectors(_):
         if not toss_ok:
             raise ProviderError("http_503")
-        return SECTORS3, members
+        return sectors_map or SECTORS3, members
 
     async def listings(_):
         return {}
@@ -295,3 +295,86 @@ def test_regression_sic_refresh_runs_when_toss_sector_refresh_fails(tmp_path, mo
     stub.conn = conn2
     asyncio.run(stub.refresh_sectors())
     assert repo.classifications_at(conn2, NOW, NOW)[("stock", "US", "AAA")]["source"] == "sec_sic"
+
+
+SECTORS4 = {**SECTORS3, "5": ("Deep", "4")}
+
+
+def companies_transport(sic):
+    return sec_transport([], {"0": {"cik_str": 1, "ticker": "AAA", "title": "x"}}, sic)
+
+
+def failing_transport():
+    return httpx.MockTransport(lambda request: httpx.Response(503))
+
+
+def effective(conn):
+    return repo.classifications_at(conn, NOW, NOW).get(("stock", "US", "AAA"))
+
+
+def test_regression_sic_write_keeps_toss_conflict_for_a_later_toss_outage(tmp_path, monkeypatch):
+    monkeypatch.setenv("PEM_SEC_USER_AGENT", AGENT)
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+    stub = collector_stub(conn, monkeypatch, {("US", "AAA"): {"1", "3"}},
+                          SecClient(AGENT, transport=companies_transport("2836")), held=[A])
+    asyncio.run(stub.refresh_sectors())
+    assert effective(conn)["sub_industry"] == "Biotechnology"
+    stub2 = collector_stub(conn, monkeypatch, {}, SecClient(AGENT, transport=companies_transport("3841")),
+                           toss_ok=False, held=[A])
+    asyncio.run(stub2.refresh_sectors())
+    assert effective(conn) is None
+
+
+def test_regression_deeper_unknown_path_keeps_shallower_mapped_candidates(tmp_path, monkeypatch):
+    monkeypatch.setenv("PEM_SEC_USER_AGENT", AGENT)
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+    stub = collector_stub(conn, monkeypatch, {("US", "AAA"): {"2", "3", "5"}},
+                          SecClient(AGENT, transport=companies_transport("2836")), held=[A], sectors_map=SECTORS4)
+    asyncio.run(stub.refresh_sectors())
+    assert effective(conn) is None
+
+
+def test_regression_toss_recovery_during_sec_outage_keeps_valid_sic(tmp_path, monkeypatch):
+    monkeypatch.setenv("PEM_SEC_USER_AGENT", AGENT)
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+    stub = collector_stub(conn, monkeypatch, {}, SecClient(AGENT, transport=companies_transport("2836")),
+                          toss_ok=False, held=[A])
+    asyncio.run(stub.refresh_sectors())
+    assert effective(conn)["sub_industry"] == "Biotechnology"
+    stub2 = collector_stub(conn, monkeypatch, {}, SecClient(AGENT, transport=failing_transport()), held=[A])
+    asyncio.run(stub2.refresh_sectors())
+    assert effective(conn)["sub_industry"] == "Biotechnology"
+
+
+@pytest.mark.parametrize("members, sic, expected", [
+    ({"1", "3"}, "2836", "Biotechnology"),
+    ({"2", "3"}, "2836", None),
+    ({"2", "3", "5"}, "3674", ("Semiconductor Devices", None)),
+    ({"4"}, "2836", "Biotechnology"),
+    (set(), "3841", ("Medical Devices", None)),
+])
+def test_regression_classification_is_consistent_across_toss_outage_and_recovery(tmp_path, monkeypatch, members,
+                                                                                   sic, expected):
+    monkeypatch.setenv("PEM_SEC_USER_AGENT", AGENT)
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+
+    def result():
+        row = effective(conn)
+        if row is None:
+            return None
+        return row["sub_industry"] if row["sub_industry"] else (row["industry"], None)
+    tossed = {("US", "AAA"): members} if members else {}
+    runs = [dict(members=tossed, sec=companies_transport(sic)),
+            dict(members={}, sec=companies_transport(sic), toss_ok=False),
+            dict(members=tossed, sec=failing_transport()),
+            dict(members={}, sec=failing_transport(), toss_ok=False),
+            dict(members=tossed, sec=companies_transport(sic))]
+    for run in runs:
+        stub = collector_stub(conn, monkeypatch, run["members"], SecClient(AGENT, transport=run["sec"]),
+                              toss_ok=run.get("toss_ok", True), held=[A], sectors_map=SECTORS4)
+        asyncio.run(stub.refresh_sectors())
+        assert result() == expected, run

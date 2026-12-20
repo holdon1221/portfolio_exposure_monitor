@@ -22,7 +22,7 @@ from portfolio_monitor.adapters.common import ProviderError, guarded_fetch
 from portfolio_monitor.adapters.toss import TossAdapter
 from portfolio_monitor.classification.resolver import load_overrides, load_toss_mapping, sync_overrides, sync_toss, \
     toss_rows, toss_targets
-from portfolio_monitor.classification.sic import load_sic_mapping, sic_rows, sic_still_valid
+from portfolio_monitor.classification.sic import load_sic_mapping, sic_rows
 from portfolio_monitor.classification.taxonomy import load_taxonomy
 from portfolio_monitor.etf.rebalance import load_rules, maintain as maintain_rebalance
 from portfolio_monitor.storage.backup import BackupError, publish_replica
@@ -218,7 +218,7 @@ class Collector:
                 classified = {InstrumentKey(k, v, s) for k, v, s in repo.latest_by_source(self.conn, "toss")}
                 targets = sorted(set(self.held(now)) | classified, key=lambda k: (k.kind, k.venue, k.symbol))
                 rows, problems = toss_rows(self.taxonomy, sectors, members, mapping, targets, now)
-                toss = rows, problems, {k: toss_targets(sectors, members, mapping, k)[2] for k in problems}
+                toss = rows, problems, {k: toss_targets(sectors, members, mapping, k)[3] for k in problems}
             except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError, sqlite3.Error) as exc:
                 repo.raise_alert(self.conn, "classification:toss", "warning",
                                  f"Toss sector classification failed ({getattr(exc, 'code', type(exc).__name__)})",
@@ -230,21 +230,29 @@ class Collector:
         return sorted(positions | component_keys(self.conn, positions, now, now),
                       key=lambda k: (k.kind, k.venue, k.symbol))
 
-    def untossed_scope(self, now: datetime) -> dict:
+    def untossed_scope(self, now: datetime) -> tuple[dict, dict]:
         current = repo.classifications_at(self.conn, now, now)
-        queued = dict(self.conn.execute("""SELECT i.symbol, q.reason FROM reclassification_queue q
-                                           JOIN instruments i USING (instrument_id)
-                                           WHERE i.kind = 'stock' AND i.venue = 'US'""").fetchall())
-        return {k: queued.get(k.symbol, "toss_unavailable") for k in self.held(now)
-                if k.kind == "stock" and k.venue == "US"
-                and current.get((k.kind, k.venue, k.symbol), {}).get("source", "sec_sic") == "sec_sic"
-                and queued.get(k.symbol, "toss_unavailable") in UNTOSSED_REASONS}
+        tossed = repo.latest_by_source(self.conn, "toss")
+        scope, candidates = {}, {}
+        for k in self.held(now):
+            ident = (k.kind, k.venue, k.symbol)
+            if k.kind != "stock" or k.venue != "US" or current.get(ident, {}).get("source", "sec_sic") != "sec_sic":
+                continue
+            state = json.loads(tossed[ident]["evidence"]) if ident in tossed else {}
+            if ident in tossed and tossed[ident]["asset_class"] != repo.REVOKED:
+                continue
+            if "candidates" not in state and state.get("reason", "toss_unavailable") not in UNTOSSED_REASONS:
+                continue
+            scope[k] = state.get("reason", "toss_unavailable")
+            candidates[k] = set(state.get("candidates", ()))
+        return scope, candidates
 
     async def refresh_sic(self, toss: tuple | None) -> None:
         now = self.clock()
-        candidates = toss[2] if toss else {}
-        scope = {k: r for k, r in toss[1].items() if k.kind == "stock" and k.venue == "US"} if toss \
-            else self.untossed_scope(now)
+        if toss:
+            scope, candidates = {k: r for k, r in toss[1].items() if k.kind == "stock" and k.venue == "US"}, toss[2]
+        else:
+            scope, candidates = self.untossed_scope(now)
         agent, codes, failure = sec_agent(), None, None
         if agent is not None and scope:
             if self.sec is None:
@@ -263,19 +271,18 @@ class Collector:
             written = self.clock()
             with write_tx(self.conn):
                 if toss is not None:
-                    sync_toss(self.conn, toss[0], toss[1], written, self.taxonomy.version, tx=False)
-                if codes is not None:
-                    rows = sic_rows(self.taxonomy, scope, candidates, codes, mapping, written)
-                    sync_toss(self.conn, rows, {k: "no_sic_classification" for k in scope if k not in rows},
-                              written, self.taxonomy.version, source="sec_sic", enqueue=False, tx=False)
-                elif toss is not None:
-                    current = repo.latest_by_source(self.conn, "sec_sic")
-                    stale = {k: "toss_changed" for k, reason in scope.items()
-                             if (row := current.get((k.kind, k.venue, k.symbol)))
+                    sync_toss(self.conn, toss[0], toss[1], written, self.taxonomy.version, tx=False,
+                              evidence={k: {"candidates": sorted(c)} for k, c in toss[2].items()})
+                known = codes
+                if known is None:
+                    stored = repo.latest_by_source(self.conn, "sec_sic")
+                    known = {k: code for k in scope if (row := stored.get((k.kind, k.venue, k.symbol)))
                              and row["asset_class"] != repo.REVOKED
-                             and not sic_still_valid(json.loads(row["evidence"]), reason, candidates.get(k, set()))}
-                    sync_toss(self.conn, {}, stale, written, self.taxonomy.version, source="sec_sic",
-                              enqueue=False, tx=False)
+                             and (code := json.loads(row["evidence"]).get("sic"))}
+                rows = sic_rows(self.taxonomy, scope, candidates, known, mapping, written)
+                reason = "no_sic_classification" if codes is not None else "sic_disagrees_with_toss"
+                sync_toss(self.conn, rows, {k: reason for k in scope if k not in rows}, written,
+                          self.taxonomy.version, source="sec_sic", enqueue=False, tx=False)
         except (ValueError, KeyError, sqlite3.Error) as exc:
             repo.raise_alert(self.conn, "classification:toss" if toss else "classification:sec_sic", "warning",
                              f"classification write failed ({type(exc).__name__})", self.clock())
