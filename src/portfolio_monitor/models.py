@@ -122,3 +122,19 @@ def decimal_map(value: str | None) -> dict[str, Decimal] | None:
     if value is None:
         return None
     return {k: Decimal(v) for k, v in json.loads(value).items()}
+
+
+DEFAULT_FIAT = ("KRW", "USD", "EUR", "JPY", "GBP", "CHF", "CNY", "HKD", "AUD", "CAD", "SGD", "NZD")
+CURRENCIES: dict = {"fiat": frozenset(DEFAULT_FIAT), "aliases": {}}
+
+
+def configure_currencies(fiat: tuple[str, ...], aliases: dict[str, str]) -> None:
+    CURRENCIES["fiat"] = frozenset(fiat)
+    CURRENCIES["aliases"] = dict(aliases)
+
+
+def fiat_code(code: str | None) -> str | None:
+    if not code:
+        return None
+    iso = CURRENCIES["aliases"].get(code, code)
+    return iso if iso in CURRENCIES["fiat"] else None

@@ -82,7 +82,7 @@ def test_isa_account_itemized():
     assert [c[1] for c in calls] == ["get_normalized_accounts", "get_normalized_holdings"]
     assert calls[1][2] == {"accountNumber": ISA}
     assert fetch.equity_reported == {"KRW": Decimal("8987000")}
-    assert fetch.cash == {} and fetch.cash_quality is CashQuality.PROXY
+    assert fetch.cash == {} and fetch.cash_quality is CashQuality.MISSING
     by_key = {p.position_key: p for p in fetch.positions}
     assert set(by_key) == {"domestic_stock:069500:KRW", "foreign_stock:AAPL:USD", "fund:K55101BT3740:KRW",
                            "cash:unreported"}
@@ -240,7 +240,7 @@ def test_regression_missing_currency_is_not_attributed_to_krw():
     from portfolio_monitor.classification.resolver import rule_classification
     result = value_account(fetch, Market({}, {"KRW": Decimal(1), "USD": Decimal(1400)}), rule_classification,
                            lambda k: None)
-    assert result.currencies["unknown|unknown"]["krw"] == Decimal(2_005_000) and not result.currency_complete
+    assert result.currencies["unknown|unknown"]["krw"] == Decimal(3_105_000) and not result.currency_complete
     assert "KRW|security" in result.currencies and "KRW|fiat" not in result.currencies
     cash = [leaf for leaf in result.leaves if leaf.classification.asset_class == "Cash"]
     assert sum(leaf.exposure for leaf in cash) == Decimal(2_000_000)

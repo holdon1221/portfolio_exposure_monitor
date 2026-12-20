@@ -26,7 +26,7 @@ KRW_UNITS = ("원", "KRW")
 QUANTITY_UNITS = ("주", "좌")
 KR_CODE_RE = re.compile(r"A?([0-9A-Z]{6})")
 US_CODE_RE = re.compile(r"[A-Z][A-Z0-9.\-]{0,11}")
-FUND_CODE_RE = re.compile(r"[A-Z0-9]{8,12}")
+FUND_CODE_RE = re.compile(r"K[0-9A-Z]{11}|KR[0-9A-Z]{10}")
 CURRENCY_RE = re.compile(r"[A-Z]{3}")
 TOLERANCE = Decimal("1000")
 REL_TOLERANCE = Decimal("0.0005")
@@ -166,7 +166,7 @@ class ScrapedAdapter:
                 price=price,
                 market_value=native,
                 extra={"category": category, "quantity_reported": quantity is not None, "value_krw": value,
-                       "currency_reported": bool(holding.get("currency")) or instrument.venue in ("XKRX", "KR"),
+                       "currency_reported": bool(holding.get("currency")) or instrument.venue == "XKRX",
                        "resolution": "unresolved" if instrument.kind == "unresolved" else "resolved"},
             ))
             raw_items.append({"category": category, "key": key, "quantity": None if quantity is None else str(quantity),
@@ -196,7 +196,7 @@ class ScrapedAdapter:
             requested_at=requested_at,
             received_at=received_at,
             cash=cash,
-            cash_quality=CashQuality.PROXY if cash or not cash_reported else CashQuality.MISSING,
+            cash_quality=CashQuality.PROXY if cash else CashQuality.MISSING,
             equity_reported={"KRW": total},
             nav_quality=NavQuality.PROXY if ok and self.nav_confirmed else NavQuality.INDETERMINATE,
             positions=positions,

@@ -10,13 +10,12 @@ from pathlib import Path
 from portfolio_monitor.classification.taxonomy import Taxonomy, TaxonomyError
 from portfolio_monitor.exposure.lookthrough import CASH, CRYPTO, EQUITY, OTHER, STABLECOINS, Classification
 from portfolio_monitor.market.feeds import sector_path
-from portfolio_monitor.models import InstrumentKey, iso, parse_iso
+from portfolio_monitor.models import InstrumentKey, fiat_code, iso, parse_iso
 from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.db import write_tx
 
 STABLECOIN_CODES = frozenset({"USDT", "USDC", "DAI", "FDUSD", "TUSD", "USDE", "PYUSD", "USDP", "USDD", "USD1",
                               "RLUSD"})
-FIAT_CODES = frozenset({"KRW", "USD", "EUR", "JPY", "GBP", "CNY", "HKD", "SGD", "AUD", "CAD", "CHF"})
 ASSET_CLASSES = frozenset({EQUITY, OTHER, "Fixed Income", "Commodities"})
 DEFAULT_OVERRIDES = Path(__file__).with_name("overrides.toml")
 DEFAULT_TOSS_MAPPING = Path(__file__).with_name("toss_sectors.toml")
@@ -30,7 +29,7 @@ def rule_classification(key: InstrumentKey) -> Classification | None:
         code = key.symbol.upper()
         if code in STABLECOIN_CODES:
             return Classification(STABLECOINS, entity=code)
-        if code in FIAT_CODES:
+        if fiat_code(code):
             return Classification(CASH, entity=f"cash:{code}")
         return Classification(CRYPTO, entity=code)
     return None

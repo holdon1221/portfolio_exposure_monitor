@@ -31,6 +31,7 @@ from portfolio_monitor.models import (
     NavQuality,
     Position,
     RawResponse,
+    fiat_code,
     utc_now,
 )
 
@@ -63,10 +64,6 @@ RAW_NUMERIC = frozenset({
     "eq", "eqUsd", "cashBal", "upl", "liab", "totalEq", "bal", "availBal", "frozenBal", "amt", "earnings",
     "totalBal", "ts", "funding", "trading", "earn", "classic", "pos", "markPx", "notionalUsd", "imr", "margin",
     "lever", "deltaBS", "deltaPA", "uTime",
-})
-FIAT = frozenset({
-    "USD", "EUR", "GBP", "KRW", "JPY", "AUD", "BRL", "TRY", "AED", "HKD", "SGD", "CHF", "CAD", "PLN", "ZAR",
-    "MXN", "ARS", "IDR", "VND", "PHP", "THB", "INR", "CZK", "RON", "HUF", "SEK", "NOK", "DKK", "NZD", "UAH",
 })
 
 
@@ -205,7 +202,7 @@ class OkxAdapter:
         def asset(key: str, ccy: str, qty: Decimal, extra: dict) -> None:
             if qty == 0:
                 return
-            if ccy in FIAT:
+            if fiat_code(ccy):
                 cash[ccy] = cash.get(ccy, Decimal(0)) + qty
             else:
                 positions.append(Position(key, InstrumentKey("asset", "CRYPTO", ccy), qty, ccy, extra=extra))
