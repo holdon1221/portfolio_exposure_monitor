@@ -368,3 +368,13 @@ def test_category_level_cash_total_and_history(client):
     assert r.status_code == 200
     assert any(p["bucket"] is not None for p in r.json()["points"])
     assert client.get("/v1/exposures", params={"level": "sub_industryx"}).status_code in (400, 422)
+
+
+def test_session_probe_reports_only_login_state(client):
+    assert client.get("/v1/session").json() == {"authenticated": False}
+    login(client)
+    assert client.get("/v1/session").json() == {"authenticated": True}
+    assert client.post("/v1/logout").status_code == 200
+    assert client.get("/v1/session").json() == {"authenticated": False}
+    client.cookies.set(COOKIE_NAME, "forged.token")
+    assert client.get("/v1/session").json() == {"authenticated": False}
