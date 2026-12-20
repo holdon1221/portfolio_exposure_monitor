@@ -176,6 +176,11 @@ def test_ohlc_uses_compacted_rows_only_inside_the_range_and_counts_what_it_leave
     assert edge["bars"] == [] and edge["excluded_minutes"] == 1 and edge["compacted_minutes_omitted"] == 1
     minute = get(0, 5, "1m")
     assert minute["bars"] == [] and minute["excluded_minutes"] == 3 and minute["compacted_minutes_omitted"] == 3
+    c = connect(db)
+    write(c, start + timedelta(minutes=3), 95, quality="partial")
+    c.close()
+    partial = get(3, 4, "5m")
+    assert partial["excluded_minutes"] == 1 and partial["compacted_minutes_omitted"] == 0
 
 
 def test_compaction_never_writes_without_a_matching_verified_backup(conn, tmp_path):
