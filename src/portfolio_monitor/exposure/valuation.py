@@ -25,15 +25,15 @@ NOTIONAL_TOLERANCE = Decimal("0.005")
 REMAINDER_TOLERANCE = Decimal("1000")
 PROVIDER_REL_TOLERANCE = Decimal("0.0005")
 REVALUED_REL_TOLERANCE = Decimal("0.005")
-def currency_kind(code: str | None, classify, crypto_allowed: bool) -> str | None:
+def currency_kind(code: str | None, classify, typed: bool) -> str | None:
     if not code or code in ("unknown", "unattributed"):
         return None
-    cls = classify(_crypto_key(code))
-    if cls is not None and cls.asset_class == STABLECOINS:
-        return "stablecoin"
     if fiat_code(code):
         return "fiat"
-    return "crypto" if crypto_allowed and cls is not None and cls.asset_class == CRYPTO else None
+    cls = classify(_crypto_key(code)) if typed else None
+    if cls is not None and cls.asset_class == STABLECOINS:
+        return "stablecoin"
+    return "crypto" if cls is not None and cls.asset_class == CRYPTO else None
 
 
 @dataclass(frozen=True)
@@ -118,14 +118,14 @@ def _add_currency(result: AccountValuation, code: str, kind: str, native: Decima
     row = result.currencies.setdefault(f"{code}|{kind}", {"currency": code, "kind": kind, "peg": peg,
                                                           "iso": fiat_code(code), "currency_kind": ckind,
                                                           "native": Decimal(0), "krw": Decimal(0)})
-    if krw is None or native is None and kind != "unattributed":
+    if krw is None or (native is None or ckind is None) and kind != "unattributed":
         result.currency_complete = False
     row["krw"] = None if krw is None or row["krw"] is None else row["krw"] + krw
     row["native"] = None if native is None or row["native"] is None else row["native"] + native
 
 
-def _code_kind(code: str, classify, crypto_allowed: bool) -> tuple[str, str | None, str | None]:
-    ckind = currency_kind(code, classify, crypto_allowed)
+def _code_kind(code: str, classify, typed: bool) -> tuple[str, str | None, str | None]:
+    ckind = currency_kind(code, classify, typed)
     return ckind or "unknown", "USD" if ckind == "stablecoin" else None, ckind
 
 
@@ -229,7 +229,7 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
         kind, peg, ckind = _code_kind(currency, classify, False)
         _add_currency(result, currency, kind, amount, value, peg, ckind)
     for (currency, amount), value in zip(fetch.liabilities.items(), debt_values):
-        kind, peg, ckind = _code_kind(currency, classify, True)
+        kind, peg, ckind = _code_kind(currency, classify, bool(fetch.detail.get("crypto_exchange")))
         _add_currency(result, currency, kind, -amount, value, peg, ckind)
     for p in nav_positions:
         value, code, kind, peg, native, ckind = _holding_currency(p, market, classify)
@@ -254,6 +254,8 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
         if p.instrument.kind == "fx":
             leaf, legs = _fx_legs(account, p, market, classify)
             result.fx_legs.extend(legs)
+            if any(leg["currency_kind"] is None for leg in legs):
+                result.currency_complete = False
             if leaf is None:
                 result.unvalued.append(p.position_key)
                 result.currency_complete = False
@@ -284,10 +286,13 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
             entity = f"cash:{currency}"
             result.leaves.append(Leaf(account, entity, Classification(CASH, entity=entity), value, "exact",
                                       (f"liability:{currency}",)))
-        elif value:
+        elif value and fetch.detail.get("crypto_exchange"):
             key = _crypto_key(currency)
             result.leaves.append(classified_leaf(account, key, classify(key), value, "exact",
                                                  (f"liability:{currency}",)))
+        elif value:
+            result.leaves.append(unknown_leaf(account, f"liability:{currency}", value, (f"liability:{currency}",),
+                                              "unknown_currency", "exact"))
     if fetch.equity_reported and nav is not None:
         base, rel = (provider, PROVIDER_REL_TOLERANCE) if provider is not None else (revalued, REVALUED_REL_TOLERANCE)
         if base is None:

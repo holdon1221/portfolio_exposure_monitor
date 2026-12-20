@@ -154,10 +154,13 @@ class ScrapedAdapter:
                         if holding.get("quantityRaw") not in (None, "") else None)
             if quantity is None and category not in ("cma", "financial_product", "unknown"):
                 raise ParseError("missing_quantity")
+            known = bool(holding.get("currency")) or instrument.venue == "XKRX"
+            if not known:
+                currency, native = None, None
             price_units = KRW_UNITS if currency == "KRW" else (currency,)
             price = (parse_amount(holding["currentPriceRaw"], "currentPriceRaw", price_units)
-                     if holding.get("currentPriceRaw") not in (None, "") else None)
-            key = f"{category}:{instrument.symbol}:{currency}"
+                     if known and holding.get("currentPriceRaw") not in (None, "") else None)
+            key = f"{category}:{instrument.symbol}:{currency or 'unknown'}"
             positions.append(Position(
                 position_key=key,
                 instrument=instrument,
@@ -166,7 +169,7 @@ class ScrapedAdapter:
                 price=price,
                 market_value=native,
                 extra={"category": category, "quantity_reported": quantity is not None, "value_krw": value,
-                       "currency_reported": bool(holding.get("currency")) or instrument.venue == "XKRX",
+                       "currency_reported": known,
                        "resolution": "unresolved" if instrument.kind == "unresolved" else "resolved"},
             ))
             raw_items.append({"category": category, "key": key, "quantity": None if quantity is None else str(quantity),

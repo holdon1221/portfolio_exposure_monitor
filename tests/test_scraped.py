@@ -84,7 +84,7 @@ def test_isa_account_itemized():
     assert fetch.equity_reported == {"KRW": Decimal("8987000")}
     assert fetch.cash == {} and fetch.cash_quality is CashQuality.MISSING
     by_key = {p.position_key: p for p in fetch.positions}
-    assert set(by_key) == {"domestic_stock:069500:KRW", "foreign_stock:AAPL:USD", "fund:K55101BT3740:KRW",
+    assert set(by_key) == {"domestic_stock:069500:KRW", "foreign_stock:AAPL:USD", "fund:K55101BT3740:unknown",
                            "cash:unreported"}
     assert by_key["cash:unreported"].extra["value_krw"] == Decimal("2000000")
     assert by_key["cash:unreported"].extra["currency_reported"] is False
@@ -92,14 +92,14 @@ def test_isa_account_itemized():
     assert by_key["foreign_stock:AAPL:USD"].market_value == Decimal("1705.00")
     assert by_key["foreign_stock:AAPL:USD"].currency == "USD"
     assert by_key["foreign_stock:AAPL:USD"].extra["value_krw"] == Decimal("2387000")
-    assert by_key["fund:K55101BT3740:KRW"].instrument.kind == "fund"
+    assert by_key["fund:K55101BT3740:unknown"].instrument.kind == "fund"
     assert fetch.detail["non_holding_remainder_krw"] == Decimal("0")
     assert fetch.nav_quality is NavQuality.PROXY
 
 
 def test_pension_account_selected_separately():
     fetch = run(make(fake_call(), number=PENSION))
-    assert [p.position_key for p in fetch.positions] == ["fund:K55101BT9999:KRW"]
+    assert [p.position_key for p in fetch.positions] == ["fund:K55101BT9999:unknown"]
     assert fetch.equity_reported == {"KRW": Decimal("3000000")}
     assert fetch.detail["non_holding_remainder_krw"] == Decimal("0")
 
@@ -244,3 +244,16 @@ def test_regression_missing_currency_is_not_attributed_to_krw():
     assert "KRW|security" in result.currencies and "KRW|fiat" not in result.currencies
     cash = [leaf for leaf in result.leaves if leaf.classification.asset_class == "Cash"]
     assert sum(leaf.exposure for leaf in cash) == Decimal(2_000_000)
+
+
+def test_regression_unreported_fund_currency_never_prices_in_krw():
+    from portfolio_monitor.exposure.valuation import Market, value_account
+    accounts, holdings = json.loads(json.dumps(ACCOUNTS)), json.loads(json.dumps(HOLDINGS))
+    holdings["holdings"][2]["productCode"] = "KABCDEFGHIJK"
+    holdings["holdings"][2]["currentPriceRaw"] = "0.00002"
+    fetch = run(make(fake_call(accounts=accounts, holdings=holdings)))
+    fund = next(p for p in fetch.positions if p.instrument.symbol == "KABCDEFGHIJK")
+    assert fund.currency is None and fund.price is None and fund.extra["currency_reported"] is False
+    result = value_account(fetch, Market({}, {"KRW": Decimal(1), "USD": Decimal(1400)}), lambda k: None,
+                           lambda k: None)
+    assert "unattributed|unattributed" not in result.currencies
