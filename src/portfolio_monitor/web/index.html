@@ -43,11 +43,9 @@
     </section>
     <section id="exposure" class="view" hidden>
       <div class="filters">
-        <select id="level">
-          <option value="asset_class">자산군</option><option value="sector" selected>섹터</option>
-          <option value="industry_group">산업군</option><option value="industry">산업</option>
-          <option value="sub_industry">하위산업</option><option value="entity">기업</option>
-          <option value="index">지수</option><option value="country">국가·지역</option>
+        <select id="level" aria-label="분류 기준">
+          <option value="category" selected>산업</option><option value="asset_class">자산군</option>
+          <option value="country">국가·지역</option><option value="index">지수</option><option value="entity">종목</option>
         </select>
         <select id="measure">
           <option value="gross">Gross</option><option value="net">Net</option>

@@ -3,14 +3,18 @@ from decimal import Decimal as D
 
 import pytest
 
-from portfolio_monitor.exposure.aggregate import aggregate
+from portfolio_monitor.exposure.aggregate import aggregate, categories
 from portfolio_monitor.exposure.lookthrough import (
     CRYPTO,
     EQUITY,
     STABLECOINS,
+    CASH,
+    CASH_EQUIVALENT,
+    INDEX,
     Classification,
     Component,
     Composition,
+    Leaf,
     expand,
 )
 from portfolio_monitor.exposure.valuation import Market, Quote, value_account
@@ -447,3 +451,46 @@ def test_unitemized_balances_are_non_risk_and_not_cash():
     assert agg["totals"]["etf_unitemized"] == D(-126) and agg["totals"]["etf_cash"] == D(0)
     assert agg["totals"]["gross"] == D(1126) and out.residuals == []
     assert "Unitemized balance (ETF-internal)" not in agg["dimensions"]["asset_class"]
+
+
+def test_categories_pick_specific_industry_without_double_counting():
+    IT, SEMI, HC = "Information Technology", "Semiconductors & Equipment", "Health Care"
+    FIN = ("Financials", "Diversified Financials", "Consumer & Specialty Finance", "Payments & Transaction Services")
+
+    def equity(entity, *levels):
+        return Classification(EQUITY, *levels, entity=entity)
+
+    def leaf(entity, classification, exposure):
+        return Leaf(ACC, entity, classification, D(exposure), "exact", (entity,))
+
+    leaves = [
+        leaf("MEM", equity("MEM", IT, SEMI, "Semiconductor Devices", "Memory"), 400),
+        leaf("SEMIETF", equity("SEMIETF", IT, SEMI), 300),
+        leaf("HCONLY", equity("HCONLY", HC), 200),
+        leaf("BIO", equity("BIO", HC, "Pharmaceuticals & Biotechnology", "Biotechnology", "Biotechnology"), 100),
+        leaf("SPXSHORT", Classification(INDEX, entity="S&P 500"), -250),
+        leaf("BTC", Classification(CRYPTO, entity="BTC"), 150),
+        leaf("USDT", Classification(STABLECOINS, entity="USDT"), 500),
+        leaf("KRW", Classification(CASH, entity="KRW"), 600),
+        leaf("MMF", Classification(CASH_EQUIVALENT, entity="MMF"), 700),
+        leaf("PAY", equity("PAY", *FIN), 50),
+    ]
+    result = aggregate(leaves, D(10_000), True)
+    cats = categories(result["dimensions"])
+    device = f"{IT} > {SEMI} > Semiconductor Devices"
+    assert set(cats) == {device, f"{IT} > {SEMI}", HC, f"{HC} > Pharmaceuticals & Biotechnology > Biotechnology",
+                         f"{INDEX} > S&P 500", CRYPTO, " > ".join(FIN[:3])}
+    totals = result["totals"]
+    for field in ("long", "short", "gross", "net"):
+        assert sum(c[field] for c in cats.values()) == totals[field]
+    assert sum(c["gross_pct"] for c in cats.values()) == totals["gross_pct"]
+    assert not any("unspecified" in key or "unspecified" in c["label"] for key, c in cats.items())
+    assert [d["label"] for d in cats[device]["sub_industries"]] == ["Memory"]
+    assert cats[device]["sector"] == IT and cats[device]["label"] == "Semiconductor Devices"
+    group_only = cats[f"{IT} > {SEMI}"]
+    assert group_only["sub_industries"] == [] and group_only["gross"] == D(300)
+    assert cats[HC]["sector"] is None and cats[HC]["gross"] == D(200)
+    assert not {"Stablecoins", "Cash", "Cash equivalents"} & set(cats)
+    payments = cats[" > ".join(FIN[:3])]
+    assert payments["gross"] == D(50) and [e["label"] for e in payments["entities"]] == ["PAY"]
+    assert cats[f"{INDEX} > S&P 500"]["short"] == D(250)
