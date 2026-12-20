@@ -315,20 +315,36 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         try:
             common = _common(conn)
             rows = conn.execute("SELECT * FROM nav_history WHERE bucket >= ? AND bucket < ? ORDER BY bucket",
-                                (iso(a), iso(b))).fetchall()
+                                (iso(a - timedelta(minutes=4)), iso(b))).fetchall()
+            inside, boundary = [], []
+            for r in rows:
+                begins = parse_iso(r["bucket"])
+                ends = begins + timedelta(minutes=r["span_minutes"])
+                if begins >= a and ends <= b:
+                    inside.append(r)
+                elif ends > a:
+                    boundary.append(r)
             minutes = conn.execute("SELECT COUNT(DISTINCT minute) FROM portfolio_snapshots WHERE minute >= ? "
                                    "AND minute < ?", (iso(a), iso(b))).fetchone()[0]
+            cut = sum(conn.execute(
+                "SELECT COUNT(DISTINCT minute) FROM portfolio_snapshots WHERE minute >= ? AND minute < ?",
+                (iso(max(a, parse_iso(r["bucket"]))),
+                 iso(min(b, parse_iso(r["bucket"]) + timedelta(minutes=r["span_minutes"]))))).fetchone()[0]
+                for r in boundary)
             earliest = conn.execute("SELECT MIN(bucket) FROM nav_history").fetchone()[0]
             gaps = [dict(r) for r in conn.execute(
                 """SELECT from_minute, to_minute, reason FROM collection_gaps WHERE to_minute >= ? AND from_minute < ?
                    ORDER BY from_minute""", (iso(a), iso(b)))]
         finally:
             conn.execute("COMMIT")
-        bars, omitted = build_bars(rows, interval, utc_now())
+        bars, omitted = build_bars(inside, interval, utc_now())
+        unused = sum(r["samples"] for r in inside if r["span_minutes"] > (step or r["span_minutes"]))
+        drawn = sum(bar["samples"] for bar in bars)
         return jsonable({**common, "from": iso(a), "to": iso(b), "interval": interval,
                          "last_bar_at": bars[-1]["last_at"] if bars else None, "bars": bars,
-                         "coarser_rows_omitted": omitted, "earliest": earliest, "gaps": gaps,
-                         "excluded_minutes": max(0, minutes - sum(r["samples"] for r in rows))})
+                         "coarser_rows_omitted": omitted + len(boundary), "compacted_minutes_omitted": unused + cut,
+                         "earliest": earliest, "gaps": gaps,
+                         "excluded_minutes": max(0, minutes - drawn)})
 
     @app.get("/v1/exposures", dependencies=[Depends(user)])
     def exposures(level: str = Query("sector", pattern=LEVEL), account: str = Query("*", pattern=ACCOUNT_KEY),

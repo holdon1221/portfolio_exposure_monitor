@@ -240,6 +240,12 @@ def restore_backup(backup: Path, target: Path, key: bytes) -> None:
 
 
 def compact_with_backup(db_path: Path, backup_dir: Path, key: bytes, now: datetime) -> dict:
+    conn = connect(db_path)
+    try:
+        if not eligible_minutes(conn, now):
+            return compact_history(conn, now)
+    finally:
+        conn.close()
     path = create_backup(db_path, backup_dir, key, now)
     with tempfile.TemporaryDirectory(dir=backup_dir) as tmp:
         restored = Path(tmp) / "restore-test.db"
