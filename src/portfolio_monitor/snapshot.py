@@ -15,7 +15,7 @@ from portfolio_monitor.market.book import QuoteBook
 from portfolio_monitor.models import InstrumentKey, iso, parse_iso
 from portfolio_monitor.storage import repo
 
-CALCULATION_VERSION = "calc-2026.1"
+CALCULATION_VERSION = "calc-2026.2"
 QUALITY_ORDER = ("exact", "proxy", "stale")
 
 
@@ -43,7 +43,7 @@ def _price_keys(fetches) -> list[InstrumentKey]:
 
 def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], book: QuoteBook, minute: datetime,
                      boundary: datetime, knowledge: datetime, compose, stale_after: timedelta,
-                     drop_after: timedelta) -> Snapshot:
+                     drop_after: timedelta, products=None) -> Snapshot:
     states: dict[str, dict] = {}
     fetches = {}
     inputs: list[tuple[str, str]] = [("calculation", CALCULATION_VERSION)]
@@ -72,8 +72,9 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
         recorded.append(quotes_recorded)
     classify = classifier_at(conn, boundary, knowledge)
     valuations: dict[str, AccountValuation] = {}
+    lookup = products(knowledge) if products else None
     for account_id, fetch in fetches.items():
-        valuation = value_account(fetch, market, classify, compose)
+        valuation = value_account(fetch, market, classify, compose, lookup)
         valuations[account_id] = valuation
         state = states[account_id]
         state["nav_krw"] = valuation.nav_krw
@@ -83,6 +84,10 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
         state["residual_krw"] = sum((r for _, r in valuation.residuals), Decimal(0))
         state["residuals"] = [{"path": "/".join(path), "krw": r} for path, r in valuation.residuals]
     inputs.extend(("classification", ref) for ref in sorted(classify.used))
+    inputs.extend(("product", ref) for ref in sorted({r for v in valuations.values() for r in v.products}
+                                                       | (lookup.used if lookup is not None else set())))
+    if lookup is not None and lookup.recorded is not None:
+        recorded.append(lookup.recorded)
     if isinstance(compose, Composer):
         inputs.extend(("etf_version", ref) for ref in sorted(compose.used, key=int))
         inputs.extend(("isin", ref) for ref in sorted(compose.isins_used))
