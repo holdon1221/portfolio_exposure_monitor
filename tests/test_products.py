@@ -283,3 +283,39 @@ def test_regression_collector_records_history_and_keeps_it_on_invalid_reload(tmp
     os.utime(f, ns=(1, 1))
     assert Collector.product_lookup(stub)(now)(K("stock", "US", "S")).multiple == 2
     assert conn.execute("SELECT COUNT(*) FROM product_versions").fetchone()[0] == 1
+
+
+def test_regression_removal_enters_snapshot_inputs_and_knowledge(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from portfolio_monitor.classification.products import ProductLookup, record_products
+    from portfolio_monitor.config import AccountConfig
+    from portfolio_monitor.market.book import QuoteBook
+    from portfolio_monitor.models import AccountFetch, FetchStatus, Position
+    from portfolio_monitor.snapshot import compute_snapshot
+    from portfolio_monitor.storage import repo
+    conn = history_db(tmp_path)
+    minute = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    account = AccountConfig(id="00000000-0000-4000-8000-000000000001", provider="toss", type="brokerage", label="T",
+                            secret="synthetic")
+    repo.register_account(conn, account, minute)
+    fetch = AccountFetch(account_id=account.id, status=FetchStatus.OK, requested_at=minute, received_at=minute,
+                         positions=[Position("s", K("stock", "US", "S"), D(10), "KRW", D(100))], cash={"KRW": D(0)})
+    repo.record_fetch(conn, fetch, minute, 0, minute + timedelta(seconds=5))
+    f = tmp_path / "p.toml"
+    f.write_text(product("S", 'type = "single_sector"\nmultiple = "2"\nsector = "Health Care"'))
+    record_products(conn, load_products(TAX, f), minute + timedelta(seconds=10))
+    f.write_text("")
+    record_products(conn, load_products(TAX, f), minute + timedelta(seconds=50))
+    boundary = minute + timedelta(seconds=30)
+
+    def run(knowledge):
+        return compute_snapshot(conn, [account], QuoteBook(), minute, boundary, knowledge, lambda k: None,
+                                timedelta(minutes=2), timedelta(minutes=10),
+                                lambda at: ProductLookup(conn, TAX, at))
+    before = run(minute + timedelta(seconds=40))
+    after = run(minute + timedelta(minutes=5))
+    assert before.exposures["*"]["totals"]["gross"] == D(2000)
+    assert after.exposures["*"]["totals"]["gross"] == D(1000)
+    assert after.knowledge_used >= minute + timedelta(seconds=50)
+    assert [r for kind, r in after.inputs if kind == "product"] != [r for kind, r in before.inputs if kind == "product"]
+    assert any(kind == "product" and "removed" in r for kind, r in after.inputs)
