@@ -1,7 +1,8 @@
 "use strict";
 
 const LEVELS = ["asset_class", "sector", "industry_group", "industry", "sub_industry", "entity"];
-const NON_EQUITY = new Set(["Cryptocurrency", "Stablecoins", "Fixed Income", "Commodities", "Other", "Unknown data"]);
+const NON_EQUITY = new Set(["Cryptocurrency", "Stablecoins", "Fixed Income", "Commodities", "Other", "Unknown data",
+  "Index"]);
 const STALE_SNAPSHOT_MS = 3 * 60 * 1000;
 const state = {
   authenticated: false, view: "overview", latest: null, currency: "KRW", timer: null, charts: {},
@@ -124,7 +125,7 @@ async function overview() {
   $("overview-cards").replaceChildren(
     card("NAV", money(t.nav_krw, rate), partialNote),
     card("현금 및 현금성 자산", amount(latest.cash_and_equivalents),
-      `${partialNote ? `${partialNote} · ` : ""}현금 ${amount(t.cash)} · 스테이블코인 ${amount(t.stablecoins)}`),
+      `${partialNote ? `${partialNote} · ` : ""}현금 ${amount(t.cash)} · 스테이블코인 ${amount(t.stablecoins)} · MMF·RP·초단기채 ${amount(latest.cash_equivalents)}`),
     card("전체 실배율", latest.effective_leverage === null || latest.effective_leverage === undefined ? "산출 불가"
       : `${Number(latest.effective_leverage).toFixed(2)}배${latest.effective_leverage_complete ? "" : " (근사·부분)"}`,
       "Gross ÷ NAV · 현금·현금성 자산은 리스크 제외"),
@@ -180,7 +181,8 @@ function drill(bucket) {
 function inScope(row, level) {
   if (level === "entity" && (row.path === undefined || row.asset_class === undefined)) return true;
   if (state.parentClass) {
-    const cls = level === "entity" ? row.asset_class : (row.key.includes(" > ") || !NON_EQUITY.has(row.key) ? "Equity" : row.key);
+    const head = row.key.split(" > ")[0];
+    const cls = level === "entity" ? row.asset_class : (NON_EQUITY.has(head) ? head : "Equity");
     if (cls !== state.parentClass) return false;
   }
   if (!state.parent) return true;
