@@ -7,12 +7,13 @@ from decimal import Decimal
 from portfolio_monitor.adapters.common import ParseError, num, valid_swap_spec
 from portfolio_monitor.exposure.lookthrough import (
     CASH,
+    CRYPTO,
+    NON_RISK,
     Classification,
     Composition,
     Leaf,
     classified_leaf,
     expand,
-    risk_class,
     unknown_leaf,
 )
 from portfolio_monitor.models import AccountFetch, FetchStatus, InstrumentKey, Position
@@ -52,6 +53,7 @@ class AccountValuation:
     unvalued: list[str] = field(default_factory=list)
     flags: list[str] = field(default_factory=list)
     derivatives: list[dict] = field(default_factory=list)
+    products: set[str] = field(default_factory=set)
 
 
 def _crypto_key(code: str) -> InstrumentKey:
@@ -93,6 +95,13 @@ def _sum(values: list[Decimal | None]) -> Decimal | None:
     return None if any(v is None for v in values) else sum(values, Decimal(0))
 
 
+def _risk_class(classify, key: InstrumentKey) -> Classification | None:
+    cls = classify(key)
+    if cls is not None and cls.asset_class in NON_RISK:
+        return Classification(CRYPTO, entity=cls.entity or key.symbol)
+    return cls
+
+
 def _derivative_leaf(account: str, p: Position, market: Market,
                      classify: Callable[[InstrumentKey], Classification | None]) -> tuple[Leaf | None, list[str]]:
     spec = p.extra.get("spec") or {}
@@ -126,7 +135,7 @@ def _derivative_leaf(account: str, p: Position, market: Market,
         elif abs(abs(exposure / usd_rate) - abs(Decimal(reported))) > abs(Decimal(reported)) * NOTIONAL_TOLERANCE:
             quality = "estimated"
             flags.append(f"notional_mismatch:{p.position_key}")
-    return classified_leaf(account, underlying, risk_class(classify)(underlying), exposure, quality,
+    return classified_leaf(account, underlying, _risk_class(classify, underlying), exposure, quality,
                            (p.instrument.symbol,)), flags
 
 
@@ -156,7 +165,8 @@ def _derivative_row(p: Position, leaf: Leaf | None, market: Market) -> dict:
 
 
 def value_account(fetch: AccountFetch, market: Market, classify: Callable[[InstrumentKey], Classification | None],
-                  compose: Callable[[InstrumentKey], Composition | None]) -> AccountValuation:
+                  compose: Callable[[InstrumentKey], Composition | None],
+                  products: Callable[[InstrumentKey], object | None] | None = None) -> AccountValuation:
     account = fetch.account_id
     if fetch.status is not FetchStatus.OK:
         return AccountValuation(account, None, "missing")
@@ -193,7 +203,8 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
             result.unvalued.append(p.position_key)
             continue
         expansion = expand(account, p.instrument, value, quality, classify, compose,
-                           shares=p.quantity if p.extra.get("quantity_reported", True) else None)
+                           shares=p.quantity if p.extra.get("quantity_reported", True) else None, products=products)
+        result.products |= expansion.products
         result.leaves.extend(expansion.leaves)
         result.residuals.extend(((p.position_key,) + path, r) for path, r in expansion.residuals)
         result.unvalued.extend(f"{p.position_key}:{item}" for item in expansion.unvalued)

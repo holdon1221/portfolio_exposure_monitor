@@ -258,6 +258,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                          "futures_complete": payload.get("futures_complete"),
                          "exposure_complete": payload.get("exposure_complete"),
                          "derivatives": payload.get("derivatives", []),
+                         "cash_equivalents": payload["totals"].get("cash_equivalents"),
                          "etf_internal": {"cash": payload["totals"].get("etf_cash"),
                                           "unitemized": payload["totals"].get("etf_unitemized")},
                          "ratios_defined": payload.get("ratios_defined"), "coverage": payload["coverage"],

@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from portfolio_monitor.exposure.lookthrough import CASH, EQUITY, ETF_CASH, ETF_UNITEMIZED, NON_RISK, STABLECOINS, UNKNOWN, \
-    Leaf, worst
+from portfolio_monitor.exposure.lookthrough import CASH, CASH_EQUIVALENT, EQUITY, ETF_CASH, ETF_UNITEMIZED, \
+    FIXED_INCOME, INDEX, NON_RISK, STABLECOINS, UNKNOWN, Leaf, worst
 
-DIMENSIONS = ("asset_class", "sector", "industry_group", "industry", "sub_industry", "entity")
+DIMENSIONS = ("asset_class", "sector", "industry_group", "industry", "sub_industry", "entity", "index", "country")
 LEVELS = ("sector", "industry_group", "industry", "sub_industry")
 HUNDRED = Decimal(100)
+UNASSIGNED = "unassigned"
+METHOD = "product-exposure-v2"
 ZERO = Decimal(0)
 
 
@@ -17,6 +19,13 @@ def _bucket_key(leaf: Leaf, dimension: str) -> tuple[str, str]:
         return c.asset_class, c.asset_class
     if dimension == "entity":
         return leaf.entity, leaf.entity
+    if dimension in ("index", "country"):
+        value = getattr(c, dimension) or UNASSIGNED
+        return value, value
+    if c.asset_class == INDEX and c.entity:
+        return f"{INDEX} > {c.entity}", c.entity
+    if c.asset_class == FIXED_INCOME and c.maturity:
+        return f"{FIXED_INCOME} > {c.maturity}", c.maturity
     if c.asset_class != EQUITY:
         return c.asset_class, c.asset_class
     parts: list[str] = []
@@ -70,13 +79,15 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
     classified_abs = total_abs - unknown_abs - unclassified_equity
     cash = sum((leaf.exposure for leaf in leaves if leaf.classification.asset_class == CASH), ZERO)
     stablecoins = sum((leaf.exposure for leaf in leaves if leaf.classification.asset_class == STABLECOINS), ZERO)
+    equivalents = sum((leaf.exposure for leaf in leaves if leaf.classification.asset_class == CASH_EQUIVALENT), ZERO)
     futures = [d for d in derivatives if d.get("type") == "SWAP"]
     futures_valued = all(d.get("notional_krw") is not None for d in futures)
     return {
+        "method": METHOD,
         "nav": nav,
         "effective_leverage": (long + short) / ratio_nav if ratio_nav is not None and ratio_nav > 0 else None,
         "effective_leverage_complete": nav_exact and not unvalued and ratio_nav is not None and ratio_nav > 0,
-        "cash_and_equivalents": cash + stablecoins,
+        "cash_and_equivalents": cash + stablecoins + equivalents,
         "futures_gross": sum((abs(Decimal(str(d["notional_krw"]))) for d in futures), ZERO) if futures_valued
         else None,
         "futures_complete": futures_valued and nav_complete,
@@ -94,6 +105,7 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
             "etf_cash": sum((leaf.exposure for leaf in leaves if leaf.classification.asset_class == ETF_CASH), ZERO),
             "etf_unitemized": sum((leaf.exposure for leaf in leaves
                                    if leaf.classification.asset_class == ETF_UNITEMIZED), ZERO),
+            "cash_equivalents": equivalents,
             "stablecoins": sum((leaf.exposure for leaf in leaves if leaf.classification.asset_class == STABLECOINS),
                                ZERO),
         },

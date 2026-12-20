@@ -489,7 +489,7 @@ def test_regression_coin_margin_converts_through_collateral_quote_and_side_survi
 
 def test_regression_calculation_version_marks_new_rules():
     from portfolio_monitor.snapshot import CALCULATION_VERSION
-    assert CALCULATION_VERSION == "calc-2026.2"
+    assert CALCULATION_VERSION == "calc-2026.3"
 
 
 def test_regression_cross_margin_row_reports_requirement_not_assigned_margin():
@@ -536,7 +536,7 @@ def test_regression_derivatives_on_stablecoins_stay_in_risk_also_inside_etfs():
                             fund_return=ONE)}
     out = expand("acct", A, D(1000), "exact", lambda k: stable(k) or classify(k), comps.get)
     agg = aggregate(out.leaves, D(1000), True)
-    assert agg["totals"]["gross"] == D(1400) and agg["totals"]["stablecoins"] == 0
+    assert agg["totals"]["gross"] == D(900) and agg["totals"]["stablecoins"] == 0 and out.unvalued
 
 
 def test_regression_derivative_on_a_cash_holding_fund_is_not_cash():
@@ -547,7 +547,7 @@ def test_regression_derivative_on_a_cash_holding_fund_is_not_cash():
              fund: Composition("issuer_full", (Component(K("cash", "T", "USD"), "cash", ONE, ONE),), fund_return=ONE)}
     out = expand("acct", A, D(1000), "exact", classify, comps.get)
     agg = aggregate(out.leaves, D(1000), True)
-    assert agg["totals"]["gross"] == D(1000) and agg["totals"]["etf_cash"] == 0
+    assert agg["totals"]["gross"] == D(900) and agg["totals"]["etf_cash"] == 0 and out.unvalued
 
 
 def test_regression_unsupported_derivative_types_are_unvalued():
