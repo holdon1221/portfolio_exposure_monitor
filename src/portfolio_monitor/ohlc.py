@@ -102,9 +102,8 @@ def _stored(bar: dict) -> tuple:
 
 
 def eligible_minutes(conn, now: datetime, keep: timedelta = HISTORY_RETENTION) -> list[tuple]:
-    return [tuple(r) for r in conn.execute(
-        """SELECT bucket, open, high, low, close, first_at, last_at, samples, quality, usd_krw FROM nav_history
-           WHERE span_minutes = 1 AND bucket < ? ORDER BY bucket""", (iso(bucket_start(now - keep, "5m")),))]
+    return [tuple(r) for r in conn.execute("SELECT * FROM nav_history WHERE span_minutes = 1 AND bucket < ? ORDER BY bucket",
+                                           (iso(bucket_start(now - keep, "5m")),))]
 
 
 def compact_history(conn, now: datetime, backed_up: list, keep: timedelta = HISTORY_RETENTION) -> dict:

@@ -22,9 +22,11 @@ CREATE TABLE nav_history_compacted (
 );
 
 INSERT INTO nav_history_compacted (bucket, span_minutes, open, high, low, close, first_at, last_at, samples, quality,
-    usd_krw, usd_open, usd_high, usd_low, usd_close, usd_samples)
+    usd_krw, usd_open, usd_high, usd_low, usd_close, usd_samples, usd_first_at, usd_last_at, usd_quality)
 SELECT bucket, span_minutes, open, high, low, close, first_at, last_at, samples, quality,
-    usd_krw, usd_open, usd_high, usd_low, usd_close, usd_samples
+    usd_krw, usd_open, usd_high, usd_low, usd_close, usd_samples,
+    CASE WHEN usd_samples > 0 THEN first_at END, CASE WHEN usd_samples > 0 THEN last_at END,
+    CASE WHEN usd_samples > 0 THEN quality END
 FROM nav_history;
 
 DROP TABLE nav_history;
