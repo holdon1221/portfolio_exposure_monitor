@@ -42,7 +42,8 @@ DERIVATIVE_CATEGORIES = ("DCO", "DCR", "DE", "DFE", "DIR", "DO")
 NEW_YORK = ZoneInfo("America/New_York")
 MAX_OTHER_ASSETS = Decimal("0.05")
 PARSER_REVISION = "nport-3"
-RATE_RE = re.compile(r"[A-Z][A-Z0-9_.\-]{1,19}")
+FINANCING_RATES = frozenset({"FEDL01", "SOFR", "SOFRRATE", "OBFR01"})
+PLAIN = (False, None, None)
 TOTALS_TOLERANCE = Decimal("0.02")
 
 
@@ -232,7 +233,7 @@ def _index_swap_terms(item: ET.Element) -> tuple[Decimal | None, str | None, str
     if any(leg.get("fixedOrFloating") != "Floating" for leg in (receive, pay)):
         return None, None, None
     rates = [leg.get("floatingRtIndex") or "" for leg in (receive, pay)]
-    valid = all(r == "N/A" or (RATE_RE.fullmatch(r) and r not in ("NONE", "NULL", "NA")) for r in rates)
+    valid = all(r == "N/A" or r in FINANCING_RATES for r in rates)
     if sorted(r == "N/A" for r in rates) != [False, True] or not valid:
         return None, None, None
     identifier = None if _placeholder(identifier) else identifier
@@ -293,7 +294,8 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
                 "security" if instrument is not None or category in ("EC", "EP", "DBT", "ABS-O", "ABS-MBS") else "other"
         name = ((name_prefix if derivative and name_prefix else "")
                 + (_text(item, "name") or "unnamed"))[:200]
-        known = (notional is not None, name_prefix if name_prefix.startswith(INDEX_SWAP) else None)
+        known = (notional is not None, name_prefix if name_prefix.startswith(INDEX_SWAP) else None,
+                 notional < 0 if notional is not None and name_prefix.startswith(INDEX_SWAP) else None)
         key = (identity, kind, instrument, known) if identity else (f"{name[:40]}#{index}", kind, instrument, known)
         shares = instrument is not None and _text(item, "units") == "NS"
         row = merged.setdefault(key, {"value": Decimal(0), "notional": None, "name": name,
@@ -309,7 +311,7 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
             row["quantity"] += -abs(balance) if short else balance
     cash = _number(_text(fund, "cshNotRptdInCorD"))
     if cash:
-        merged[("cash-not-reported", "cash", None, (False, None))] = {"value": cash, "notional": None, "quantity": None,
+        merged[("cash-not-reported", "cash", None, PLAIN)] = {"value": cash, "notional": None, "quantity": None,
                                                          "name": "Cash not reported in parts C or D"}
     total_assets, total_liabilities = _number(_text(fund, "totAssets")), _number(_text(fund, "totLiabs"))
     if total_assets is not None and total_liabilities is not None:
@@ -323,7 +325,7 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
             for key, amount, name in ((BALANCING_KEYS[0], other_assets, "Receivables and other assets"),
                                       (BALANCING_KEYS[1], -other_liabilities, "Payables and other liabilities")):
                 if amount:
-                    merged[(key, "cash", None, (False, None))] = {"value": amount, "notional": None, "quantity": None,
+                    merged[(key, "cash", None, PLAIN)] = {"value": amount, "notional": None, "quantity": None,
                                                           "name": name + BALANCING_SUFFIX}
     holdings = []
     used: set[str] = set()
@@ -366,10 +368,12 @@ async def collect_one(conn: sqlite3.Connection, client: SecClient, key: Instrume
     url = document_url(filing)
     known = conn.execute("""SELECT v.version_id, v.completeness, v.parser_revision FROM etf_versions v
                             JOIN instruments i ON i.instrument_id = v.etf_id
-                            WHERE i.kind = ? AND i.venue = ? AND i.symbol = ? AND v.source_url = ?
-                              AND v.origin = 'sec'
+                            WHERE i.kind = ? AND i.venue = ? AND i.symbol = ? AND v.origin = 'sec'
+                              AND (v.source_url = ? OR v.version_id IN (SELECT r.version_id FROM etf_retrievals r
+                                                                         WHERE r.etf_id = v.etf_id
+                                                                           AND r.source_url = ?))
                             ORDER BY v.recorded_at DESC, v.version_id DESC LIMIT 1""",
-                         (key.kind, key.venue, key.symbol, url)).fetchone()
+                         (key.kind, key.venue, key.symbol, url, url)).fetchone()
     if known is not None and known["parser_revision"] == PARSER_REVISION:
         if known["completeness"] == "failed":
             return "failed: unchanged"

@@ -566,3 +566,32 @@ def test_three_times_fund_counts_physical_plus_swap_notional_once(conn):
     out = expand("acct", FUND, D(1000), "exact", lambda k: EQ if k == A else None, composer(conn, {}, OPEN))
     risk = sum(leaf.exposure for leaf in out.leaves if leaf.classification.asset_class != "Cash (ETF-internal)")
     assert risk == D(3000) and out.unvalued == [] and out.residuals == []
+
+
+def test_regression_opposite_index_swaps_add_to_gross_not_cancel(conn):
+    from portfolio_monitor.exposure.aggregate import aggregate
+    swap = "[index swap] 0123456789abcdef Synthetic Index | TRS"
+    parsed = Parsed(DAY, "issuer_full", [Holding("AAA", "security", A, market_value=D(1000)),
+                                         Holding("TRS", "derivative", None, market_value=D(0), notional=D(1600),
+                                                 raw_name=swap),
+                                         Holding("TRS~2", "derivative", None, market_value=D(0), notional=D(-1600),
+                                                 raw_name=swap)],
+                    fund_net_assets=D(1000), currency="USD")
+    store(conn, parsed, T0)
+    out = expand("acct", FUND, D(1000), "exact", lambda k: EQ if k == A else None, composer(conn, {}, OPEN))
+    totals = aggregate(out.leaves, D(1000), True)["totals"]
+    assert (totals["long"], totals["short"], totals["gross"], totals["net"]) == (D(2600), D(1600), D(4200), D(1000))
+
+
+def test_regression_cash_reclassification_across_parser_revisions_keeps_count_check_sane(conn):
+    old = Parsed(DAY - timedelta(days=30), "issuer_full",
+                 [Holding(f"S{i}", "security", None, market_value=D(100)) for i in range(3)]
+                 + [Holding(f"R{i}", "other", None, market_value=D(100)) for i in range(3)]
+                 + [Holding("USD", "cash", None, market_value=D(400))], fund_net_assets=D(1000), currency="USD")
+    old.origin, old.parser_revision = "sec", "nport-2"
+    store(conn, old, T0 - timedelta(days=30))
+    new = Parsed(DAY, "issuer_full", [Holding(f"S{i}", "security", None, market_value=D(100)) for i in range(3)]
+                 + [Holding(f"R{i}", "cash", None, market_value=D(100)) for i in range(3)]
+                 + [Holding("USD", "cash", None, market_value=D(400))], fund_net_assets=D(1000), currency="USD")
+    new.origin, new.parser_revision = "sec", "nport-3"
+    assert store(conn, new, T0)[1] == "new"
