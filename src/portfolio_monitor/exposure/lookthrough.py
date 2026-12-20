@@ -120,8 +120,11 @@ def risk_class(classify: Callable[[InstrumentKey], Classification | None]) -> Ca
 def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
            classify: Callable[[InstrumentKey], Classification | None],
            compose: Callable[[InstrumentKey], Composition | None],
-           path: tuple[str, ...] = (), out: Expansion | None = None, shares: Decimal | None = None) -> Expansion:
+           path: tuple[str, ...] = (), out: Expansion | None = None, shares: Decimal | None = None,
+           in_derivative: bool = False) -> Expansion:
     out = out if out is not None else Expansion()
+    if in_derivative:
+        classify = risk_class(classify)
     here = path + (symbol(key),)
     composition = compose(key)
     if composition is None:
@@ -162,13 +165,12 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
         elif component.kind == "cash":
             unitemized = component.key.kind == "unitemized"
             entity = f"{'unitemized' if unitemized else 'cash'}:{component.key.symbol}"
-            out.leaves.append(Leaf(account, entity, Classification(ETF_UNITEMIZED if unitemized else ETF_CASH,
-                                                                   entity=entity), child, child_quality,
+            cls = OTHER if in_derivative else ETF_UNITEMIZED if unitemized else ETF_CASH
+            out.leaves.append(Leaf(account, entity, Classification(cls, entity=entity), child, child_quality,
                                    here + (entity,)))
         else:
-            expand(account, component.key, child, child_quality,
-                   risk_class(classify) if component.kind == "derivative" else classify, compose, here, out,
-                   child_shares)
+            expand(account, component.key, child, child_quality, classify, compose, here, out, child_shares,
+                   in_derivative or component.kind == "derivative")
         if approximated:
             continue
         if component.kind == "derivative":

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -47,6 +48,7 @@ TIMEOUT_CODES = {"50004"}
 VALUATION_CCY = "USDT"
 DERIVATIVES = {"SWAP", "FUTURES", "OPTION"}
 SPEC_TTL = timedelta(hours=24)
+OPTION_SPEC_TIMEOUT = 5
 SPEC_FIELDS = ("ctVal", "ctMult", "ctValCcy", "ctType", "settleCcy", "uly", "instFamily")
 REL_TOLERANCE = Decimal("0.0005")
 ABS_TOLERANCE = Decimal("1")
@@ -82,7 +84,7 @@ def _close(a: Decimal, b: Decimal) -> bool:
 
 
 def _valid_spec(inst_type: str, spec: dict | None) -> bool:
-    if not spec or not spec.get("ctValCcy"):
+    if not spec or not isinstance(spec.get("ctValCcy"), str) or not spec["ctValCcy"]:
         return False
     try:
         if num(spec.get("ctVal")) <= 0 or num(spec.get("ctMult")) <= 0:
@@ -158,8 +160,7 @@ class OkxAdapter:
         if family:
             params["instFamily"] = family
         data, _ = await self._get(INSTRUMENTS, params, signed=False)
-        specs = {item["instId"]: {k: item.get(k) for k in SPEC_FIELDS} for item in data
-                 if isinstance(item, dict) and isinstance(item.get("instId"), str)}
+        specs = {item["instId"]: {k: item.get(k) for k in SPEC_FIELDS} for item in data}
         self._specs[(inst_type, family)] = (self.clock(), specs)
         return specs
 
@@ -181,12 +182,15 @@ class OkxAdapter:
             inst_type = p["instType"]
             if inst_type in DERIVATIVES:
                 family = _inst_family(p["instId"]) if inst_type == "OPTION" else None
-                try:
+                if inst_type == "OPTION":
+                    try:
+                        spec = (await asyncio.wait_for(self._specs_for(inst_type, family),
+                                                       OPTION_SPEC_TIMEOUT)).get(p["instId"])
+                    except (ProviderError, ParseError, httpx.HTTPError, TimeoutError, KeyError, TypeError,
+                            AttributeError) as exc:
+                        spec = {"unavailable": getattr(exc, "code", None) or type(exc).__name__}
+                else:
                     spec = (await self._specs_for(inst_type, family)).get(p["instId"])
-                except (ProviderError, ParseError, httpx.HTTPError) as exc:
-                    if inst_type != "OPTION":
-                        raise
-                    spec = {"unavailable": getattr(exc, "code", None) or type(exc).__name__}
                 if not _valid_spec(inst_type, spec):
                     self._specs.pop((inst_type, family), None)
                     if inst_type != "OPTION":
