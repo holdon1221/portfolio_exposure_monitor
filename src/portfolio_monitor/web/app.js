@@ -192,7 +192,7 @@ async function drawPeriod() {
   const c = chart("exposure-period-chart");
   if (!c) return;
   const pick = (field) => data.points.map((x) => [x.as_of, x.bucket ? convert(x.bucket[field], x.usd_krw) : null]);
-  c.setOption({ tooltip: { trigger: "axis" }, legend: {}, xAxis: { type: "time" }, yAxis: { type: "value" },
+  c.setOption({ backgroundColor: "transparent", tooltip: { trigger: "axis" }, legend: {}, xAxis: { type: "time" }, yAxis: { type: "value" },
     series: [{ name: "Gross", type: "line", showSymbol: false, data: pick("gross") },
       { name: "Net", type: "line", showSymbol: false, data: pick("net") }] }, true);
 }
@@ -210,14 +210,16 @@ async function exposure() {
   const c = chart("exposure-chart");
   if (c) {
     const top = rows.slice(0, 20);
-    c.setOption({ tooltip: {}, grid: { left: 8, right: 16, top: 8, bottom: 8, containLabel: true },
+    $("exposure-chart").style.height = `${Math.max(180, top.length * 26 + 40)}px`;
+    c.resize();
+    c.setOption({ backgroundColor: "transparent", tooltip: {}, grid: { left: 8, right: 16, top: 8, bottom: 8, containLabel: true },
       xAxis: { type: "value", axisLabel: { formatter: (v) => v.toLocaleString("ko-KR", { notation: "compact" }) } },
       yAxis: { type: "category", inverse: true, axisLabel: { interval: 0 }, data: top.map((r) => rowName(r, data.level, keys)) },
       series: [{ type: "bar", data: top.map((r) => convert(r.value, rate)) }] }, true);
   }
-  const table = el("table", {}, el("tr", {}, el("th", {}, "항목"), el("th", {}, "Long"), el("th", {}, "Short"),
-    el("th", {}, "Net"), el("th", {}, "Gross"), el("th", {}, `${data.measure} % NAV`), el("th", {}, "Gross 구성비"),
-    el("th", {}, "품질"), el("th", {}, "")));
+  const table = el("table", {}, el("tr", {}, el("th", {}, "항목"), el("th", { class: "opt" }, "Long"),
+    el("th", { class: "opt" }, "Short"), el("th", { class: "opt" }, "Net"), el("th", {}, "Gross"), el("th", {}, `${data.measure} % NAV`),
+    el("th", { class: "opt" }, "Gross 구성비"), el("th", { class: "opt" }, "품질"), el("th", {}, "")));
   for (const r of rows) {
     const expandable = (r.sub_industries || []).length + (r.entities || []).length > 0;
     const open = expandable && state.open.has(r.key);
@@ -230,21 +232,19 @@ async function exposure() {
     const cell = el("td", {}, name);
     if (r.sector) cell.append(el("span", { class: "muted parent" }, ko(r.sector)));
     table.append(el("tr", {}, cell,
-      el("td", {}, money(r.long, rate)), el("td", {}, money(r.short, rate)), el("td", {}, money(r.net, rate)),
-      el("td", {}, money(r.gross, rate)), el("td", {}, pct(r[`${data.measure}_pct`])),
-      el("td", {}, pct(r.share_of_gross_pct)), el("td", {}, badge(r.quality)),
+      el("td", { class: "opt" }, money(r.long, rate)), el("td", { class: "opt" }, money(r.short, rate)),
+      el("td", { class: "opt" }, money(r.net, rate)), el("td", {}, money(r.gross, rate)), el("td", {}, pct(r[`${data.measure}_pct`])),
+      el("td", { class: "opt" }, pct(r.share_of_gross_pct)), el("td", { class: "opt" }, badge(r.quality)),
       el("td", {}, el("button", { class: "link", type: "button", onclick: () => period(r) }, "기간"))));
     if (open) table.append(el("tr", { class: "detail-row" }, el("td", { colspan: "9" }, details(r, rate))));
   }
-  const note = data.status === "missing" ? "이 계좌는 해당 시각에 누락 상태입니다."
-    : `기준 ${data.as_of} · ${data.completeness} · 환율 ${rate ?? "없음"}`;
   const d = data.denominators || {};
-  const denominators = `% NAV 분모: NAV ${d.nav_ratios_defined ? money(d.nav, rate) : "미확정(비율 없음)"} · `
-    + `Gross 구성비 분모: 리스크 Gross ${money(d.gross, rate)} (항목 합 ${money(d.bucket_gross_sum, rate)}, `
-    + `구성비 합 ${pct(d.share_sum_pct)}) · 현금·ETF 내부 현금·미항목화 잔액은 리스크 익스포져에서 제외`
-    + (data.coverage && data.coverage.unvalued_positions ? ` · 미평가 ${data.coverage.unvalued_positions}건 제외` : "");
-  $("exposure-table").replaceChildren(el("p", { class: "muted" }, note), el("p", { class: "muted" }, denominators),
-    table);
+  const note = data.status === "missing" ? "이 계좌는 해당 시각에 누락 상태입니다."
+    : [`기준 ${utc(data.as_of)} UTC`, data.completeness === "partial" ? "부분 값" : "",
+      `% NAV 분모 ${d.nav_ratios_defined ? money(d.nav, rate) : "미확정"}`, `구성비 분모 리스크 Gross ${money(d.gross, rate)}`,
+      "현금성 자산 제외", data.coverage && data.coverage.unvalued_positions ? `미평가 ${data.coverage.unvalued_positions}건 제외` : ""]
+      .filter(Boolean).join(" · ");
+  $("exposure-table").replaceChildren(el("p", { class: "muted" }, note), table);
   await drawPeriod();
 }
 
@@ -388,7 +388,7 @@ function drawCandles(id, data, key) {
   const zoom = zoomed ? [{ type: "inside", startValue: zs, endValue: ze },
     { type: "slider", startValue: zs, endValue: ze, height: 16, bottom: 4, labelFormatter: () => "" }] : [];
   c.setOption({
-    useUTC: true, animation: false, grid: { left: 8, right: 8, top: 12, bottom: zoomed ? 40 : 8, containLabel: true },
+    backgroundColor: "transparent", useUTC: true, animation: false, grid: { left: 8, right: 8, top: 12, bottom: zoomed ? 40 : 8, containLabel: true },
     tooltip: {
       trigger: "axis", axisPointer: { type: "cross" },
       formatter: (items) => {
