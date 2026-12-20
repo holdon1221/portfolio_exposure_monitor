@@ -84,7 +84,8 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
         state["residual_krw"] = sum((r for _, r in valuation.residuals), Decimal(0))
         state["residuals"] = [{"path": "/".join(path), "krw": r} for path, r in valuation.residuals]
     inputs.extend(("classification", ref) for ref in sorted(classify.used))
-    inputs.extend(("product", ref) for ref in sorted({r for v in valuations.values() for r in v.products}))
+    inputs.extend(("product", ref) for ref in sorted({r for v in valuations.values() for r in v.products}
+                                                       | (lookup.used if lookup is not None else set())))
     if lookup is not None and lookup.recorded is not None:
         recorded.append(lookup.recorded)
     if isinstance(compose, Composer):

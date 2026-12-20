@@ -179,6 +179,7 @@ def record_products(conn: sqlite3.Connection, products: dict[InstrumentKey, Prod
 class ProductLookup:
     def __init__(self, conn: sqlite3.Connection, taxonomy: Taxonomy, knowledge: datetime):
         self.products: dict[InstrumentKey, Product] = {}
+        self.removed: dict[InstrumentKey, datetime] = {}
         self.used: set[str] = set()
         self.recorded: datetime | None = None
         self.failed: list[str] = []
@@ -188,6 +189,8 @@ class ProductLookup:
                  WHERE instrument_key = v.instrument_key AND recorded_at <= ?)""", (iso(knowledge),)).fetchall()
         for key, recorded, entry in rows:
             if entry is None:
+                kind, venue, symbol = key.split(":", 2)
+                self.removed[InstrumentKey(kind, venue, symbol)] = parse_iso(recorded)
                 continue
             try:
                 item, bounds = json.loads(entry)
@@ -197,9 +200,14 @@ class ProductLookup:
                 continue
             self.products[product.key] = replace(product, recorded_at=parse_iso(recorded))
 
+    def _note(self, ref: str, recorded: datetime) -> None:
+        self.used.add(ref)
+        self.recorded = recorded if self.recorded is None else max(self.recorded, recorded)
+
     def __call__(self, key: InstrumentKey) -> Product | None:
         product = self.products.get(key)
         if product is not None:
-            self.used.add(product.ref)
-            self.recorded = product.recorded_at if self.recorded is None else max(self.recorded, product.recorded_at)
+            self._note(product.ref, product.recorded_at)
+        elif key in self.removed:
+            self._note(f"{_key_text(key)}@removed:{iso(self.removed[key])}", self.removed[key])
         return product
