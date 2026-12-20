@@ -236,11 +236,12 @@ class OkxAdapter:
             asset(f"earn:savings:{d['ccy']}", d["ccy"], num(d["amt"], "amt"), {"wallet": "earn_savings"})
         for index, p in enumerate(results["positions"]):
             inst_type = p.get("instType")
-            if inst_type in DERIVATIVES and inst_type != "SWAP" or not isinstance(inst_type, str):
+            if not isinstance(inst_type, str) or inst_type in DERIVATIVES and inst_type != "SWAP":
                 inst_id = p.get("instId") if isinstance(p.get("instId"), str) and p.get("instId") else f"row{index}"
-                kind = inst_type.lower() if isinstance(inst_type, str) else "unknown"
-                positions.append(Position(f"unsupported:{kind}:{inst_id}", InstrumentKey(kind, "OKX", inst_id),
-                                          Decimal(0), extra={"instType": inst_type, "unsupported": True}))
+                kind = inst_type.lower() if isinstance(inst_type, str) else "unsupported"
+                positions.append(Position(f"unsupported:{index}:{kind}:{inst_id}", InstrumentKey(kind, "OKX", inst_id),
+                                          Decimal(0), extra={"instType": inst_type if isinstance(inst_type, str)
+                                                             else None, "unsupported": True}))
                 continue
             positions.append(self._position(p, specs.get(p["instId"])))
 

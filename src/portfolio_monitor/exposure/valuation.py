@@ -18,7 +18,7 @@ from portfolio_monitor.exposure.lookthrough import (
 )
 from portfolio_monitor.models import AccountFetch, FetchStatus, InstrumentKey, Position
 
-DERIVATIVES = frozenset({"swap", "futures", "option"})
+DERIVATIVES = frozenset({"swap", "futures", "option", "unsupported"})
 NOTIONAL_TOLERANCE = Decimal("0.005")
 REMAINDER_TOLERANCE = Decimal("1000")
 PROVIDER_REL_TOLERANCE = Decimal("0.0005")
