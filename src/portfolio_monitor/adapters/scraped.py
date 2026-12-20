@@ -123,6 +123,7 @@ class ScrapedAdapter:
         foreign_ok = True
         cash: dict[str, Decimal] = {}
         positions: list[Position] = []
+        cash_reported = True
         itemized = Decimal(0)
         raw_items = []
         for holding in items:
@@ -138,6 +139,7 @@ class ScrapedAdapter:
             if native is None or ambiguous:
                 foreign_ok = False
             if category == "cash":
+                cash_reported = cash_reported and bool(holding.get("currency"))
                 if native is not None and not ambiguous:
                     cash[currency] = cash.get(currency, Decimal(0)) + native
                 raw_items.append({"category": category, "currency": currency, "value_krw": str(value)})
@@ -159,6 +161,7 @@ class ScrapedAdapter:
                 price=price,
                 market_value=native,
                 extra={"category": category, "quantity_reported": quantity is not None, "value_krw": value,
+                       "currency_reported": bool(holding.get("currency")) or instrument.venue in ("XKRX", "KR"),
                        "resolution": "unresolved" if instrument.kind == "unresolved" else "resolved"},
             ))
             raw_items.append({"category": category, "key": key, "quantity": None if quantity is None else str(quantity),
@@ -186,6 +189,7 @@ class ScrapedAdapter:
             positions=positions,
             raw=[RawResponse(f"mcp:{self.broker}", {"total": str(total), "items": raw_items})],
             detail={
+                "cash_currency_reported": cash_reported,
                 "reconciliation": checks,
                 "non_holding_remainder_krw": remainder,
                 "nav_rule_confirmed": self.nav_confirmed,

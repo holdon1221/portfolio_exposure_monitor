@@ -588,3 +588,12 @@ def test_regression_recent_iso_codes_are_fiat():
     result = value_account(fetch([], cash={"XCG": D(10)}, liabilities={"XCG": D(2)}), Market({}, {"KRW": ONE}),
                            classify, compose)
     assert result.currencies["XCG|fiat"]["native"] == D(8)
+
+
+def test_regression_currency_kinds_follow_iso_metadata_and_market_aliases():
+    result = value_account(fetch([], cash={"XDR": D(1), "CNH": D(5), "NZD": D(2)}), Market({}, {"KRW": ONE}),
+                           classify, compose)
+    rows = result.currencies
+    assert rows["XDR|special"]["native"] == D(1) and rows["NZD|fiat"]["native"] == D(2)
+    assert rows["CNH|fiat"]["iso"] == "CNY" and rows["CNH|fiat"]["native"] == D(5)
+    assert "XDR|crypto" not in rows and "CNH|crypto" not in rows
