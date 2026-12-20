@@ -127,14 +127,13 @@ def refresh_compacted(conn, start: datetime, now: datetime) -> None:
                  GROUP BY minute) latest USING (minute, revision) ORDER BY p.minute""",
         (iso(start), iso(start + timedelta(minutes=5))))
         if r["nav_krw"] is not None and Decimal(r["nav_krw"]) != 0 and r["nav_quality"] in HISTORY_QUALITY]
-    if not rows:
-        conn.execute("DELETE FROM nav_history WHERE span_minutes = 5 AND bucket = ?", (iso(start),))
-        return
+    values = _stored(five_minute_bars(rows, now)[0]) if rows else (None,) * 6 + (0, None) + (None,) * 4 + (0,) \
+        + (None,) * 4
     conn.execute(f"""INSERT INTO nav_history (bucket, span_minutes, {', '.join(STORED)})
                      VALUES (?, 5, {', '.join('?' * len(STORED))})
                      ON CONFLICT (bucket, span_minutes) DO UPDATE SET
                      {', '.join(f'{k} = excluded.{k}' for k in STORED)}""",
-                 (iso(start), *_stored(five_minute_bars(rows, now)[0])))
+                 (iso(start), *values))
 
 
 def compact_history(conn, now: datetime, backed_up: list, keep: timedelta = HISTORY_RETENTION) -> dict:
@@ -153,7 +152,6 @@ def compact_history(conn, now: datetime, backed_up: list, keep: timedelta = HIST
             "SELECT bucket FROM nav_history WHERE span_minutes = 5 AND bucket >= ? AND bucket < ?", (first, cutoff))}
         if existing & expected.keys():
             raise ValueError("a 5-minute history row already exists for a bucket with minute rows")
-        conn.executemany("INSERT INTO compacted_buckets (bucket) VALUES (?)", [(start,) for start in expected])
         conn.executemany(f"INSERT INTO nav_history (bucket, span_minutes, {', '.join(STORED)}) "
                          f"VALUES (?, 5, {', '.join('?' * len(STORED))})",
                          [(start, *values) for start, values in expected.items()])

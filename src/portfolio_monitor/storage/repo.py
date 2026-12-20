@@ -222,7 +222,7 @@ def write_portfolio_revision(conn: sqlite3.Connection, minute: datetime, kind: s
         )
         nav = totals.get("nav_krw")
         compacted = bucket_start(minute_floor(minute), "5m")
-        if conn.execute("SELECT 1 FROM compacted_buckets WHERE bucket = ?", (iso(compacted),)).fetchone():
+        if conn.execute("SELECT 1 FROM nav_history WHERE span_minutes = 5 AND bucket = ?", (iso(compacted),)).fetchone():
             refresh_compacted(conn, compacted, computed_at)
         elif nav is not None and nav != 0 and totals["nav_quality"] in HISTORY_QUALITY:
             rate = totals.get("usd_krw")
