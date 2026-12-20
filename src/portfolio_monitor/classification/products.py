@@ -11,7 +11,8 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from portfolio_monitor.classification.taxonomy import Taxonomy, TaxonomyError
-from portfolio_monitor.exposure.lookthrough import CASH_EQUIVALENT, EQUITY, FIXED_INCOME, INDEX, Classification
+from portfolio_monitor.exposure.lookthrough import CASH_EQUIVALENT, EQUITY, FIXED_INCOME, INDEX, Classification, \
+    symbol as entity_key
 from portfolio_monitor.models import InstrumentKey, iso, parse_iso
 from portfolio_monitor.storage.db import write_tx
 
@@ -116,7 +117,7 @@ def _product(taxonomy: Taxonomy, item: dict, bounds: tuple[Decimal, Decimal, Dec
     years = _decimal(item["maturity_years"], "maturity_years", 3) if "maturity_years" in item else None
     cash_kind = _text(item, "cash_kind")
     padded = levels + (None,) * (4 - len(levels))
-    entity = f"{kind}:{venue}:{symbol}"
+    entity = entity_key(InstrumentKey(kind, venue, symbol))
     if years is not None and kind_type != "bond":
         raise TaxonomyError("only bond products take maturity_years")
     if kind_type == "single_sector" or (kind_type == "covered_call" and levels):

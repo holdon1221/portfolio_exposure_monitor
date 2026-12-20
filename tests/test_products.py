@@ -2,10 +2,10 @@ from decimal import Decimal as D
 
 import pytest
 
-from portfolio_monitor.classification.products import load_products, maturity_bucket
+from portfolio_monitor.classification.products import load_products, load_products_text, maturity_bucket
 from portfolio_monitor.classification.taxonomy import TaxonomyError, load_taxonomy
 from portfolio_monitor.exposure.aggregate import aggregate
-from portfolio_monitor.exposure.lookthrough import Classification, Component, Composition, expand
+from portfolio_monitor.exposure.lookthrough import Classification, Component, Composition, expand, symbol
 from portfolio_monitor.models import InstrumentKey as K
 
 TAX = load_taxonomy()
@@ -538,3 +538,14 @@ def test_regression_nothing_reached_through_a_mixed_etf_derivative_becomes_cash(
     out = expand("acct", MIXED, D(1000), "exact", classify, comps.get, products=items.get)
     t = aggregate(out.leaves, D(1000), True)["totals"]
     assert (t["gross"], t["stablecoins"], t["cash_equivalents"]) == (D(900), 0, 0) and len(out.unvalued) == 3
+
+
+def test_regression_product_entities_use_the_escaped_instrument_key():
+    text = "".join(f'[[product]]\nkind = "stock"\nvenue = "{venue}"\nsymbol = "{symbol}"\ndocument = "{DOC}"\n'
+                   f'statement = "Synthetic objective."\ndocument_date = "2026-09-28"\n'
+                   f'type = "single_sector"\nmultiple = "1"\nsector = "Health Care"\n'
+                   for venue, symbol in (("A:B", "C"), ("A", "B:C")))
+    loaded = load_products_text(TAX, text)
+    entities = {key: p.classification.entity for key, p in loaded.items()}
+    assert len(set(entities.values())) == 2
+    assert all(entity == symbol(key) for key, entity in entities.items())

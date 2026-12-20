@@ -125,7 +125,8 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
     product = products(key) if products else None
     if in_derivative:
         target = product.classification if product is not None else classify(key)
-        if key.kind == "cash" or (target is not None and target.asset_class in NON_RISK):
+        if key.kind == "cash" or (target is not None and target.asset_class in NON_RISK) or \
+                (target is None and compose(key) is None):
             out.unvalued.append("/".join(here))
             return out
     if product is not None:
