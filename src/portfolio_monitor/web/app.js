@@ -124,6 +124,7 @@ async function overview() {
     card("NAV", money(t.nav_krw, rate), partialNote),
     card("현금", amount(t.cash), partialNote),
     card("스테이블코인", amount(t.stablecoins), partialNote),
+    card("현금성 자산", amount(latest.cash_equivalents), `MMF·RP·초단기채 · 리스크 제외 ${partialNote}`.trim()),
     card("ETF 내부 현금", amount(latest.etf_internal.cash), "리스크 익스포져 제외"),
     card("ETF 미항목화 잔액", amount(latest.etf_internal.unitemized),
       "공시 총자산·총부채와 개별 보유내역의 차액 — 현금 아님, 리스크 익스포져 제외"),
