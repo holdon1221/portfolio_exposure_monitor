@@ -301,3 +301,35 @@ def test_share_denominators_require_positive_nav():
     assert d["nav_ratios_defined"] is True and d["share_sum_pct"] is None and d["gross"] == 0
     shares, d = _shares({}, {})
     assert d["nav"] is None and d["gross"] is None and d["nav_ratios_defined"] is False
+
+
+def test_category_level_cash_total_and_history(client):
+    login(client)
+    body = client.get("/v1/exposures", params={"level": "category"}).json()
+    assert body["buckets"]
+    assert sum(D(b["gross"]) for b in body["buckets"]) == D(body["denominators"]["gross"])
+    latest = client.get("/v1/portfolio/latest").json()
+    totals = latest["totals"]
+    assert D(latest["cash_total"]) == D(totals["cash"]) + D(totals["stablecoins"]) + D(latest["cash_equivalents"] or 0)
+    key = body["buckets"][0]["key"]
+    r = client.get("/v1/exposures/history", params={"entity": key, "level": "category",
+                                                     "from": "2026-12-01T00:00:00Z", "to": "2026-12-01T00:03:00Z",
+                                                     "resolution": "1m"})
+    assert r.status_code == 200
+    assert any(p["bucket"] is not None for p in r.json()["points"])
+    assert client.get("/v1/exposures", params={"level": "sub_industryx"}).status_code in (400, 422)
+
+
+def test_cash_total_treats_missing_cash_equivalents_in_legacy_snapshots_as_zero(client, tmp_path):
+    conn = connect(tmp_path / "m.db")
+    payload = {"nav": D(120), "ratios_defined": True, "status": "fresh", "accounts": {},
+               "totals": {"gross": D(0), "net": D(0), "gross_pct": D(0), "net_pct": D(0)},
+               "coverage": {"ratio": None, "unvalued_positions": 0, "unknown_abs": D(0)},
+               "dimensions": {"asset_class": {}}}
+    totals = {"nav_krw": D(120), "cash": D(100), "stablecoins": D(20), "nav_quality": "exact", "completeness": "complete"}
+    at = M + timedelta(minutes=10)
+    repo.write_portfolio_revision(conn, at, "timely", at, at, at, totals, [("t", "1")], {"*": payload}, "calc-2026.1")
+    conn.close()
+    login(client)
+    body = client.get("/v1/portfolio/latest").json()
+    assert D(body["cash_total"]) == 120 and body["cash_equivalents"] is None
