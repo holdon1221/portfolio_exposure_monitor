@@ -569,3 +569,13 @@ def test_regression_zero_imr_and_unsupported_futures_keep_swap_subtotal():
     assert rows["pos:eth"]["initial_margin_requirement"] == D(0)
     agg = aggregate(result.leaves, D(1_000_000), True, result.unvalued, result.derivatives)
     assert agg["futures_gross"] == abs(rows["pos:eth"]["notional_krw"]) and agg["exposure_complete"] is False
+
+
+def test_regression_stored_specs_are_validated_before_use():
+    legacy = {"ctType": "linear", "ctVal": "0.1", "ctMult": "1", "ctValCcy": "ETH", "settleCcy": ""}
+    p = Position("pos:old", K("swap", "OKX", "ETH-USDT-SWAP"), D(1), "USDT", D(4000),
+                 extra={"instType": "SWAP", "spec": legacy, "notionalUsd": "400"})
+    result = value_account(fetch([p], cash={"KRW": D(0)}), Market({}, {"KRW": ONE, "USDT": D(1400)}), classify,
+                           compose)
+    assert result.unvalued == ["pos:old"] and "missing_contract_spec:pos:old" in result.flags
+    assert all(leaf.entity == "cash:KRW" for leaf in result.leaves)

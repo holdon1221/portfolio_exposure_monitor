@@ -93,8 +93,12 @@ def make(recorder, clock=lambda: NOW, confirmed=True):
     return adapter
 
 
-def run(adapter):
-    return asyncio.run(guarded_fetch(ACC, 10, adapter.fetch, now=lambda: NOW))
+def run(adapter, now=lambda: NOW):
+    async def warm_then_fetch():
+        adapter._refresh_specs()
+        await asyncio.gather(adapter._spec_task, return_exceptions=True)
+        return await guarded_fetch(ACC, 10, adapter.fetch, now=now)
+    return asyncio.run(warm_then_fetch())
 
 
 def test_signature_matches_okx_scheme():
@@ -167,7 +171,7 @@ def test_contract_specs_attached():
     assert by_key["pos:1"].extra["spec"]["ctValCcy"] == "BTC"
     assert by_key["pos:4"].extra["spec"]["ctType"] == "inverse"
     assert by_key["pos:4"].extra["spec"]["ctVal"] == "100"
-    assert by_key["pos:5"].extra["spec"] == {"unsupported": "OPTION"}
+    assert by_key["unsupported:option:BTC-USD-261225-120000-C"].extra == {"instType": "OPTION", "unsupported": True}
     assert by_key["pos:6"].extra["balance_reflected"] is True
     assert by_key["pos:1"].extra["balance_reflected"] is False
 
@@ -339,7 +343,7 @@ def test_spec_cache_is_replaced_after_ttl():
     rec.overrides["/api/v5/public/instruments"] = lambda r: httpx.Response(
         200, json=changed if r.url.params["instType"] == "SWAP" else INSTRUMENTS[r.url.params["instType"]])
     clock["now"] = NOW + timedelta(hours=25)
-    fetch = asyncio.run(guarded_fetch(ACC, 10, adapter.fetch, now=lambda: clock["now"]))
+    fetch = run(adapter, now=lambda: clock["now"])
     by_key = {p.position_key: p for p in fetch.positions}
     assert by_key["pos:1"].extra["spec"]["ctVal"] == "0.001"
 
@@ -428,7 +432,7 @@ def test_regression_only_swaps_need_specs_and_bad_specs_stay_per_position():
     by_type = {}
     for p in fetch.positions:
         by_type.setdefault(p.extra.get("instType"), []).append(p)
-    assert by_type["OPTION"][0].extra["spec"] == {"unsupported": "OPTION"}
+    assert by_type["OPTION"][0].extra["unsupported"] is True
     swaps = {p.instrument.symbol: p.extra["spec"] for p in by_type["SWAP"]}
     assert any(s.get("unavailable") for s in swaps.values()) and any(s.get("ctType") for s in swaps.values())
 
@@ -462,7 +466,6 @@ def test_regression_unsupported_option_fields_and_slow_catalog_never_fail_the_ac
     positions["data"][4]["markPx"] = "NaN"
     fetch = run(make(Recorder({"/api/v5/account/positions": lambda r: httpx.Response(200, json=positions)})))
     assert fetch.status is FetchStatus.OK
-    monkeypatch.setattr(okx_module, "SPEC_WAIT", 0.05)
     rec = Recorder({})
 
     async def handler(request):
@@ -473,3 +476,18 @@ def test_regression_unsupported_option_fields_and_slow_catalog_never_fail_the_ac
     fetch = asyncio.run(guarded_fetch(ACC, 2, adapter.fetch, now=lambda: NOW))
     assert fetch.status is FetchStatus.OK
     assert all(p.extra["spec"].get("unavailable") for p in fetch.positions if p.extra.get("instType") == "SWAP")
+
+
+def test_regression_malformed_unsupported_rows_never_reach_position_parsing():
+    rows = [{"instType": "OPTION", "instId": "X-OPT", "posId": "9", "pos": "NaN", "posSide": "sideways",
+             "ccy": {"bad": 1}},
+            {"instType": "FUTURES", "posId": "10", "pos": "x"}]
+
+    def positions(r):
+        body = json.loads(json.dumps(FIXTURES["/api/v5/account/positions"]))
+        body["data"] += rows
+        return httpx.Response(200, json=body)
+    fetch = run(make(Recorder({"/api/v5/account/positions": positions})))
+    keys = {p.position_key for p in fetch.positions}
+    assert fetch.status is FetchStatus.OK and {"unsupported:option:X-OPT", "pos:1", "pos:4"} <= keys
+    assert any(k.startswith("unsupported:futures:row") for k in keys)

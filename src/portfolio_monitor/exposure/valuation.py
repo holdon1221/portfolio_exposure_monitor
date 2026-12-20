@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from portfolio_monitor.adapters.common import ParseError, num
+from portfolio_monitor.adapters.common import ParseError, num, valid_swap_spec
 from portfolio_monitor.exposure.lookthrough import (
     CASH,
     Classification,
@@ -101,18 +101,15 @@ def _derivative_leaf(account: str, p: Position, market: Market,
     underlying = _crypto_key(family.split("-")[0])
     if inst_type != "SWAP":
         return None, [f"unsupported_product:{p.position_key}"]
-    try:
-        size = p.quantity * num(spec["ctVal"], "ctVal") * num(spec["ctMult"], "ctMult")
-    except (KeyError, ParseError):
+    if not valid_swap_spec(spec):
         return None, [f"missing_contract_spec:{p.position_key}"]
-    if spec.get("ctType") == "linear":
+    size = p.quantity * num(spec["ctVal"], "ctVal") * num(spec["ctMult"], "ctMult")
+    if spec["ctType"] == "linear":
         if p.price is None:
             return None, [f"missing_mark:{p.position_key}"]
-        exposure = market.to_krw(size * p.price, str(spec.get("settleCcy") or family.split("-")[-1]))
-    elif spec.get("ctType") == "inverse":
-        exposure = market.to_krw(size, str(spec.get("ctValCcy") or "USD"))
+        exposure = market.to_krw(size * p.price, spec["settleCcy"])
     else:
-        return None, [f"unsupported_contract:{p.position_key}"]
+        exposure = market.to_krw(size, spec["ctValCcy"])
     if exposure is None:
         return None, [f"missing_fx:{p.position_key}"]
     quality, flags = "exact", []
