@@ -353,7 +353,10 @@ function candleWindow(c, data) {
   return { bar, visible, span, width: (b0, b1) => Math.min(24, Math.max(3, Math.floor(plot * (bar / (b1 - b0)) * 0.7))) };
 }
 
-function drawCandles(id, data) {
+const windowText = (a, b) => `화면 표시 ${utc(new Date(a).toISOString())} ~ ${utc(new Date(b).toISOString())} UTC`;
+let historyZoom = null;
+
+function drawCandles(id, data, key) {
   const c = chart(id);
   if (!c) return null;
   const usd = state.currency === "USD";
@@ -367,10 +370,16 @@ function drawCandles(id, data) {
     return item;
   });
   const w = candleWindow(c, data);
+  const from = Date.parse(data.from);
   const to = Date.parse(data.to);
   const zoomed = w.visible < w.span;
-  const zoom = zoomed ? [{ type: "inside", startValue: to - w.visible, endValue: to, zoomLock: false },
-    { type: "slider", startValue: to - w.visible, endValue: to, height: 16, bottom: 4, labelFormatter: () => "" }] : [];
+  const anchor = bars.length ? Math.min(to, Date.parse(bars[bars.length - 1].end)) : to;
+  let zs = Math.max(from, anchor - w.visible);
+  let ze = Math.min(to, zs + w.visible);
+  if (historyZoom && historyZoom.key !== key) historyZoom = null;
+  if (zoomed && historyZoom) ({ start: zs, end: ze } = historyZoom);
+  const zoom = zoomed ? [{ type: "inside", startValue: zs, endValue: ze },
+    { type: "slider", startValue: zs, endValue: ze, height: 16, bottom: 4, labelFormatter: () => "" }] : [];
   c.setOption({
     useUTC: true, animation: false, grid: { left: 8, right: 8, top: 12, bottom: zoomed ? 40 : 8, containLabel: true },
     tooltip: {
@@ -386,16 +395,20 @@ function drawCandles(id, data) {
     xAxis: { type: "time", min: data.from, max: data.to },
     yAxis: { type: "value", scale: true, position: "right", splitLine: { lineStyle: { color: "#1f2a3c" } },
       axisLabel: { formatter: (v) => v.toLocaleString("ko-KR", { notation: "compact", maximumFractionDigits: 3 }) } },
-    series: [{ name: "NAV", type: "candlestick", large: false, barWidth: w.width(to - w.visible, to),
+    series: [{ name: "NAV", type: "candlestick", large: false, barWidth: w.width(zs, ze),
       encode: { x: 0, y: [1, 2, 3, 4] }, data: ohlc,
       itemStyle: { color: "#e5484d", color0: "#3b82f6", borderColor: "#e5484d", borderColor0: "#3b82f6" } }],
   }, true);
   c.off("datazoom");
   c.on("datazoom", () => {
     const z = c.getOption().dataZoom[0];
-    if (z) c.setOption({ series: [{ barWidth: w.width(z.startValue, z.endValue) }] });
+    if (!z) return;
+    historyZoom = { key, start: z.startValue, end: z.endValue };
+    c.setOption({ series: [{ barWidth: w.width(z.startValue, z.endValue) }] });
+    const label = $("history-window");
+    if (label) label.textContent = windowText(z.startValue, z.endValue);
   });
-  return { shown: bars.length, zoomed, visibleBars: Math.round(w.visible / w.bar) };
+  return { shown: bars.length, zoomed, window: windowText(zs, ze) };
 }
 
 let historyRequest = 0;
@@ -416,7 +429,7 @@ async function history() {
   }
   const data = await api(`/v1/portfolio/ohlc?from=${start.toISOString()}&to=${end.toISOString()}&interval=${interval}`);
   if (request !== historyRequest) return;
-  const drawn = drawCandles("history-chart", data);
+  const drawn = drawCandles("history-chart", data, `${days}|${interval}|${state.currency}`);
   const since = new Date(Math.max(start.getTime(), end.getTime() - 365 * 86400000));
   const hist = await api(`/v1/portfolio/history?from=${since.toISOString()}&to=${end.toISOString()}&resolution=1d`);
   if (request !== historyRequest) return;
@@ -424,13 +437,15 @@ async function history() {
   const noRate = state.currency === "USD" ? data.bars.filter((b) => !b.usd).length : 0;
   const notes = [`${utc(data.from)} ~ ${utc(data.to)} UTC · 봉 ${drawn ? drawn.shown : data.bars.length}개`
     + (open ? ` (진행 중 ${open}개, 점선)` : "")];
-  if (drawn && drawn.zoomed) notes.push(`화면에는 약 ${drawn.visibleBars}개 구간 표시 — 아래 슬라이더나 드래그로 전체 기간 이동`);
+
   if (!data.earliest) notes.push("기록된 NAV가 없습니다");
   else if (Date.parse(data.earliest) > Date.parse(data.from)) notes.push(`기록은 ${utc(data.earliest)} UTC부터 있어 선택 기간 중 일부만 표시`);
   if (data.excluded_minutes) notes.push(`계좌 누락 등으로 전체 NAV를 확인할 수 없는 ${data.excluded_minutes.toLocaleString("ko-KR")}분 제외`);
   if (noRate) notes.push(`분별 환율이 없어 USD 봉 ${noRate}개 제외`);
   if (data.coarser_rows_omitted) notes.push(`5분으로 압축된 구간 ${data.coarser_rows_omitted}개는 1분 봉에서 제외`);
   $("history-notes").replaceChildren(el("p", { class: "muted" }, notes.join(" · ")),
+    drawn && drawn.zoomed ? el("p", { class: "muted" }, el("span", { id: "history-window" }, drawn.window),
+      " — 봉이 많아 일부 구간만 표시, 아래 슬라이더나 드래그로 전체 기간 이동") : "",
     el("p", { class: "muted" }, hist.cash_flows_complete
       ? "현금흐름 조정 수익률/MDD를 계산할 수 있습니다."
       : `현금흐름 조정 수익률/MDD 미표시: ${hist.metrics_reason}`));
