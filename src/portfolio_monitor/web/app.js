@@ -24,7 +24,7 @@ function el(tag, attrs = {}, ...children) {
 class AuthError extends Error {}
 class Superseded extends Error {}
 
-async function api(path) {
+async function api(path, guarded = true) {
   const generation = state.generation;
   const response = await fetch(path, { credentials: "same-origin", cache: "no-store", signal: state.controller.signal });
   if (response.status === 401) {
@@ -33,7 +33,7 @@ async function api(path) {
   }
   if (!response.ok) throw new Error(`${path} ${response.status}`);
   const body = await response.json();
-  if (generation !== state.generation) throw new Superseded(path);
+  if (guarded && generation !== state.generation) throw new Superseded(path);
   return body;
 }
 
@@ -448,6 +448,25 @@ function drawCandles(id, data, key) {
 }
 
 let historyRequest = 0;
+let cashFlow = null;
+
+function cashFlowLine(key, start, end) {
+  if (!cashFlow || cashFlow.key !== key || cashFlow.failed) {
+    const entry = cashFlow = { key, text: null, failed: false };
+    const since = new Date(Math.max(start.getTime(), end.getTime() - 365 * 86400000));
+    api(`/v1/portfolio/history?from=${since.toISOString()}&to=${end.toISOString()}&resolution=1d`, false).then((hist) => {
+      entry.text = hist.cash_flows_complete ? "현금흐름 조정 수익률/MDD를 계산할 수 있습니다."
+        : `현금흐름 조정 수익률/MDD 미표시: ${hist.metrics_reason}`;
+    }, (error) => {
+      entry.failed = true;
+      entry.text = error instanceof AuthError ? "" : "현금흐름 지표를 불러오지 못했습니다.";
+    }).then(() => {
+      const line = $("history-metrics");
+      if (cashFlow === entry && line) line.textContent = entry.text;
+    });
+  }
+  return el("p", { class: "muted", id: "history-metrics" }, cashFlow.text ?? "현금흐름 조정 수익률/MDD 확인 중");
+}
 
 async function history() {
   const request = ++historyRequest;
@@ -478,20 +497,10 @@ async function history() {
   if (data.excluded_minutes) notes.push(`계좌 누락 등으로 전체 NAV를 확인할 수 없는 ${data.excluded_minutes.toLocaleString("ko-KR")}분 제외`);
   if (noRate) notes.push(`환율이 없는 ${noRate.toLocaleString("ko-KR")}분은 USD 봉에서 제외`);
   if (data.coarser_rows_omitted) notes.push(`5분으로 압축된 구간 ${data.coarser_rows_omitted}개는 1분 봉에서 제외`);
-  const metrics = el("p", { class: "muted" }, "현금흐름 조정 수익률/MDD 확인 중");
   $("history-notes").replaceChildren(el("p", { class: "muted" }, notes.join(" · ")),
     drawn && drawn.zoomed ? el("p", { class: "muted" }, el("span", { id: "history-window" }, currentWindow()),
-      " — 봉이 많아 일부 구간만 표시, 아래 슬라이더나 드래그로 전체 기간 이동") : "", metrics);
-  const since = new Date(Math.max(start.getTime(), end.getTime() - 365 * 86400000));
-  api(`/v1/portfolio/history?from=${since.toISOString()}&to=${end.toISOString()}&resolution=1d`).then((hist) => {
-    if (request !== historyRequest) return;
-    metrics.textContent = hist.cash_flows_complete ? "현금흐름 조정 수익률/MDD를 계산할 수 있습니다."
-      : `현금흐름 조정 수익률/MDD 미표시: ${hist.metrics_reason}`;
-  }, (error) => {
-    if (request === historyRequest && !(error instanceof AuthError) && !(error instanceof Superseded)) {
-      metrics.textContent = "현금흐름 지표를 불러오지 못했습니다.";
-    }
-  });
+      " — 봉이 많아 일부 구간만 표시, 아래 슬라이더나 드래그로 전체 기간 이동") : "",
+    cashFlowLine(key, start, end));
 }
 
 const views = { overview, exposure, accounts, etf, history };
@@ -526,6 +535,7 @@ function clearData() {
   state.open = new Set();
   state.period = null;
   state.events = [];
+  cashFlow = null;
   state.seq += 1;
   $("account").replaceChildren(el("option", { value: "*" }, "전체 계좌"));
   for (const c of Object.values(state.charts)) c.dispose();
