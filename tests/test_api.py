@@ -315,7 +315,11 @@ def test_ohlc_skips_partial_minutes_and_validates(client):
     assert body["from"].startswith("2026-12-01T00:00") and body["to"].startswith("2026-12-01T01:00")
     bar = body["bars"][0]
     assert bar["samples"] == 2 and bar["low"] == bar["open"] and D(bar["close"]) - D(bar["open"]) == 2
-    for params in ({"from": "2026-12-01T00:00:00Z", "to": "2026-12-02T00:00:00Z", "interval": "1m"},
+    assert body["excluded_minutes"] == 1 and body["earliest"].startswith("2026-12-01T00:00")
+    day = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:00:00Z", "to": "2026-12-02T00:00:00Z",
+                                                    "interval": "1m"})
+    assert day.status_code == 200 and len(day.json()["bars"]) == 2 and day.json()["excluded_minutes"] == 1
+    for params in ({"from": "2026-12-01T00:00:00Z", "to": "2026-12-03T00:00:00Z", "interval": "1m"},
                    {"from": "2025-01-01T00:00:00Z", "to": "2026-12-01T00:00:00Z", "interval": "1h"},
                    {"from": "2026-12-01T00:00:00Z", "to": "2026-12-01T00:03:00Z", "interval": "2h"}):
         assert client.get("/v1/portfolio/ohlc", params=params).status_code in (400, 422)

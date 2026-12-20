@@ -340,40 +340,62 @@ async function holdings() {
   }
 }
 
-function candleWidth(c, data) {
+const MINUTES = { "1m": 1, "5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440, "1w": 10080 };
+const MAX_BARS = 1500;
+const MIN_SLOT_PX = 6;
+const utc = (s) => (s ? `${s.slice(0, 10)} ${s.slice(11, 16)}` : "—");
+
+function candleWindow(c, data) {
   const span = Date.parse(data.to) - Date.parse(data.from);
   const bar = data.bars.length ? Date.parse(data.bars[0].end) - Date.parse(data.bars[0].start) : span;
-  return Math.max(3, Math.floor(c.getWidth() * 0.8 * (bar / span) * 0.7));
+  const plot = c.getWidth() * 0.86;
+  const visible = Math.min(span, Math.floor(plot / MIN_SLOT_PX) * bar);
+  return { bar, visible, span, width: (b0, b1) => Math.min(24, Math.max(3, Math.floor(plot * (bar / (b1 - b0)) * 0.7))) };
 }
 
 function drawCandles(id, data) {
   const c = chart(id);
-  if (!c) return;
+  if (!c) return null;
   const usd = state.currency === "USD";
   const rate = usd ? "1" : null;
-  const bars = data.bars.map((b) => (usd ? (b.usd ? { ...b, ...b.usd, krw_samples: b.samples } : null) : b))
-    .filter((b) => b);
+  const bars = data.bars.map((b) => (usd ? (b.usd ? { ...b, ...b.usd } : null) : b)).filter((b) => b);
   const value = (v) => convert(v, rate);
   const ohlc = bars.map((b) => {
-    const item = { value: [b.start, value(b.open), value(b.close), value(b.low), value(b.high)] };
-    if (!b.closed) item.itemStyle = { opacity: 0.45, borderType: "dashed" };
+    const mid = (Date.parse(b.start) + Date.parse(b.end)) / 2;
+    const item = { value: [mid, value(b.open), value(b.close), value(b.low), value(b.high)] };
+    if (!b.closed) item.itemStyle = { opacity: 0.5, borderType: "dashed" };
     return item;
   });
+  const w = candleWindow(c, data);
+  const to = Date.parse(data.to);
+  const zoomed = w.visible < w.span;
+  const zoom = zoomed ? [{ type: "inside", startValue: to - w.visible, endValue: to, zoomLock: false },
+    { type: "slider", startValue: to - w.visible, endValue: to, height: 16, bottom: 4, labelFormatter: () => "" }] : [];
   c.setOption({
-    useUTC: true,
+    useUTC: true, animation: false, grid: { left: 8, right: 8, top: 12, bottom: zoomed ? 40 : 8, containLabel: true },
     tooltip: {
       trigger: "axis", axisPointer: { type: "cross" },
       formatter: (items) => {
         const b = bars[items[0].dataIndex];
-        return [`${b.start} ~ ${b.end}${b.closed ? "" : " (진행 중)"}`, `시가 ${money(b.open, rate)}`,
+        return [`${utc(b.start)} ~ ${utc(b.end)} UTC${b.closed ? "" : " (진행 중)"}`, `시가 ${money(b.open, rate)}`,
           `고가 ${money(b.high, rate)}`, `저가 ${money(b.low, rate)}`, `종가 ${money(b.close, rate)}`,
-          `표본 ${b.samples}개 · 품질 ${b.quality}`, `관측 ${b.first_at} ~ ${b.last_at}`].join("<br>");
+          `관측 ${b.samples}회 · 품질 ${b.quality}`].join("<br>");
       },
     },
-    xAxis: { type: "time", min: data.from, max: data.to }, yAxis: { type: "value", scale: true },
-    series: [{ name: "NAV", type: "candlestick", large: false, barWidth: candleWidth(c, data), encode: { x: 0, y: [1, 2, 3, 4] }, data: ohlc,
-      itemStyle: { color: "#d63b3b", color0: "#2f6fdb", borderColor: "#d63b3b", borderColor0: "#2f6fdb" } }],
+    dataZoom: zoom,
+    xAxis: { type: "time", min: data.from, max: data.to },
+    yAxis: { type: "value", scale: true, position: "right", splitLine: { lineStyle: { color: "#1f2a3c" } },
+      axisLabel: { formatter: (v) => v.toLocaleString("ko-KR", { notation: "compact", maximumFractionDigits: 3 }) } },
+    series: [{ name: "NAV", type: "candlestick", large: false, barWidth: w.width(to - w.visible, to),
+      encode: { x: 0, y: [1, 2, 3, 4] }, data: ohlc,
+      itemStyle: { color: "#e5484d", color0: "#3b82f6", borderColor: "#e5484d", borderColor0: "#3b82f6" } }],
   }, true);
+  c.off("datazoom");
+  c.on("datazoom", () => {
+    const z = c.getOption().dataZoom[0];
+    if (z) c.setOption({ series: [{ barWidth: w.width(z.startValue, z.endValue) }] });
+  });
+  return { shown: bars.length, zoomed, visibleBars: Math.round(w.visible / w.bar) };
 }
 
 let historyRequest = 0;
@@ -381,30 +403,34 @@ let historyRequest = 0;
 async function history() {
   const request = ++historyRequest;
   const days = Number($("range").value);
+  const interval = $("interval").value;
   const end = new Date();
   const start = new Date(end.getTime() - days * 86400000);
-  const auto = days < 1 ? "1m" : days <= 1 ? "5m" : days <= 7 ? "1h" : days <= 30 ? "4h" : days <= 365 ? "1d" : "1w";
-  const interval = $("interval").value === "auto" ? auto : $("interval").value;
-  const minutes = { "1m": 1, "5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440 }[interval];
-  const plot = (chart("history-chart")?.getWidth() || 800) * 0.8;
-  if (minutes && (days * 1440 / minutes > Math.min(1000, plot / 4) || (days > 366 && minutes < 1440))) {
+  const expected = MINUTES[interval] ? Math.ceil(days * 1440 / MINUTES[interval]) : 0;
+  if (expected > MAX_BARS) {
     chart("history-chart")?.clear();
     $("history-notes").replaceChildren(el("p", { class: "error" },
-      `${interval} 봉은 이 기간에 너무 많습니다. 더 긴 봉 간격이나 더 짧은 기간을 선택하세요.`));
+      `${$("range").selectedOptions[0].text} 기간의 ${$("interval").selectedOptions[0].text} 봉은 약 ${expected.toLocaleString("ko-KR")}개로 `
+      + `표시 한도 ${MAX_BARS.toLocaleString("ko-KR")}개를 넘습니다. 더 긴 봉 단위나 더 짧은 기간을 선택하세요.`));
     return;
   }
   const data = await api(`/v1/portfolio/ohlc?from=${start.toISOString()}&to=${end.toISOString()}&interval=${interval}`);
   if (request !== historyRequest) return;
-  drawCandles("history-chart", data);
+  const drawn = drawCandles("history-chart", data);
   const since = new Date(Math.max(start.getTime(), end.getTime() - 365 * 86400000));
   const hist = await api(`/v1/portfolio/history?from=${since.toISOString()}&to=${end.toISOString()}&resolution=1d`);
   if (request !== historyRequest) return;
   const open = data.bars.filter((b) => !b.closed).length;
   const noRate = state.currency === "USD" ? data.bars.filter((b) => !b.usd).length : 0;
-  $("history-notes").replaceChildren(
-    el("p", { class: "muted" }, `UTC 기준 ${interval} 봉 ${data.bars.length}개 (진행 중 ${open}개, 점선) · 부분 NAV 분은 제외 · 빈 구간은 채우지 않음`
-      + (noRate ? ` · 분별 환율이 없어 USD 봉 ${noRate}개 제외` : "")
-      + (data.coarser_rows_omitted ? ` · 5분으로 압축된 구간 ${data.coarser_rows_omitted}개는 1분 봉에서 제외` : "")),
+  const notes = [`${utc(data.from)} ~ ${utc(data.to)} UTC · 봉 ${drawn ? drawn.shown : data.bars.length}개`
+    + (open ? ` (진행 중 ${open}개, 점선)` : "")];
+  if (drawn && drawn.zoomed) notes.push(`화면에는 약 ${drawn.visibleBars}개 구간 표시 — 아래 슬라이더나 드래그로 전체 기간 이동`);
+  if (!data.earliest) notes.push("기록된 NAV가 없습니다");
+  else if (Date.parse(data.earliest) > Date.parse(data.from)) notes.push(`기록은 ${utc(data.earliest)} UTC부터 있어 선택 기간 중 일부만 표시`);
+  if (data.excluded_minutes) notes.push(`계좌 누락 등으로 전체 NAV를 확인할 수 없는 ${data.excluded_minutes.toLocaleString("ko-KR")}분 제외`);
+  if (noRate) notes.push(`분별 환율이 없어 USD 봉 ${noRate}개 제외`);
+  if (data.coarser_rows_omitted) notes.push(`5분으로 압축된 구간 ${data.coarser_rows_omitted}개는 1분 봉에서 제외`);
+  $("history-notes").replaceChildren(el("p", { class: "muted" }, notes.join(" · ")),
     el("p", { class: "muted" }, hist.cash_flows_complete
       ? "현금흐름 조정 수익률/MDD를 계산할 수 있습니다."
       : `현금흐름 조정 수익률/MDD 미표시: ${hist.metrics_reason}`));
