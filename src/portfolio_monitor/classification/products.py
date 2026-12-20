@@ -168,7 +168,7 @@ def load_products_text(taxonomy: Taxonomy, text: str) -> dict[InstrumentKey, Pro
 
 
 def _key_text(key: InstrumentKey) -> str:
-    return f"{key.kind}:{key.venue}:{key.symbol}"
+    return json.dumps([key.kind, key.venue, key.symbol])
 
 
 def record_products(conn: sqlite3.Connection, products: dict[InstrumentKey, Product], now: datetime) -> int:
@@ -200,8 +200,7 @@ class ProductLookup:
                  SELECT version_id FROM product_versions WHERE instrument_key = v.instrument_key AND recorded_at <= ?
                  ORDER BY recorded_at DESC, version_id DESC LIMIT 1)""", (iso(knowledge),)).fetchall()
         for key, recorded, entry, version_id, digest in rows:
-            kind, venue, symbol = key.split(":", 2)
-            instrument = InstrumentKey(kind, venue, symbol)
+            instrument = InstrumentKey(*json.loads(key))
             if entry is None:
                 self.removed[instrument] = (parse_iso(recorded), version_id)
                 continue

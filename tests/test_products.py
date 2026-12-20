@@ -330,7 +330,7 @@ def test_regression_lookup_orders_by_recorded_time_and_refs_carry_it(tmp_path):
     f.write_text(product("S", 'type = "single_sector"\nmultiple = "3"\nsector = "Health Care"'))
     record_products(conn, load_products(TAX, f), t + timedelta(seconds=2))
     conn.execute("INSERT INTO product_versions (instrument_key, recorded_at, digest, entry) VALUES (?, ?, NULL, NULL)",
-                 ("stock:US:S", iso(t + timedelta(seconds=1))))
+                 ('["stock", "US", "S"]', iso(t + timedelta(seconds=1))))
     key = K("stock", "US", "S")
     assert ProductLookup(conn, t + timedelta(seconds=2))(key).multiple == 3
     f.write_text("")
@@ -454,3 +454,35 @@ def test_regression_cash_equivalent_products_reach_the_cash_composition(tmp_path
     assert '"cash_equivalents"' in inspect.getsource(api)
     js = (__import__("pathlib").Path(api.__file__).parent / "web/app.js").read_text()
     assert "cash_equivalents" in js
+
+
+def test_regression_keys_with_separators_keep_separate_histories(tmp_path):
+    from datetime import datetime, timezone
+    from portfolio_monitor.classification.products import ProductLookup, record_products
+    conn = history_db(tmp_path)
+    t = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    f = tmp_path / "p.toml"
+    f.write_text(product("TEST:ETF", 'type = "single_sector"\nmultiple = "2"\nsector = "Health Care"')
+                 + product("ETF", 'type = "single_sector"\nmultiple = "-2"\nsector = "Health Care"')
+                 .replace('venue = "US"', 'venue = "US:TEST"'))
+    assert record_products(conn, load_products(TAX, f), t) == 2
+    lookup = ProductLookup(conn, t)
+    assert lookup(K("stock", "US", "TEST:ETF")).multiple == 2 and lookup(K("stock", "US:TEST", "ETF")).multiple == -2
+
+
+def test_regression_stablecoin_derivatives_stay_in_risk_exposure():
+    from datetime import datetime, timezone
+    from portfolio_monitor.exposure.valuation import Market, Quote, value_account
+    from portfolio_monitor.models import AccountFetch, FetchStatus, Position
+    now = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    spec = {"ctVal": "10", "ctMult": "1", "ctValCcy": "USDC", "ctType": "linear", "settleCcy": "USDT",
+            "instFamily": "USDC-USDT"}
+    swap = Position("pos:u", K("swap", "OKX", "USDC-USDT-SWAP"), D(10), "USDT", D(1),
+                    extra={"instType": "SWAP", "spec": spec})
+    fetch = AccountFetch(account_id="acct", status=FetchStatus.OK, requested_at=now, received_at=now,
+                         positions=[swap], cash={"KRW": D(0)})
+    stable = Classification("Stablecoins", entity="USDC")
+    result = value_account(fetch, Market({}, {"KRW": D(1), "USDT": D(1)}),
+                           lambda k: stable if k == K("asset", "CRYPTO", "USDC") else None, lambda k: None)
+    agg = aggregate(result.leaves, D(1000), True)
+    assert agg["totals"]["gross"] == D(100) and agg["totals"]["stablecoins"] == 0

@@ -7,6 +7,8 @@ from decimal import Decimal
 from portfolio_monitor.adapters.common import ParseError, num
 from portfolio_monitor.exposure.lookthrough import (
     CASH,
+    CRYPTO,
+    NON_RISK,
     Classification,
     Composition,
     Leaf,
@@ -92,6 +94,13 @@ def _sum(values: list[Decimal | None]) -> Decimal | None:
     return None if any(v is None for v in values) else sum(values, Decimal(0))
 
 
+def _risk_class(classify, key: InstrumentKey) -> Classification | None:
+    cls = classify(key)
+    if cls is not None and cls.asset_class in NON_RISK:
+        return Classification(CRYPTO, entity=cls.entity or key.symbol)
+    return cls
+
+
 def _derivative_leaf(account: str, p: Position, market: Market,
                      classify: Callable[[InstrumentKey], Classification | None]) -> tuple[Leaf | None, list[str]]:
     spec = p.extra.get("spec") or {}
@@ -111,7 +120,7 @@ def _derivative_leaf(account: str, p: Position, market: Market,
             exposure = None
         if exposure is None:
             return None, [f"option_without_delta:{p.position_key}"]
-        return classified_leaf(account, underlying, classify(underlying), exposure, "estimated",
+        return classified_leaf(account, underlying, _risk_class(classify, underlying), exposure, "estimated",
                                (p.instrument.symbol,)), []
     try:
         size = p.quantity * num(spec["ctVal"], "ctVal") * num(spec["ctMult"], "ctMult")
@@ -141,7 +150,8 @@ def _derivative_leaf(account: str, p: Position, market: Market,
         elif abs(abs(exposure / usd_rate) - abs(Decimal(reported))) > abs(Decimal(reported)) * NOTIONAL_TOLERANCE:
             quality = "estimated"
             flags.append(f"notional_mismatch:{p.position_key}")
-    return classified_leaf(account, underlying, classify(underlying), exposure, quality, (p.instrument.symbol,)), flags
+    return classified_leaf(account, underlying, _risk_class(classify, underlying), exposure, quality,
+                           (p.instrument.symbol,)), flags
 
 
 def value_account(fetch: AccountFetch, market: Market, classify: Callable[[InstrumentKey], Classification | None],
