@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -47,6 +48,7 @@ TIMEOUT_CODES = {"50004"}
 VALUATION_CCY = "USDT"
 DERIVATIVES = {"SWAP", "FUTURES", "OPTION"}
 SPEC_TTL = timedelta(hours=24)
+SPEC_WAIT = 1.0
 SPEC_FIELDS = ("ctVal", "ctMult", "ctValCcy", "ctType", "settleCcy", "uly", "instFamily")
 REL_TOLERANCE = Decimal("0.0005")
 ABS_TOLERANCE = Decimal("1")
@@ -76,7 +78,8 @@ def _close(a: Decimal, b: Decimal) -> bool:
 
 def _valid_swap_spec(spec: dict | None) -> bool:
     if not spec or spec.get("ctType") not in ("linear", "inverse") or not isinstance(spec.get("ctValCcy"), str) \
-            or not spec["ctValCcy"] or (spec["ctType"] == "linear" and not isinstance(spec.get("settleCcy"), str)):
+            or not spec["ctValCcy"] or (spec["ctType"] == "linear"
+                                        and not (isinstance(spec.get("settleCcy"), str) and spec["settleCcy"])):
         return False
     try:
         return num(spec.get("ctVal")) > 0 and num(spec.get("ctMult")) > 0
@@ -105,13 +108,15 @@ class OkxAdapter:
         self.spacing = Spacing(0.2)
         self.public_spacing = PUBLIC_SPACING
         self.clock = clock
-        self._specs: dict[tuple[str, str | None], tuple[datetime, dict[str, dict]]] = {}
+        self._specs: dict[str, tuple[datetime, dict[str, dict]]] = {}
+        self._spec_task: asyncio.Task | None = None
 
     def sign(self, timestamp: str, method: str, request_path: str, body: str = "") -> str:
         digest = hmac.new(self._secret, f"{timestamp}{method}{request_path}{body}".encode(), hashlib.sha256).digest()
         return base64.b64encode(digest).decode()
 
-    async def _get(self, path: str, params: dict | None = None, signed: bool = True) -> tuple[list, dict]:
+    async def _get(self, path: str, params: dict | None = None, signed: bool = True,
+                   strict: bool = True) -> tuple[list, dict]:
         headers = {}
         if signed:
             query = urlencode(params) if params else ""
@@ -145,20 +150,32 @@ class OkxAdapter:
                 raise AuthError(mapped)
             raise ProviderError(mapped)
         data = body.get("data")
-        if not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
+        if not isinstance(data, list) or (strict and not all(isinstance(item, dict) for item in data)):
             raise ParseError("unexpected_shape")
         return data, body
 
-    async def _swap_specs(self) -> dict[str, dict]:
-        cached = self._specs.get("SWAP")
-        if cached and self.clock() - cached[0] < SPEC_TTL:
-            return cached[1]
-        data, _ = await self._get(INSTRUMENTS, {"instType": "SWAP"}, signed=False)
+    async def _load_swap_specs(self) -> None:
+        data, _ = await self._get(INSTRUMENTS, {"instType": "SWAP"}, signed=False, strict=False)
         specs = {item["instId"]: {k: item.get(k) for k in SPEC_FIELDS} for item in data
-                 if isinstance(item.get("instId"), str)}
+                 if isinstance(item, dict) and isinstance(item.get("instId"), str)}
         if specs:
             self._specs["SWAP"] = (self.clock(), specs)
-        return specs
+
+    async def _swap_specs(self) -> tuple[dict[str, dict], str | None]:
+        cached = self._specs.get("SWAP")
+        if (not cached or self.clock() - cached[0] >= SPEC_TTL) and (self._spec_task is None or self._spec_task.done()):
+            self._spec_task = asyncio.create_task(self._load_swap_specs())
+            self._spec_task.add_done_callback(lambda task: task.cancelled() or task.exception())
+        if cached and self.clock() - cached[0] < SPEC_TTL:
+            return cached[1], None
+        try:
+            await asyncio.wait_for(asyncio.shield(self._spec_task), SPEC_WAIT)
+        except TimeoutError:
+            return (cached[1], None) if cached else ({}, "catalog_pending")
+        except (ProviderError, ParseError, httpx.HTTPError) as exc:
+            return (cached[1], None) if cached else ({}, getattr(exc, "code", None) or type(exc).__name__)
+        cached = self._specs.get("SWAP")
+        return (cached[1], None) if cached else ({}, "missing_contract_spec")
 
     async def fetch(self, requested_at: datetime) -> AccountFetch:
         raws = []
@@ -180,10 +197,7 @@ class OkxAdapter:
                 specs[p["instId"]] = {"unsupported": inst_type}
             elif inst_type == "SWAP":
                 if catalog is None and failure is None:
-                    try:
-                        catalog = await self._swap_specs()
-                    except (ProviderError, ParseError, httpx.HTTPError) as exc:
-                        failure = getattr(exc, "code", None) or type(exc).__name__
+                    catalog, failure = await self._swap_specs()
                 spec = (catalog or {}).get(p["instId"])
                 if failure is not None:
                     spec = {"unavailable": failure}
@@ -290,15 +304,16 @@ class OkxAdapter:
             raise ParseError("bad_pos_side")
         inst_type = p["instType"]
         margin_leg = inst_type == "MARGIN"
+        number = opt_num if inst_type not in DERIVATIVES or inst_type == "SWAP" else (lambda v, f: _imr(v)[0])
         return Position(
             position_key=f"pos:{p['posId']}",
             instrument=InstrumentKey(inst_type.lower(), "OKX", p["instId"]),
             quantity=qty,
             currency=(p.get("posCcy") or p.get("ccy")) if margin_leg else p.get("ccy"),
-            price=opt_num(p.get("markPx"), "markPx"),
-            notional=opt_num(p.get("notionalUsd"), "notionalUsd"),
-            margin=opt_num(p.get("margin"), "margin") if p.get("mgnMode") == "isolated" else None,
-            upnl=opt_num(p.get("upl"), "upl"),
+            price=number(p.get("markPx"), "markPx"),
+            notional=number(p.get("notionalUsd"), "notionalUsd"),
+            margin=number(p.get("margin"), "margin") if p.get("mgnMode") == "isolated" else None,
+            upnl=number(p.get("upl"), "upl"),
             extra={
                 "instType": inst_type,
                 "posSide": side,
