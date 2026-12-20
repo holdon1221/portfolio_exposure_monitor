@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+from portfolio_monitor.classification.taxonomy import SECTORS
 from portfolio_monitor.exposure.lookthrough import CASH, CASH_EQUIVALENT, EQUITY, ETF_CASH, ETF_UNITEMIZED, \
     FIXED_INCOME, INDEX, NON_RISK, STABLECOINS, UNKNOWN, Leaf, worst
 
@@ -11,6 +12,8 @@ HUNDRED = Decimal(100)
 UNASSIGNED = "unassigned"
 METHOD = "product-exposure-v2"
 ZERO = Decimal(0)
+CATEGORY = "category"
+AMOUNTS = ("long", "short", "long_pct", "short_pct", "net_pct", "gross_pct", "net_pct_of_known", "gross_pct_of_known")
 
 
 def _bucket_key(leaf: Leaf, dimension: str) -> tuple[str, str]:
@@ -107,3 +110,48 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
             "partial": not nav_complete or bool(unvalued),
         },
     }
+
+
+def _category_key(path: str) -> tuple[str, str | None]:
+    parts = path.split(" > ")
+    if parts[0] not in SECTORS:
+        return path, None
+    parts = [p for p in parts[:3] if p != "unspecified"]
+    return " > ".join(parts), parts[0] if len(parts) > 1 else None
+
+
+def _amount(value) -> Decimal | None:
+    return None if value is None else Decimal(str(value))
+
+
+def _detail(label: str, b: dict) -> dict:
+    long, short = _amount(b["long"]), _amount(b["short"])
+    return {"label": label, "long": long, "short": short, "net": long - short, "gross": long + short}
+
+
+def categories(dimensions: dict) -> dict:
+    out: dict[str, dict] = {}
+    for path, b in dimensions.get("sub_industry", {}).items():
+        key, sector = _category_key(path)
+        c = out.get(key)
+        if c is None:
+            c = out[key] = {"label": key.split(" > ")[-1] if key != path or sector else b["label"], "sector": sector,
+                            "quality": "exact", "sub_industries": [], "entities": [],
+                            **{f: ZERO for f in AMOUNTS}}
+        for f in AMOUNTS:
+            value = _amount(b.get(f))
+            c[f] = None if value is None or c[f] is None else c[f] + value
+        c["quality"] = worst(c["quality"], b["quality"])
+        if sector and len(path.split(" > ")) == 4 and not path.endswith(" > unspecified"):
+            c["sub_industries"].append(_detail(b["label"], b))
+    for b in dimensions.get("entity", {}).values():
+        if b.get("path") is None:
+            continue
+        c = out.get(_category_key(b["path"])[0])
+        if c is not None and b["label"] != c["label"]:
+            c["entities"].append(_detail(b["label"], b))
+    for c in out.values():
+        c["net"], c["gross"] = c["long"] - c["short"], c["long"] + c["short"]
+        for name in ("sub_industries", "entities"):
+            c[name].sort(key=lambda d: d["gross"], reverse=True)
+    return out

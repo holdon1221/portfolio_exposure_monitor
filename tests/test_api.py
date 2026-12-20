@@ -301,3 +301,20 @@ def test_share_denominators_require_positive_nav():
     assert d["nav_ratios_defined"] is True and d["share_sum_pct"] is None and d["gross"] == 0
     shares, d = _shares({}, {})
     assert d["nav"] is None and d["gross"] is None and d["nav_ratios_defined"] is False
+
+
+def test_category_level_cash_total_and_history(client):
+    login(client)
+    body = client.get("/v1/exposures", params={"level": "category"}).json()
+    assert body["buckets"]
+    assert sum(D(b["gross"]) for b in body["buckets"]) == D(body["denominators"]["gross"])
+    latest = client.get("/v1/portfolio/latest").json()
+    totals = latest["totals"]
+    assert D(latest["cash_total"]) == D(totals["cash"]) + D(totals["stablecoins"]) + D(latest["cash_equivalents"] or 0)
+    key = body["buckets"][0]["key"]
+    r = client.get("/v1/exposures/history", params={"entity": key, "level": "category",
+                                                     "from": "2026-12-01T00:00:00Z", "to": "2026-12-01T00:03:00Z",
+                                                     "resolution": "1m"})
+    assert r.status_code == 200
+    assert any(p["bucket"] is not None for p in r.json()["points"])
+    assert client.get("/v1/exposures", params={"level": "sub_industryx"}).status_code in (400, 422)
