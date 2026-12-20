@@ -12,6 +12,7 @@ from portfolio_monitor.exposure.lookthrough import (
     Leaf,
     classified_leaf,
     expand,
+    risk_class,
     unknown_leaf,
 )
 from portfolio_monitor.models import AccountFetch, FetchStatus, InstrumentKey, Position
@@ -128,7 +129,8 @@ def _derivative_leaf(account: str, p: Position, market: Market,
         elif abs(abs(exposure / usd_rate) - abs(Decimal(reported))) > abs(Decimal(reported)) * NOTIONAL_TOLERANCE:
             quality = "estimated"
             flags.append(f"notional_mismatch:{p.position_key}")
-    return classified_leaf(account, underlying, classify(underlying), exposure, quality, (p.instrument.symbol,)), flags
+    return classified_leaf(account, underlying, risk_class(classify)(underlying), exposure, quality,
+                           (p.instrument.symbol,)), flags
 
 
 def _collateral_krw(amount: Decimal, currency: str | None, market: Market) -> Decimal | None:

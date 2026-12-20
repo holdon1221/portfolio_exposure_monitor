@@ -108,6 +108,15 @@ def _per_share(composition: Composition, component: Component, shares: Decimal |
     return shares * component.quantity / composition.shares_outstanding * component.price_krw
 
 
+def risk_class(classify: Callable[[InstrumentKey], Classification | None]) -> Callable:
+    def resolve(key: InstrumentKey) -> Classification | None:
+        cls = classify(key)
+        if cls is not None and cls.asset_class in NON_RISK:
+            return Classification(CRYPTO, entity=cls.entity or key.symbol)
+        return cls
+    return resolve
+
+
 def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
            classify: Callable[[InstrumentKey], Classification | None],
            compose: Callable[[InstrumentKey], Composition | None],
@@ -157,7 +166,9 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
                                                                    entity=entity), child, child_quality,
                                    here + (entity,)))
         else:
-            expand(account, component.key, child, child_quality, classify, compose, here, out, child_shares)
+            expand(account, component.key, child, child_quality,
+                   risk_class(classify) if component.kind == "derivative" else classify, compose, here, out,
+                   child_shares)
         if approximated:
             continue
         if component.kind == "derivative":

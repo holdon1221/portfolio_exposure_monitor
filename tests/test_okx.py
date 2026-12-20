@@ -416,7 +416,7 @@ def test_regression_option_without_spec_keeps_the_rest_of_the_account():
     fetch = run(make(Recorder({"/api/v5/public/instruments": instruments})))
     assert fetch.status is FetchStatus.OK
     option = next(p for p in fetch.positions if p.extra.get("instType") == "OPTION")
-    assert not option.extra["spec"]
+    assert option.extra["spec"]["unavailable"] == "missing_contract_spec"
     assert any(p.extra.get("instType") == "SWAP" for p in fetch.positions)
 
 
@@ -436,4 +436,20 @@ def test_regression_option_catalog_error_keeps_the_rest_of_the_account():
         return httpx.Response(200, json=INSTRUMENTS[kind])
     fetch = run(make(Recorder({"/api/v5/public/instruments": instruments})))
     assert fetch.status is FetchStatus.OK
-    assert any(p.extra.get("instType") == "OPTION" and not p.extra["spec"] for p in fetch.positions)
+    assert any(p.extra.get("instType") == "OPTION" and p.extra["spec"].get("unavailable") for p in fetch.positions)
+
+
+@pytest.mark.parametrize("failure", ["timeout", "malformed"])
+def test_regression_option_catalog_failures_keep_the_account(failure):
+    def instruments(r):
+        kind = r.url.params["instType"]
+        if kind == "OPTION":
+            if failure == "timeout":
+                raise httpx.ReadTimeout("synthetic", request=r)
+            return httpx.Response(200, json=ok([{}]))
+        return httpx.Response(200, json=INSTRUMENTS[kind])
+    fetch = run(make(Recorder({"/api/v5/public/instruments": instruments})))
+    assert fetch.status is FetchStatus.OK
+    option = next(p for p in fetch.positions if p.extra.get("instType") == "OPTION")
+    assert option.extra["spec"].get("unavailable")
+    assert any(p.extra.get("instType") == "SWAP" and p.extra["spec"].get("ctType") for p in fetch.positions)

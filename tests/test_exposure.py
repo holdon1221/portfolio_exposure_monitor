@@ -513,3 +513,27 @@ def test_regression_effective_leverage_on_inexact_nav_is_flagged():
     proxy = aggregate([leaf], D(500), True, nav_exact=False)
     assert exact["effective_leverage"] == D("1.2") and exact["effective_leverage_complete"] is True
     assert proxy["effective_leverage"] == D("1.2") and proxy["effective_leverage_complete"] is False
+
+
+def test_regression_leverage_is_incomplete_with_unvalued_positions():
+    leaf = Leaf("a", "X", Classification("Equity", "Health Care", entity="X"), D(600), "exact", ("X",))
+    agg = aggregate([leaf], D(500), True, ["acct:pos:opt"])
+    assert agg["effective_leverage_complete"] is False
+
+
+def test_regression_derivatives_on_stablecoins_stay_in_risk_also_inside_etfs():
+    spec = {"ctVal": "10", "ctMult": "1", "ctValCcy": "USDC", "ctType": "linear", "settleCcy": "USDT",
+            "instFamily": "USDC-USDT"}
+    swap = Position("pos:u", K("swap", "OKX", "USDC-USDT-SWAP"), D(10), "USDT", D(1),
+                    extra={"instType": "SWAP", "spec": spec})
+    stable = lambda k: Classification(STABLECOINS, entity=k.symbol) if k.symbol in ("USDC", "USDT") else None
+    result = value_account(fetch([swap]), Market({}, {"KRW": ONE, "USDT": ONE}), stable, compose)
+    assert aggregate(result.leaves, D(1000), True)["totals"]["gross"] == D(100)
+    usdc = K("asset", "CRYPTO", "USDC")
+    comps = {A: Composition("issuer_full", (Component(X, "security", D("0.9"), ONE),
+                                            Component(usdc, "derivative", D("0.5"), ONE, mtm_weight=D("0.1")),
+                                            Component(K("cash", "T", "USD"), "cash", D("0"), ONE)),
+                            fund_return=ONE)}
+    out = expand("acct", A, D(1000), "exact", lambda k: stable(k) or classify(k), comps.get)
+    agg = aggregate(out.leaves, D(1000), True)
+    assert agg["totals"]["gross"] == D(1400) and agg["totals"]["stablecoins"] == 0
