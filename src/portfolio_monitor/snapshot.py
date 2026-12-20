@@ -36,10 +36,6 @@ def _price_keys(fetches) -> list[InstrumentKey]:
             keys.add(p.instrument)
             if p.instrument.kind in ("swap", "futures", "option") and p.currency:
                 keys.add(InstrumentKey("asset", "CRYPTO", p.currency))
-            if p.extra.get("instType") == "OPTION":
-                spec = p.extra.get("spec") or {}
-                family = str(spec.get("instFamily") or spec.get("uly") or p.instrument.symbol)
-                keys.add(InstrumentKey("asset", "CRYPTO", family.split("-")[0]))
     return sorted(keys, key=lambda k: (k.kind, k.venue, k.symbol))
 
 

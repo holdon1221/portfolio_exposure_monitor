@@ -157,13 +157,13 @@ def test_direct_options_are_listed_but_exposure_is_unvalued():
     m.prices[BTC] = Quote(D(100_000), "USDT", "live")
     result = value_account(fetch([opt]), m, classify, compose)
     assert result.leaves == [] and result.unvalued == ["pos:opt"]
-    assert result.flags == ["option_exposure_unvalued:pos:opt"]
+    assert result.flags == ["unsupported_product:pos:opt"]
     assert result.derivatives[0]["type"] == "OPTION" and result.derivatives[0]["notional_krw"] is None
 
 
 def test_missing_contract_spec_is_unvalued_not_zero():
-    pos = Position("pos:x", K("futures", "OKX", "BTC-USDT-261225"), D(1), "USDT", D(100_000),
-                   extra={"instType": "FUTURES", "spec": None})
+    pos = Position("pos:x", K("swap", "OKX", "BTC-USDT-SWAP"), D(1), "USDT", D(100_000),
+                   extra={"instType": "SWAP", "spec": {"unavailable": "missing_contract_spec"}})
     result = value_account(fetch([pos]), market(), classify, compose)
     assert result.leaves == [] and result.unvalued == ["pos:x"] and result.flags == ["missing_contract_spec:pos:x"]
 
@@ -548,3 +548,12 @@ def test_regression_derivative_on_a_cash_holding_fund_is_not_cash():
     out = expand("acct", A, D(1000), "exact", classify, comps.get)
     agg = aggregate(out.leaves, D(1000), True)
     assert agg["totals"]["gross"] == D(1000) and agg["totals"]["etf_cash"] == 0
+
+
+def test_regression_unsupported_derivative_types_are_unvalued():
+    for inst_type, kind in (("FUTURES", "futures"), ("OPTION", "option")):
+        pos = Position(f"pos:{kind}", K(kind, "OKX", "BTC-USD-261225"), D(1), "BTC", D(100_000),
+                       extra={"instType": inst_type, "spec": {"unsupported": inst_type}})
+        result = value_account(fetch([pos]), market(), classify, compose)
+        assert result.leaves == [] and result.unvalued == [f"pos:{kind}"]
+        assert result.flags == [f"unsupported_product:pos:{kind}"]
