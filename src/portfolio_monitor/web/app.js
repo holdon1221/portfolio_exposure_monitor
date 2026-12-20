@@ -1,12 +1,11 @@
 "use strict";
 
-const LEVELS = ["asset_class", "sector", "industry_group", "industry", "sub_industry", "entity"];
 const NON_EQUITY = new Set(["Cryptocurrency", "Stablecoins", "Fixed Income", "Commodities", "Other", "Unknown data",
   "Index"]);
 const STALE_SNAPSHOT_MS = 3 * 60 * 1000;
 const state = {
   authenticated: false, view: "overview", latest: null, currency: "KRW", timer: null, charts: {},
-  controller: null, account: null, etf: null, etfOffset: 0, parent: null, parentClass: null, period: null, seq: 0,
+  controller: null, account: null, etf: null, etfOffset: 0, parentClass: null, open: new Set(), period: null, seq: 0,
   events: [],
 };
 const $ = (id) => document.getElementById(id);
@@ -107,6 +106,20 @@ function drawNav(id, hist) {
   }, true);
 }
 
+function cashDetails(latest, amount, partialNote) {
+  const t = latest.totals;
+  const box = el("details", { class: "cash" }, el("summary", {}, `구성 · 리스크 제외 ${partialNote}`.trim()),
+    el("ul", {}, el("li", {}, el("span", {}, "현금·예수금"), el("span", {}, amount(t.cash))),
+      el("li", {}, el("span", {}, "스테이블코인"), el("span", {}, amount(t.stablecoins))),
+      el("li", {}, el("span", {}, "MMF·RP·초단기채"), el("span", {}, amount(latest.cash_equivalents)))));
+  const inner = latest.etf_internal || {};
+  if (Number(inner.cash || 0) || Number(inner.unitemized || 0)) {
+    box.append(el("div", { class: "muted" }, `ETF 내부 현금 ${amount(inner.cash)} · 미항목화 잔액 ${amount(inner.unitemized)}`
+      + " — ETF 평가액에 이미 포함되어 현금 합계에 더하지 않음"));
+  }
+  return box;
+}
+
 async function overview() {
   const latest = state.latest;
   const t = latest.totals;
@@ -122,12 +135,7 @@ async function overview() {
   const exposureNote = unvalued ? `미평가 포지션 ${unvalued}건 제외 — 실제보다 작을 수 있음` : "";
   $("overview-cards").replaceChildren(
     card("NAV", money(t.nav_krw, rate), partialNote),
-    card("현금", amount(t.cash), partialNote),
-    card("스테이블코인", amount(t.stablecoins), partialNote),
-    card("현금성 자산", amount(latest.cash_equivalents), `MMF·RP·초단기채 · 리스크 제외 ${partialNote}`.trim()),
-    card("ETF 내부 현금", amount(latest.etf_internal.cash), "리스크 익스포져 제외"),
-    card("ETF 미항목화 잔액", amount(latest.etf_internal.unitemized),
-      "공시 총자산·총부채와 개별 보유내역의 차액 — 현금 아님, 리스크 익스포져 제외"),
+    card("현금", amount(latest.cash_total), cashDetails(latest, amount, partialNote)),
     card("Long", amount(t.long), exposureNote),
     card("Short", amount(t.short), exposureNote),
     card("Gross", amount(t.gross), `${pct(latest.totals_pct.gross)} ${exposureNote}`),
@@ -154,29 +162,33 @@ async function loadAccountOptions() {
   return data;
 }
 
-function drill(bucket) {
-  const index = LEVELS.indexOf($("level").value);
-  if (index < 0 || index >= LEVELS.length - 1) return;
-  if (index === 0) {
-    state.parentClass = bucket.key;
-    state.parent = null;
-  } else {
-    state.parent = bucket.key;
-  }
-  $("level").value = LEVELS[index + 1];
-  refresh();
+function assetClassOf(row, level) {
+  if (level === "entity") return row.asset_class;
+  const head = row.key.split(" > ")[0];
+  return NON_EQUITY.has(head) ? head : "Equity";
 }
 
 function inScope(row, level) {
-  if (level === "entity" && (row.path === undefined || row.asset_class === undefined)) return true;
-  if (state.parentClass) {
-    const head = row.key.split(" > ")[0];
-    const cls = level === "entity" ? row.asset_class : (NON_EQUITY.has(head) ? head : "Equity");
-    if (cls !== state.parentClass) return false;
+  if (!state.parentClass || !["category", "entity"].includes(level)) return true;
+  const cls = assetClassOf(row, level);
+  return cls === undefined || cls === state.parentClass;
+}
+
+function rowName(r, level, keys) {
+  if (level !== "category") return ko(r.label, level);
+  const residual = keys.some((k) => k !== r.key && k.startsWith(`${r.key} > `));
+  return `${ko(r.label)}${residual ? " 기타" : ""}`;
+}
+
+function details(r, rate) {
+  const list = el("div", { class: "details" });
+  for (const [title, items] of [["세부 산업", r.sub_industries || []], ["종목", r.entities || []]]) {
+    if (!items.length) continue;
+    list.append(el("div", { class: "muted" }, title), el("ul", {}, ...items.slice(0, 30).map((d) =>
+      el("li", {}, el("span", {}, ko(d.label, title === "종목" ? "entity" : "")), el("span", {}, money(d.gross, rate))))));
+    if (items.length > 30) list.append(el("div", { class: "muted" }, `외 ${items.length - 30}개`));
   }
-  if (!state.parent) return true;
-  const key = level === "entity" ? row.path || "" : row.key;
-  return key === state.parent || key.startsWith(`${state.parent} > `);
+  return list;
 }
 
 async function period(bucket) {
@@ -212,26 +224,37 @@ async function exposure() {
   const data = await api(`/v1/exposures?${params}`);
   const rate = data.usd_krw;
   const rows = data.buckets.filter((r) => inScope(r, data.level));
-  const scope = [state.parentClass, state.parent].filter(Boolean).map((s) => ko(s)).join(" · ");
-  $("exposure-path").replaceChildren(scope ? el("button", { class: "link", type: "button",
-    onclick: () => { state.parent = null; state.parentClass = null; refresh(); } }, `필터: ${scope} ✕`) : "필터 없음");
+  const keys = rows.map((r) => r.key);
+  $("exposure-path").replaceChildren(state.parentClass ? el("button", { class: "link", type: "button",
+    onclick: () => { state.parentClass = null; refresh(); } }, `필터: ${ko(state.parentClass)} ✕`) : "");
   const c = chart("exposure-chart");
   if (c) {
     const top = rows.slice(0, 20);
-    c.setOption({ tooltip: {}, grid: { left: 150 }, xAxis: { type: "value" },
-      yAxis: { type: "category", inverse: true, data: top.map((r) => ko(r.label, data.level)) },
+    c.setOption({ tooltip: {}, grid: { left: 8, right: 16, top: 8, bottom: 8, containLabel: true },
+      xAxis: { type: "value", axisLabel: { formatter: (v) => v.toLocaleString("ko-KR", { notation: "compact" }) } },
+      yAxis: { type: "category", inverse: true, axisLabel: { interval: 0 }, data: top.map((r) => rowName(r, data.level, keys)) },
       series: [{ type: "bar", data: top.map((r) => convert(r.value, rate)) }] }, true);
   }
   const table = el("table", {}, el("tr", {}, el("th", {}, "항목"), el("th", {}, "Long"), el("th", {}, "Short"),
     el("th", {}, "Net"), el("th", {}, "Gross"), el("th", {}, `${data.measure} % NAV`), el("th", {}, "Gross 구성비"),
     el("th", {}, "품질"), el("th", {}, "")));
   for (const r of rows) {
-    table.append(el("tr", {},
-      el("td", {}, el("button", { class: "link", type: "button", onclick: () => drill(r) }, ko(r.label, data.level))),
+    const expandable = (r.sub_industries || []).length + (r.entities || []).length > 0;
+    const open = expandable && state.open.has(r.key);
+    const name = data.level === "asset_class" && r.key !== state.parentClass
+      ? el("button", { class: "link", type: "button", onclick: () => { state.parentClass = r.key; $("level").value = "category"; refresh(); } },
+        ko(r.label))
+      : expandable ? el("button", { class: "link", type: "button", "aria-expanded": String(open),
+        onclick: () => { state.open[open ? "delete" : "add"](r.key); refresh(); } }, `${open ? "▾" : "▸"} ${rowName(r, data.level, keys)}`)
+        : el("span", {}, rowName(r, data.level, keys));
+    const cell = el("td", {}, name);
+    if (r.sector) cell.append(el("span", { class: "muted parent" }, ko(r.sector)));
+    table.append(el("tr", {}, cell,
       el("td", {}, money(r.long, rate)), el("td", {}, money(r.short, rate)), el("td", {}, money(r.net, rate)),
       el("td", {}, money(r.gross, rate)), el("td", {}, pct(r[`${data.measure}_pct`])),
       el("td", {}, pct(r.share_of_gross_pct)), el("td", {}, badge(r.quality)),
       el("td", {}, el("button", { class: "link", type: "button", onclick: () => period(r) }, "기간"))));
+    if (open) table.append(el("tr", { class: "detail-row" }, el("td", { colspan: "9" }, details(r, rate))));
   }
   const note = data.status === "missing" ? "이 계좌는 해당 시각에 누락 상태입니다."
     : `기준 ${data.as_of} · ${data.completeness} · 환율 ${rate ?? "없음"}`;
@@ -377,8 +400,8 @@ function clearData() {
   state.latest = null;
   state.account = null;
   state.etf = null;
-  state.parent = null;
   state.parentClass = null;
+  state.open = new Set();
   state.period = null;
   state.events = [];
   state.seq += 1;
@@ -440,7 +463,7 @@ for (const button of document.querySelectorAll("nav button")) {
     refresh();
   });
 }
-$("level").addEventListener("change", () => { state.parent = null; state.parentClass = null; refresh(); });
+$("level").addEventListener("change", () => { state.period = null; state.parentClass = null; refresh(); });
 $("account").addEventListener("change", () => { state.period = null; refresh(); });
 for (const id of ["measure", "at", "range"]) $(id).addEventListener("change", refresh);
 $("currency").addEventListener("change", () => { state.currency = $("currency").value; refresh(); });
