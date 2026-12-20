@@ -118,7 +118,9 @@ async function overview() {
   const noData = states.length > 0 && fresh === 0 && t.nav_krw === null;
   const unvalued = latest.coverage.unvalued_positions;
   const amount = (v) => (noData ? "자료 없음" : money(v, rate));
-  const exposureNote = unvalued ? `미평가 포지션 ${unvalued}건 제외 — 실제보다 작을 수 있음` : "";
+  const missing = (latest.missing_accounts || []).length;
+  const exposureNote = [missing ? `수집 실패·누락 계좌 ${missing}개 — 부분 값` : "",
+    unvalued ? `미평가 포지션 ${unvalued}건 제외 — 실제보다 작을 수 있음` : ""].filter(Boolean).join(" · ");
   $("overview-cards").replaceChildren(
     card("NAV", money(t.nav_krw, rate), partialNote),
     card("현금 및 현금성 자산", amount(latest.cash_and_equivalents),
@@ -141,8 +143,10 @@ async function overview() {
     ` 기준 ${latest.as_of} · 계산 ${latest.retrieved_at} · rev ${latest.revision} (${latest.revision_kind})`
     + ` · 계산 기준 ${latest.calculation_version || "이전 기준"}`);
   if ((latest.derivatives || []).length || latest.futures_gross) {
-    $("overview-cards").append(card("선물 Gross", latest.futures_complete === false ? "산출 불가"
-      : amount(latest.futures_gross), latest.futures_complete === false ? "미평가 선물 포함" : ""));
+    const futures = latest.futures_gross === null || latest.futures_gross === undefined ? "산출 불가"
+      : amount(latest.futures_gross);
+    $("overview-cards").append(card("선물 Gross", futures, latest.futures_complete === false
+      ? "부분 값 — 미평가 선물 또는 누락 계좌" : ""));
   }
   const end = new Date();
   const start = new Date(end.getTime() - 86400000);
