@@ -141,13 +141,16 @@ def _collateral_krw(amount: Decimal, currency: str | None, market: Market) -> De
 
 def _derivative_row(p: Position, leaf: Leaf | None, market: Market) -> dict:
     notional = leaf.exposure if leaf is not None else None
-    margin = _collateral_krw(p.margin, p.currency, market) if p.margin is not None else None
+    cross = p.extra.get("mgnMode") == "cross"
+    assigned = None if cross else p.margin
+    requirement = p.extra.get("imr") or (str(p.margin) if cross and p.margin is not None else None)
+    margin = _collateral_krw(assigned, p.currency, market) if assigned is not None else None
     isolated = p.extra.get("mgnMode") == "isolated"
     return {"position": p.position_key, "type": p.extra.get("instType", p.instrument.kind.upper()),
             "side": None if p.quantity == 0 else ("long" if p.quantity > 0 else "short"),
-            "notional_krw": notional, "configured_leverage": p.extra.get("lever"), "margin": p.margin,
+            "notional_krw": notional, "configured_leverage": p.extra.get("lever"), "margin": assigned,
             "margin_currency": p.currency, "margin_krw": margin, "margin_mode": p.extra.get("mgnMode"),
-            "initial_margin_requirement": p.extra.get("imr"),
+            "initial_margin_requirement": requirement,
             "upnl": p.upnl, "position_leverage": abs(notional) / margin
             if isolated and notional is not None and margin is not None and margin > 0 else None}
 

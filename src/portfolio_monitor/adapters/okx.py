@@ -180,7 +180,12 @@ class OkxAdapter:
             inst_type = p["instType"]
             if inst_type in DERIVATIVES:
                 family = _inst_family(p["instId"]) if inst_type == "OPTION" else None
-                spec = (await self._specs_for(inst_type, family)).get(p["instId"])
+                try:
+                    spec = (await self._specs_for(inst_type, family)).get(p["instId"])
+                except (ProviderError, ParseError):
+                    if inst_type != "OPTION":
+                        raise
+                    spec = None
                 if not _valid_spec(inst_type, spec):
                     self._specs.pop((inst_type, family), None)
                     if inst_type != "OPTION":
