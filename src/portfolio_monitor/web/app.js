@@ -33,14 +33,14 @@ async function api(path) {
   return response.json();
 }
 
-function money(value, rate) {
+function money(value, rate, currency = state.currency) {
   if (value === null || value === undefined) return "자료 없음";
   let n = Number(value);
-  if (state.currency === "USD") {
+  if (currency === "USD") {
     if (!rate) return "USD 환율 없음";
     n /= Number(rate);
   }
-  return `${state.currency} ${n.toLocaleString("ko-KR", { maximumFractionDigits: state.currency === "USD" ? 2 : 0 })}`;
+  return `${currency} ${n.toLocaleString("ko-KR", { maximumFractionDigits: currency === "USD" ? 2 : 0 })}`;
 }
 
 const pct = (v) => (v === null || v === undefined ? "정의되지 않음" : `${Number(v).toFixed(2)}%`);
@@ -388,7 +388,8 @@ function currentWindow() {
 function drawCandles(id, data, key) {
   const c = chart(id);
   if (!c) return null;
-  const usd = state.currency === "USD";
+  const currency = state.currency;
+  const usd = currency === "USD";
   const rate = usd ? "1" : null;
   const bars = data.bars.map((b) => (usd ? (b.usd ? { ...b, ...b.usd } : null) : b)).filter((b) => b);
   const value = (v) => convert(v, rate);
@@ -414,8 +415,8 @@ function drawCandles(id, data, key) {
       trigger: "axis", axisPointer: { type: "cross" },
       formatter: (items) => {
         const b = bars[items[0].dataIndex];
-        return [`${utc(b.start)} ~ ${utc(b.end)} UTC${b.closed ? "" : " (진행 중)"}`, `시가 ${money(b.open, rate)}`,
-          `고가 ${money(b.high, rate)}`, `저가 ${money(b.low, rate)}`, `종가 ${money(b.close, rate)}`,
+        return [`${utc(b.start)} ~ ${utc(b.end)} UTC${b.closed ? "" : " (진행 중)"}`, `시가 ${money(b.open, rate, currency)}`,
+          `고가 ${money(b.high, rate, currency)}`, `저가 ${money(b.low, rate, currency)}`, `종가 ${money(b.close, rate, currency)}`,
           `관측 ${b.samples}회 (${utc(b.first_at)} ~ ${utc(b.last_at)} UTC) · 품질 ${b.quality}`].join("<br>");
       },
     },
