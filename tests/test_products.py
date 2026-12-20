@@ -517,3 +517,24 @@ def test_regression_unsupported_derivatives_in_mixed_etfs_are_unvalued_not_cash(
     agg = aggregate(out.leaves, D(1000), True)
     assert agg["totals"]["gross"] == D(900) and agg["totals"]["stablecoins"] == 0 and agg["totals"]["etf_cash"] == 0
     assert len(out.unvalued) == 2
+
+
+def test_regression_nothing_reached_through_a_mixed_etf_derivative_becomes_cash(tmp_path):
+    f = tmp_path / "p.toml"
+    f.write_text(product("MMF", 'type = "cash_equivalent"\nmultiple = "1"\ncash_kind = "mmf"'))
+    items = load_products(TAX, f)
+    usdc, wrapper = K("asset", "CRYPTO", "USDC"), K("stock", "US", "WRAP")
+    comps = {MIXED: Composition("issuer_full", (Component(X, "security", D("0.9"), D(1)),
+                                                Component(wrapper, "derivative", D("0.2"), D(1), mtm_weight=D("0.05")),
+                                                Component(K("stock", "US", "MMF"), "derivative", D("0.2"), D(1),
+                                                          mtm_weight=D("0.03")),
+                                                Component(K("cash", "FX", "USD"), "derivative", D("0.1"), D(1),
+                                                          mtm_weight=D("0.02"))), fund_return=D(1)),
+             wrapper: Composition("issuer_full", (Component(usdc, "security", D(1), D(1)),), fund_return=D(1))}
+
+    def classify(k):
+        return Classification("Stablecoins", entity="USDC") if k == usdc else \
+            Classification("Equity", "Health Care", entity="X") if k == X else None
+    out = expand("acct", MIXED, D(1000), "exact", classify, comps.get, products=items.get)
+    t = aggregate(out.leaves, D(1000), True)["totals"]
+    assert (t["gross"], t["stablecoins"], t["cash_equivalents"]) == (D(900), 0, 0) and len(out.unvalued) == 3

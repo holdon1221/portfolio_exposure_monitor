@@ -123,6 +123,11 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
     out = out if out is not None else Expansion()
     here = path + (symbol(key),)
     product = products(key) if products else None
+    if in_derivative:
+        target = product.classification if product is not None else classify(key)
+        if key.kind == "cash" or (target is not None and target.asset_class in NON_RISK):
+            out.unvalued.append("/".join(here))
+            return out
     if product is not None:
         leaf_quality = worst(quality, "approximated") if product.type == "covered_call" else quality
         out.leaves.append(Leaf(account, symbol(key), product.classification, value * product.multiple, leaf_quality,
@@ -163,9 +168,7 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
             child = value * scale * component.weight * drift
             child_quality = worst(quality, "approximated" if approximated else "estimated")
             child_shares = None
-        underlying = classify(component.key) if component.kind == "derivative" else None
-        if not unknown and ((in_derivative and component.kind == "cash")
-                            or (underlying is not None and underlying.asset_class in NON_RISK)):
+        if not unknown and in_derivative and component.kind == "cash":
             out.unvalued.append("/".join(here + (symbol(component.key),)))
             unknown = True
         if unknown:
