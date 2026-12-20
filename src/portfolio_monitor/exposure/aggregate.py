@@ -57,8 +57,11 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
             key, label = _bucket_key(leaf, dimension)
             b = buckets.setdefault(key, {"label": label, "long": ZERO, "short": ZERO, "quality": "exact"})
             if dimension == "entity":
-                b.setdefault("path", _bucket_key(leaf, "sub_industry")[0])
+                path = _bucket_key(leaf, "sub_industry")[0]
+                b.setdefault("path", path)
                 b.setdefault("asset_class", leaf.classification.asset_class)
+                split = b.setdefault("paths", {}).setdefault(path, {"long": ZERO, "short": ZERO})
+                split["long" if leaf.exposure > 0 else "short"] += abs(leaf.exposure)
             if leaf.exposure > 0:
                 b["long"] += leaf.exposure
             else:
@@ -145,11 +148,15 @@ def categories(dimensions: dict) -> dict:
         if sector and len(path.split(" > ")) == 4 and not path.endswith(" > unspecified"):
             c["sub_industries"].append(_detail(b["label"], b))
     for b in dimensions.get("entity", {}).values():
-        if b.get("path") is None:
-            continue
-        c = out.get(_category_key(b["path"])[0])
-        if c is not None and b["label"] != c["label"]:
-            c["entities"].append(_detail(b["label"], b))
+        merged: dict[str, dict] = {}
+        for path, split in (b.get("paths") or {}).items():
+            m = merged.setdefault(_category_key(path)[0], {"long": ZERO, "short": ZERO})
+            m["long"] += _amount(split["long"])
+            m["short"] += _amount(split["short"])
+        for key, split in merged.items():
+            c = out.get(key)
+            if c is not None and b["label"] != c["label"]:
+                c["entities"].append(_detail(b["label"], split))
     for c in out.values():
         c["net"], c["gross"] = c["long"] - c["short"], c["long"] + c["short"]
         for name in ("sub_industries", "entities"):

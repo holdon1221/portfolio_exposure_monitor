@@ -256,7 +256,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
     def latest(revision: Literal["latest", "timely"] = "latest", conn=Depends(db)) -> dict:
         row = _snapshot_row(conn, revision, None)
         payload = _payload(conn, row["snapshot_id"], "*")
-        parts = [row["cash"], row["stablecoins"], payload["totals"].get("cash_equivalents")]
+        parts = [row["cash"], row["stablecoins"], payload["totals"].get("cash_equivalents", 0)]
         cash_total = None if any(v is None for v in parts) else sum((Decimal(str(v)) for v in parts), Decimal(0))
         return jsonable({**_envelope(row), "totals": {f: row[f] for f in TOTAL_FIELDS}, "cash_total": cash_total,
                          "totals_pct": {"gross": payload["totals"]["gross_pct"], "net": payload["totals"]["net_pct"]},
