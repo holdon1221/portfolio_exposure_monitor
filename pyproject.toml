@@ -4,7 +4,6 @@ version = "0.1.0"
 description = "Read-only portfolio NAV and exposure monitor"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "babel>=2.19.0",
     "cryptography>=43",
     "fastapi>=0.115",
     "httpx>=0.28",

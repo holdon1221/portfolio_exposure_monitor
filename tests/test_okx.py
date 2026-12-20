@@ -406,3 +406,11 @@ def test_numeric_raw_fields_drop_identifier_shaped_strings():
     assert raw.payload["data"][0]["frozenBal"] == "12.5"
     assert raw.payload["data"][0]["bal"] == "[dropped]"
     assert raw.payload["data"][0]["ccy"] == "USDC"
+
+
+def test_regression_balances_use_the_shared_fiat_list():
+    balances = {"code": "0", "data": [{"ccy": "CNY", "bal": "10", "availBal": "10", "frozenBal": "0"},
+                                      {"ccy": "NZD", "bal": "5", "availBal": "5", "frozenBal": "0"}]}
+    fetch = run(make(Recorder({"/api/v5/asset/balances": lambda r: httpx.Response(200, json=balances)})))
+    assert fetch.cash.get("CNY") == Decimal("10") and fetch.cash.get("NZD") == Decimal("5")
+    assert not any(p.instrument.symbol in ("CNY", "NZD") for p in fetch.positions)

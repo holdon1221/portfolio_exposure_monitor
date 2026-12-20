@@ -12,6 +12,8 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from portfolio_monitor.models import DEFAULT_FIAT
+
 PROVIDERS = {"okx", "toss", "kiwoom", "shinhan", "mirae"}
 BASE_CURRENCIES = {"KRW", "USD"}
 
@@ -51,6 +53,8 @@ class Settings:
     scheduler: SchedulerSettings = field(default_factory=SchedulerSettings)
     accounts: tuple[AccountConfig, ...] = ()
     replica_dir: Path | None = None
+    fiat_currencies: tuple[str, ...] = DEFAULT_FIAT
+    currency_aliases: dict = field(default_factory=dict)
 
     @property
     def db_path(self) -> Path:
@@ -120,7 +124,15 @@ def load_settings(path: Path) -> Settings:
     if replica and ({os.path.realpath(replica), os.path.realpath(Path(replica) / "monitor.db")} & live
                     or os.path.dirname(live_db) == os.path.realpath(replica)):
         raise ConfigError("service.replica_dir must not alias service.data_dir or its database")
+    currencies = raw.get("currencies", {})
+    fiat = tuple(currencies.get("fiat", DEFAULT_FIAT))
+    aliases = currencies.get("aliases", {})
+    if not all(isinstance(c, str) and re.fullmatch(r"[A-Z]{3}", c) for c in fiat) or not isinstance(aliases, dict) \
+            or not all(isinstance(k, str) and isinstance(v, str) and v in fiat for k, v in aliases.items()):
+        raise ConfigError("currencies.fiat must list ISO codes and aliases must map to listed fiat codes")
     return Settings(
+        fiat_currencies=fiat,
+        currency_aliases=dict(aliases),
         data_dir=Path(service["data_dir"]),
         secrets_file=Path(service["secrets_file"]),
         base_currency=base,

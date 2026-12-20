@@ -30,7 +30,8 @@ from portfolio_monitor.config import AccountConfig, ConfigError, Settings, load_
 from portfolio_monitor.market.book import QuoteBook, ReplayRequired
 from portfolio_monitor.market.feeds import PublicFeeds, toss_listings, toss_prices, toss_sectors, toss_sessions, \
     toss_usd_krw
-from portfolio_monitor.models import AccountFetch, FetchStatus, InstrumentKey, iso, minute_floor, parse_iso, utc_now
+from portfolio_monitor.models import AccountFetch, FetchStatus, InstrumentKey, configure_currencies, iso, minute_floor, \
+    parse_iso, utc_now
 from portfolio_monitor.snapshot import compute_snapshot, describe, write_snapshot
 from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.db import connect, migrate
@@ -369,6 +370,7 @@ class Collector:
 
 async def serve(config: Path) -> None:
     settings = load_settings(config)
+    configure_currencies(settings.fiat_currencies, settings.currency_aliases)
     secrets = load_secrets(settings.secrets_file)
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     lock = acquire_lock(settings.data_dir / "collector.lock")

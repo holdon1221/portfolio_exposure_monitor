@@ -584,19 +584,24 @@ def test_regression_cash_and_liabilities_share_one_currency_rule():
     assert result.currencies["BTC|crypto"]["native"] == D("-0.001")
 
 
-def test_regression_recent_iso_codes_are_fiat():
+def test_regression_codes_outside_the_fiat_list_are_unknown_not_crypto():
     result = value_account(fetch([], cash={"XCG": D(10)}, liabilities={"XCG": D(2)}), Market({}, {"KRW": ONE}),
                            classify, compose)
-    assert result.currencies["XCG|fiat"]["native"] == D(8)
+    assert "XCG|crypto" not in result.currencies and result.currencies["XCG|unknown"]["currency_kind"] is None
 
 
-def test_regression_currency_kinds_follow_iso_metadata_and_market_aliases():
-    result = value_account(fetch([], cash={"XDR": D(1), "CNH": D(5), "NZD": D(2)}), Market({}, {"KRW": ONE}),
-                           classify, compose)
-    rows = result.currencies
-    assert rows["XDR|special"]["native"] == D(1) and rows["NZD|fiat"]["native"] == D(2)
-    assert rows["CNH|fiat"]["iso"] == "CNY" and rows["CNH|fiat"]["native"] == D(5)
-    assert "XDR|crypto" not in rows and "CNH|crypto" not in rows
+def test_regression_configured_fiat_list_and_aliases_drive_currency_kinds():
+    from portfolio_monitor.models import CURRENCIES, configure_currencies
+    saved = (tuple(CURRENCIES["fiat"]), dict(CURRENCIES["aliases"]))
+    try:
+        configure_currencies(("KRW", "USD", "CNY", "NZD"), {"CNH": "CNY"})
+        result = value_account(fetch([], cash={"XDR": D(1), "CNH": D(5), "NZD": D(2)}), Market({}, {"KRW": ONE}),
+                               classify, compose)
+        rows = result.currencies
+        assert rows["NZD|fiat"]["native"] == D(2) and rows["CNH|fiat"]["iso"] == "CNY"
+        assert rows["XDR|unknown"]["currency_kind"] is None and not result.currency_complete
+    finally:
+        configure_currencies(*saved)
 
 
 def test_regression_currency_metadata_on_every_row_and_leg_and_version_bump():
@@ -606,8 +611,7 @@ def test_regression_currency_metadata_on_every_row_and_leg_and_version_bump():
     result = value_account(fetch([xdr, fx], cash={"KRW": D(0)}), Market({}, {"KRW": ONE, "XDR": D(2000),
                                                                            "CNH": D(200)}), classify, compose)
     row = result.currencies["XDR|security"]
-    assert (row["currency_kind"], row["iso"]) == ("special", "XDR")
+    assert (row["currency_kind"], row["iso"]) == (None, None) and not result.currency_complete
     legs = {leg["currency"]: leg for leg in result.fx_legs}
-    assert (legs["CNH"]["currency_kind"], legs["CNH"]["iso"]) == ("fiat", "CNY")
-    assert legs["XDR"]["currency_kind"] == "special"
+    assert legs["CNH"]["currency_kind"] is None and legs["XDR"]["currency_kind"] is None
     assert CALCULATION_VERSION == "calc-2026.2"
