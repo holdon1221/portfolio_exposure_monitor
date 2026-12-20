@@ -34,7 +34,7 @@ def _price_keys(fetches) -> list[InstrumentKey]:
     for fetch in fetches:
         for p in fetch.positions:
             keys.add(p.instrument)
-            if p.instrument.kind in ("swap", "futures", "option") and p.currency:
+            if p.instrument.kind == "swap" and isinstance(p.currency, str) and p.currency:
                 keys.add(InstrumentKey("asset", "CRYPTO", p.currency))
     return sorted(keys, key=lambda k: (k.kind, k.venue, k.symbol))
 
