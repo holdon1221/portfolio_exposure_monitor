@@ -54,7 +54,7 @@ def test_app_uses_no_storage_or_innerhtml():
     js = (WEB / "app.js").read_text()
     for forbidden in ("localStorage", "sessionStorage", "indexedDB", "innerHTML", "eval(", "new Function"):
         assert forbidden not in js
-    assert 'cache: "no-store"' in js and "setInterval(refresh, 10000)" in js
+    assert 'cache: "no-store"' in js and "setInterval(() => refresh(true), 10000)" in js
 
 
 def test_vendor_license_present():
@@ -98,11 +98,10 @@ console.log(JSON.stringify(out));"""
     assert json.loads(result.stdout) == ["헬스케어 > 세부 미확인", "Cash", "Example > Equity", "constructor",
                                          "toString > 헬스케어", None]
     js = (WEB / "app.js").read_text()
-    assert "ko(r.label, data.level)" in js and "ko(p.key, p.level)" in js
+    assert "ko(r.label, level)" in js and "ko(p.key, p.level)" in js
 
 
 def test_cash_and_leverage_cards_flag_partial_values():
     js = (WEB / "app.js").read_text()
-    assert 'card("현금 및 현금성 자산", amount(latest.cash_and_equivalents),' in js
-    assert "partialNote" in js.split('card("현금 및 현금성 자산"')[1].split("card(")[0]
+    assert 'card("현금", amount(latest.cash_total), cashDetails(latest, amount, partialNote))' in js
     assert "effective_leverage_complete" in js

@@ -23,6 +23,7 @@ from portfolio_monitor.models import (
     minute_floor,
     parse_iso,
 )
+from portfolio_monitor.ohlc import HISTORY_QUALITY, bucket_start, refresh_compacted
 from portfolio_monitor.storage.db import write_tx
 
 SNAPSHOT_KINDS = {"timely", "late", "restatement"}
@@ -219,6 +220,22 @@ def write_portfolio_revision(conn: sqlite3.Connection, minute: datetime, kind: s
             "INSERT INTO exposure_snapshots (snapshot_id, account_key, payload) VALUES (?, ?, ?)",
             [(snapshot_id, key, pack(payload)) for key, payload in exposures.items()],
         )
+        nav = totals.get("nav_krw")
+        compacted = bucket_start(minute_floor(minute), "5m")
+        if conn.execute("SELECT 1 FROM nav_history WHERE span_minutes = 5 AND bucket = ?", (iso(compacted),)).fetchone():
+            refresh_compacted(conn, compacted, computed_at)
+        elif nav is not None and nav != 0 and totals["nav_quality"] in HISTORY_QUALITY:
+            rate = totals.get("usd_krw")
+            conn.execute(
+                """INSERT INTO nav_history (bucket, span_minutes, open, high, low, close, first_at, last_at, samples,
+                       quality, usd_krw) VALUES (?, 1, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                   ON CONFLICT (bucket, span_minutes) DO UPDATE SET open = excluded.open, high = excluded.high,
+                       low = excluded.low, close = excluded.close, first_at = excluded.first_at,
+                       last_at = excluded.last_at, quality = excluded.quality, usd_krw = excluded.usd_krw""",
+                (minute_s, *[str(nav)] * 4, valuation_s, valuation_s, totals["nav_quality"],
+                 None if rate is None else str(rate)))
+        else:
+            conn.execute("DELETE FROM nav_history WHERE bucket = ? AND span_minutes = 1", (minute_s,))
     return snapshot_id, revision
 
 
