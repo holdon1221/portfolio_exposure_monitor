@@ -6,7 +6,7 @@ const STALE_SNAPSHOT_MS = 3 * 60 * 1000;
 const state = {
   authenticated: false, view: "overview", latest: null, currency: "KRW", timer: null, charts: {},
   controller: null, account: null, etf: null, etfOffset: 0, parentClass: null, open: new Set(), period: null, seq: 0,
-  events: [], probe: 0, startupFailed: false, pendingLogout: false, generation: 0, inflight: false,
+  events: [], probe: 0, startupFailed: false, pendingLogout: false, logout: null, onlineAt: 0, generation: 0, inflight: false,
 };
 const $ = (id) => document.getElementById(id);
 
@@ -122,7 +122,8 @@ async function overview() {
     card("계좌", `${fresh}/${states.length}`, "최신 수집"),
     card(latest.coverage.partial ? "분류 커버리지 (평가분 기준)" : "분류 커버리지",
       latest.coverage.ratio === null ? "—" : pct(Number(latest.coverage.ratio) * 100),
-      `분모: 평가된 리스크 Gross ${amount(latest.coverage.total_abs)} · 미분류 ${amount(latest.coverage.unknown_abs)}`
+      `분모: 평가된 리스크 Gross ${amount(latest.coverage.total_abs)} · 미분류 `
+        + amount(Number(latest.coverage.total_abs) - Number(latest.coverage.classified_abs))
         + (unvalued ? ` · 미평가 ${unvalued}건 제외` : "") + (latest.missing_accounts.length ? " · 누락 계좌 제외" : "")));
   $("overview-meta").textContent = `계산 ${utc(latest.retrieved_at)} UTC · rev ${latest.revision} (${latest.revision_kind})`;
   await Promise.all([history(), industries()]);
@@ -479,7 +480,10 @@ async function history() {
   if (!data.earliest) notes.push("기록된 NAV가 없습니다");
   else if (Date.parse(data.earliest) > Date.parse(data.from)) notes.push(`기록은 ${utc(data.earliest)} UTC부터 있어 선택 기간 중 일부만 표시`);
   if (data.excluded_minutes) notes.push(`계좌 누락 등으로 전체 NAV를 확인할 수 없는 ${data.excluded_minutes.toLocaleString("ko-KR")}분 제외`);
-  if (data.gaps.length) notes.push(`수집 공백 ${data.gaps.length}구간 (빨간 음영)`);
+  if (data.gaps.length) {
+    const listed = data.gaps.slice(0, 10).map((g) => `${utc(g.from_minute)} ~ ${utc(g.to_minute)}`).join(", ");
+    notes.push(`수집 공백 ${data.gaps.length}구간 (빨간 음영, UTC): ${listed}${data.gaps.length > 10 ? ` 외 ${data.gaps.length - 10}구간` : ""}`);
+  }
   if (noRate) notes.push(`환율이 없는 ${noRate.toLocaleString("ko-KR")}분은 USD 봉에서 제외`);
   if (data.coarser_rows_omitted) notes.push(`5분으로 압축된 구간 ${data.coarser_rows_omitted}개는 1분 봉에서 제외`);
   $("history-notes").replaceChildren(el("p", { class: "muted" }, notes.join(" · ")),
@@ -561,31 +565,47 @@ async function start() {
 
 async function boot() {
   const probe = ++state.probe;
-  try {
-    const response = await fetch("/v1/session", { credentials: "same-origin", cache: "no-store" });
-    const authenticated = response.ok && (await response.json()).authenticated;
-    if (probe !== state.probe || state.authenticated) return;
-    state.startupFailed = false;
-    if (authenticated) return start();
-    showLogin();
-  } catch {
-    if (probe !== state.probe || state.authenticated) return;
-    state.startupFailed = true;
-    showLogin("서버에 연결할 수 없습니다.");
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const started = Date.now();
+    try {
+      const response = await fetch("/v1/session", { credentials: "same-origin", cache: "no-store" });
+      const authenticated = response.ok && (await response.json()).authenticated;
+      if (probe !== state.probe || state.authenticated) return;
+      state.startupFailed = false;
+      if (authenticated) return start();
+      return showLogin();
+    } catch {
+      if (probe !== state.probe || state.authenticated) return;
+      if (state.onlineAt <= started) break;
+    }
   }
+  state.startupFailed = true;
+  showLogin("서버에 연결할 수 없습니다.");
 }
 
-async function serverLogout() {
-  try {
-    const response = await fetch("/v1/logout", { method: "POST", credentials: "same-origin" });
-    state.pendingLogout = !response.ok && response.status !== 401;
-  } catch {
-    state.pendingLogout = true;
+async function attemptLogout() {
+  for (let attempt = 0; attempt < 2 && state.pendingLogout; attempt += 1) {
+    const started = Date.now();
+    try {
+      const response = await fetch("/v1/logout", { method: "POST", credentials: "same-origin" });
+      if (state.pendingLogout) state.pendingLogout = !response.ok && response.status !== 401;
+    } catch {
+      if (state.onlineAt <= started) break;
+    }
   }
   return state.pendingLogout ? "서버 로그아웃 실패: 화면 데이터만 지웠습니다. 연결되면 다시 시도합니다." : "";
 }
 
+function serverLogout() {
+  if (!state.logout) {
+    state.pendingLogout = true;
+    state.logout = attemptLogout().finally(() => { state.logout = null; });
+  }
+  return state.logout;
+}
+
 function online() {
+  state.onlineAt = Date.now();
   if (state.pendingLogout) serverLogout();
   else if (state.authenticated) refresh();
   else if (state.startupFailed) boot();
@@ -598,12 +618,13 @@ $("login").addEventListener("submit", async (event) => {
   const button = $("login").querySelector("button");
   button.disabled = true;
   try {
+    if (state.logout) await state.logout;
+    state.pendingLogout = false;
     const response = await fetch("/v1/login", { method: "POST", credentials: "same-origin",
       headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: $("password").value }) });
     $("password").value = "";
     if (response.ok) {
       $("login-error").textContent = "";
-      state.pendingLogout = false;
       start();
     } else {
       $("login-error").textContent = response.status === 429 ? "시도 횟수 초과" : "로그인 실패";
