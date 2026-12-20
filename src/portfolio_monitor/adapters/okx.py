@@ -158,7 +158,8 @@ class OkxAdapter:
         if family:
             params["instFamily"] = family
         data, _ = await self._get(INSTRUMENTS, params, signed=False)
-        specs = {item["instId"]: {k: item.get(k) for k in SPEC_FIELDS} for item in data}
+        specs = {item["instId"]: {k: item.get(k) for k in SPEC_FIELDS} for item in data
+                 if isinstance(item, dict) and isinstance(item.get("instId"), str)}
         self._specs[(inst_type, family)] = (self.clock(), specs)
         return specs
 
@@ -182,15 +183,15 @@ class OkxAdapter:
                 family = _inst_family(p["instId"]) if inst_type == "OPTION" else None
                 try:
                     spec = (await self._specs_for(inst_type, family)).get(p["instId"])
-                except (ProviderError, ParseError):
+                except (ProviderError, ParseError, httpx.HTTPError) as exc:
                     if inst_type != "OPTION":
                         raise
-                    spec = None
+                    spec = {"unavailable": getattr(exc, "code", None) or type(exc).__name__}
                 if not _valid_spec(inst_type, spec):
                     self._specs.pop((inst_type, family), None)
                     if inst_type != "OPTION":
                         raise ParseError("missing_contract_spec")
-                    spec = {}
+                    spec = spec if spec and spec.get("unavailable") else {"unavailable": "missing_contract_spec"}
                 specs[p["instId"]] = spec
         received_at = self.clock()
         return self._build(results, specs, raws, requested_at, received_at)

@@ -75,7 +75,7 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
     return {
         "nav": nav,
         "effective_leverage": (long + short) / ratio_nav if ratio_nav is not None and ratio_nav > 0 else None,
-        "effective_leverage_complete": nav_exact and ratio_nav is not None and ratio_nav > 0,
+        "effective_leverage_complete": nav_exact and not unvalued and ratio_nav is not None and ratio_nav > 0,
         "cash_and_equivalents": cash + stablecoins,
         "futures_gross": sum((abs(Decimal(str(d["notional_krw"]))) for d in futures), ZERO) if futures_valued
         else None,
