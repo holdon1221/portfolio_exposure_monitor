@@ -367,7 +367,10 @@ function drawCandles(id, data) {
   }, true);
 }
 
+let historyRequest = 0;
+
 async function history() {
+  const request = ++historyRequest;
   const days = Number($("range").value);
   const end = new Date();
   const start = new Date(end.getTime() - days * 86400000);
@@ -381,9 +384,11 @@ async function history() {
     return;
   }
   const data = await api(`/v1/portfolio/ohlc?from=${start.toISOString()}&to=${end.toISOString()}&interval=${interval}`);
+  if (request !== historyRequest) return;
   drawCandles("history-chart", data);
   const since = new Date(Math.max(start.getTime(), end.getTime() - 365 * 86400000));
   const hist = await api(`/v1/portfolio/history?from=${since.toISOString()}&to=${end.toISOString()}&resolution=1d`);
+  if (request !== historyRequest) return;
   const open = data.bars.filter((b) => !b.closed).length;
   const noRate = state.currency === "USD" ? data.bars.filter((b) => !b.usd).length : 0;
   $("history-notes").replaceChildren(
