@@ -426,3 +426,14 @@ def test_regression_cross_margin_keeps_requirement_separate_from_assigned_margin
     isolated = next(p for p in fetch.positions if p.position_key == "pos:2")
     assert cross.margin is None and cross.extra["imr"] == "7"
     assert isolated.margin == Decimal("20")
+
+
+def test_regression_option_catalog_error_keeps_the_rest_of_the_account():
+    def instruments(r):
+        kind = r.url.params["instType"]
+        if kind == "OPTION":
+            return httpx.Response(200, json={"code": "51001", "msg": "Instrument ID does not exist", "data": []})
+        return httpx.Response(200, json=INSTRUMENTS[kind])
+    fetch = run(make(Recorder({"/api/v5/public/instruments": instruments})))
+    assert fetch.status is FetchStatus.OK
+    assert any(p.extra.get("instType") == "OPTION" and not p.extra["spec"] for p in fetch.positions)

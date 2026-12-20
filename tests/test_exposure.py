@@ -498,3 +498,18 @@ def test_regression_cross_margin_row_reports_requirement_not_assigned_margin():
     row = value_account(fetch([cross]), market(), classify, compose).derivatives[0]
     assert row["margin"] is None and row["margin_krw"] is None and row["initial_margin_requirement"] == "30"
     assert row["position_leverage"] is None and row["notional_krw"] is not None
+
+
+def test_regression_legacy_cross_rows_report_stored_margin_as_requirement():
+    legacy = Position("pos:l", K("swap", "OKX", "ETH-USDT-SWAP"), D(5), "USDT", D(4000), margin=D(30),
+                      extra={**eth_swap("5").extra, "mgnMode": "cross", "lever": "10"})
+    row = value_account(fetch([legacy]), market(), classify, compose).derivatives[0]
+    assert row["margin"] is None and row["margin_krw"] is None and row["initial_margin_requirement"] == "30"
+
+
+def test_regression_effective_leverage_on_inexact_nav_is_flagged():
+    leaf = Leaf("a", "X", Classification("Equity", "Health Care", entity="X"), D(600), "exact", ("X",))
+    exact = aggregate([leaf], D(500), True)
+    proxy = aggregate([leaf], D(500), True, nav_exact=False)
+    assert exact["effective_leverage"] == D("1.2") and exact["effective_leverage_complete"] is True
+    assert proxy["effective_leverage"] == D("1.2") and proxy["effective_leverage_complete"] is False

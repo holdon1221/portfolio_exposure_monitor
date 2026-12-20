@@ -99,3 +99,10 @@ console.log(JSON.stringify(out));"""
                                          "toString > 헬스케어", None]
     js = (WEB / "app.js").read_text()
     assert "ko(r.label, data.level)" in js and "ko(p.key, p.level)" in js
+
+
+def test_cash_and_leverage_cards_flag_partial_values():
+    js = (WEB / "app.js").read_text()
+    assert 'card("현금 및 현금성 자산", amount(latest.cash_and_equivalents),' in js
+    assert "partialNote" in js.split('card("현금 및 현금성 자산"')[1].split("card(")[0]
+    assert "effective_leverage_complete" in js

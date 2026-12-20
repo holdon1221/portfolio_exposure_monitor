@@ -124,9 +124,10 @@ async function overview() {
   $("overview-cards").replaceChildren(
     card("NAV", money(t.nav_krw, rate), partialNote),
     card("현금 및 현금성 자산", amount(latest.cash_and_equivalents),
-      `현금 ${amount(t.cash)} · 스테이블코인 ${amount(t.stablecoins)}`),
+      `${partialNote ? `${partialNote} · ` : ""}현금 ${amount(t.cash)} · 스테이블코인 ${amount(t.stablecoins)}`),
     card("전체 실배율", latest.effective_leverage === null || latest.effective_leverage === undefined ? "산출 불가"
-      : `${Number(latest.effective_leverage).toFixed(2)}배`, "Gross ÷ NAV · 현금·현금성 자산은 리스크 제외"),
+      : `${Number(latest.effective_leverage).toFixed(2)}배${latest.effective_leverage_complete ? "" : " (근사·부분)"}`,
+      "Gross ÷ NAV · 현금·현금성 자산은 리스크 제외"),
     card("ETF 내부 현금", amount(latest.etf_internal.cash), "리스크 익스포져 제외"),
     card("ETF 미항목화 잔액", amount(latest.etf_internal.unitemized),
       "공시 총자산·총부채와 개별 보유내역의 차액 — 현금 아님, 리스크 익스포져 제외"),
@@ -249,7 +250,7 @@ async function exposure() {
     + `구성비 합 ${pct(d.share_sum_pct)}) · 현금·ETF 내부 현금·미항목화 잔액은 리스크 익스포져에서 제외`
     + (data.coverage && data.coverage.unvalued_positions ? ` · 미평가 ${data.coverage.unvalued_positions}건 제외` : "");
   const lev = data.effective_leverage === null || data.effective_leverage === undefined ? "산출 불가"
-    : `${Number(data.effective_leverage).toFixed(2)}배`;
+    : `${Number(data.effective_leverage).toFixed(2)}배${data.effective_leverage_complete ? "" : " (근사·부분)"}`;
   const parts = [el("p", { class: "muted" }, note), el("p", { class: "muted" }, `${denominators} · 실배율 ${lev}`), table];
   if ((data.derivatives || []).length) {
     const fmt = (v, suffix = "") => (v === null || v === undefined ? "산출 불가" : `${Number(v).toFixed(2)}${suffix}`);

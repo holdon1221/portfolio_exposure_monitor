@@ -252,6 +252,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         return jsonable({**_envelope(row), "totals": {f: row[f] for f in TOTAL_FIELDS},
                          "totals_pct": {"gross": payload["totals"]["gross_pct"], "net": payload["totals"]["net_pct"]},
                          "effective_leverage": payload.get("effective_leverage"),
+                         "effective_leverage_complete": payload.get("effective_leverage_complete"),
                          "cash_and_equivalents": payload.get("cash_and_equivalents"),
                          "futures_gross": payload.get("futures_gross"),
                          "futures_complete": payload.get("futures_complete"),
@@ -302,6 +303,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                          "status": payload.get("status"), "totals": payload.get("totals"),
                          "coverage": payload.get("coverage"), "ratios_defined": payload.get("ratios_defined"),
                          "effective_leverage": payload.get("effective_leverage"),
+                         "effective_leverage_complete": payload.get("effective_leverage_complete"),
                          "derivatives": payload.get("derivatives", []),
                          "buckets": [{"key": k, "value": v[measure], **v, "share_of_gross_pct": shares[k]}
                                      for k, v in ordered]})
