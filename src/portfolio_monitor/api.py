@@ -25,7 +25,7 @@ from portfolio_monitor.exposure.aggregate import CATEGORY, DIMENSIONS, categorie
 from portfolio_monitor.etf.rebalance import status_of
 from portfolio_monitor.etf.versions import version_at
 from portfolio_monitor.models import InstrumentKey, iso, minute_floor, parse_iso, utc_now
-from portfolio_monitor.ohlc import INTERVALS, bucket_end, bucket_start, build_bars
+from portfolio_monitor.ohlc import INTERVALS, bucket_start, build_bars
 from portfolio_monitor.storage.db import connect
 
 RESOLUTIONS = {"1m": 1, "5m": 5, "15m": 15, "1h": 60, "1d": 1440}
@@ -300,9 +300,11 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         step = INTERVALS[interval]
         if b <= a or b - a > (MAX_RANGE if step and step < 1440 else MAX_CALENDAR_RANGE):
             raise HTTPException(400, "range must be positive and at most 366 days (3660 days for 1d and longer)")
-        a = bucket_start(a, interval)
-        b = bucket_end(bucket_start(b - timedelta(microseconds=1), interval), interval)
-        if step and (b - a) / timedelta(minutes=step) > MAX_BARS:
+        a, b = minute_floor(a), minute_floor(b)
+        if b <= a:
+            raise HTTPException(400, "range must cover at least one minute")
+        first, last = bucket_start(a, interval), bucket_start(b - timedelta(minutes=1), interval)
+        if step and (last - first) / timedelta(minutes=step) + 1 > MAX_BARS:
             raise HTTPException(400, f"too many bars; use a longer interval (max {MAX_BARS})")
         conn.execute("BEGIN")
         try:
@@ -312,12 +314,15 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
             minutes = conn.execute("SELECT COUNT(DISTINCT minute) FROM portfolio_snapshots WHERE minute >= ? "
                                    "AND minute < ?", (iso(a), iso(b))).fetchone()[0]
             earliest = conn.execute("SELECT MIN(bucket) FROM nav_history").fetchone()[0]
+            gaps = [dict(r) for r in conn.execute(
+                """SELECT from_minute, to_minute, reason FROM collection_gaps WHERE to_minute >= ? AND from_minute < ?
+                   ORDER BY from_minute LIMIT 1000""", (iso(a), iso(b)))]
         finally:
             conn.execute("COMMIT")
         bars, omitted = build_bars(rows, interval, utc_now())
         return jsonable({**common, "from": iso(a), "to": iso(b), "interval": interval,
                          "last_bar_at": bars[-1]["last_at"] if bars else None, "bars": bars,
-                         "coarser_rows_omitted": omitted, "earliest": earliest,
+                         "coarser_rows_omitted": omitted, "earliest": earliest, "gaps": gaps,
                          "excluded_minutes": max(0, minutes - sum(r["samples"] for r in rows))})
 
     @app.get("/v1/exposures", dependencies=[Depends(user)])
