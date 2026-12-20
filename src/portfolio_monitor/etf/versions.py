@@ -231,13 +231,14 @@ def store_version(conn: sqlite3.Connection, etf: InstrumentKey, parsed: Parsed, 
         if multiple is None and parsed.source_kind == "index_proxy":
             meta = conn.execute("SELECT leverage FROM etf_metadata WHERE instrument_id = ?", (etf_id,)).fetchone()
             multiple = _dec(meta["leverage"]) if meta else None
-        last = conn.execute("""SELECT version_id, parser_revision FROM etf_versions
+        last = conn.execute("""SELECT version_id FROM etf_versions
                                WHERE etf_id = ? AND source_kind = ? AND origin = ? AND completeness != 'failed'
-                                 AND as_of_date < ?
+                                 AND as_of_date < ? AND parser_revision IS ?
                                ORDER BY as_of_date DESC, recorded_at DESC, version_id DESC LIMIT 1""",
-                            (etf_id, parsed.source_kind, parsed.origin, parsed.as_of_date.isoformat())).fetchone()
+                            (etf_id, parsed.source_kind, parsed.origin, parsed.as_of_date.isoformat(),
+                             parsed.parser_revision)).fetchone()
         meta = conn.execute("SELECT index_id FROM etf_metadata WHERE instrument_id = ?", (etf_id,)).fetchone()
-        previous = None if last is None or last["parser_revision"] != parsed.parser_revision else conn.execute(
+        previous = None if last is None else conn.execute(
             "SELECT COUNT(*) AS n FROM etf_holdings WHERE version_id = ? AND kind != 'cash'",
             (last["version_id"],)).fetchone()["n"]
         completeness, coverage, problems = validate(parsed, previous)

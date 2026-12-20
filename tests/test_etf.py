@@ -595,3 +595,17 @@ def test_regression_cash_reclassification_across_parser_revisions_keeps_count_ch
                  + [Holding("USD", "cash", None, market_value=D(400))], fund_net_assets=D(1000), currency="USD")
     new.origin, new.parser_revision = "sec", "nport-3"
     assert store(conn, new, T0)[1] == "new"
+
+
+def test_regression_count_check_uses_latest_same_revision_baseline_when_revisions_interleave(conn):
+    def filing(day, n, revision, kind="security"):
+        holdings = [Holding(f"S{i}", kind, None, market_value=D(900) / n) for i in range(n)]
+        parsed = Parsed(day, "issuer_full", holdings + [Holding("USD", "cash", None, market_value=D(100))],
+                        fund_net_assets=D(1000), currency="USD")
+        parsed.origin, parsed.parser_revision = "sec", revision
+        parsed.effective_at = datetime.combine(day + timedelta(days=1), datetime.min.time(), timezone.utc)
+        return parsed
+    assert store(conn, filing(DAY - timedelta(days=60), 10, "nport-3"), T0 - timedelta(days=60))[1] == "new"
+    assert store(conn, filing(DAY - timedelta(days=30), 10, "nport-2"), T0 - timedelta(days=30))[1] == "new"
+    assert store(conn, filing(DAY, 1, "nport-3"), T0)[1].startswith("failed: component count fell from 10 to 1")
+    assert store(conn, filing(DAY + timedelta(days=30), 9, "nport-3"), T0 + timedelta(days=30))[1] == "new"
