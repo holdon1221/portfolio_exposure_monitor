@@ -617,3 +617,45 @@ def test_repurchase_agreements_are_cash():
     doc = DOC.replace(b"<totAssets>1010</totAssets>", b"<totAssets>1060</totAssets>")
     holdings = parse_nport(doc.replace(b"</invstOrSecs>", repo_row.encode() + b"</invstOrSecs>"))[1].holdings
     assert next(h for h in holdings if (h.raw_name or "").startswith("Repo")).kind == "cash"
+
+
+def test_regression_later_accession_with_identical_holdings_is_downloaded_once(tmp_path):
+    conn = connect(tmp_path / "s.db")
+    migrate(conn)
+    registry = {IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
+    assert asyncio.run(collect(conn, SecClient(AGENT, transport=transport([])), registry, lambda: NOW)) == \
+        {"stock:US:IVV": "new"}
+    newer = FEED.replace(b"26-100001", b"26-100002").replace(b"26100001", b"26100002") \
+        .replace(b"2026-11-25", b"2026-11-26")
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        if request.url.path == "/files/company_tickers_mf.json":
+            return httpx.Response(200, content=TICKERS)
+        if request.url.path == "/cgi-bin/browse-edgar":
+            return httpx.Response(200, content=newer)
+        if request.url.path == "/Archives/edgar/data/1100663/000175272426100002/primary_doc.xml":
+            return httpx.Response(200, content=DOC)
+        return httpx.Response(404)
+    client = SecClient(AGENT, transport=httpx.MockTransport(handler))
+    for _ in range(3):
+        assert asyncio.run(collect(conn, client, registry, lambda: NOW)) == {"stock:US:IVV": "unchanged"}
+    assert sum(1 for p in seen if p.endswith("primary_doc.xml")) == 1
+
+
+def test_regression_opposite_swaps_on_same_index_keep_long_and_short():
+    a = swap_item().replace("<identifiers></identifiers>", '<identifiers><isin value="US00000000Q1"/></identifiers>')
+    b = a.replace('floatingRtIndex="N/A"/><floatingPmntDesc curCd="USD" fixedOrFloating="Floating" '
+                  'floatingRtIndex="FEDL01"', 'floatingRtIndex="FEDL01"/><floatingPmntDesc curCd="USD" '
+                  'fixedOrFloating="Floating" floatingRtIndex="N/A"')
+    for order in ((a, b), (b, a)):
+        rows = parse_nport(DOC.replace(b"</invstOrSecs>", "".join(order).encode() + b"</invstOrSecs>"))[1].holdings
+        assert sorted(h.notional for h in rows if h.component_key.startswith("US00000000Q1")) == [D(-1600), D(1600)]
+
+
+@pytest.mark.parametrize("rate", ["UNKNOWN", "N.A.", "N.A", "TBD", "OTHER", "NONE", "NULL", "NA"])
+def test_regression_placeholder_financing_rates_stay_unmapped(rate):
+    doc = DOC.replace(b"</invstOrSecs>", swap_item("N/A", rate).encode() + b"</invstOrSecs>")
+    swap = next(h for h in parse_nport(doc)[1].holdings if "TRS" in (h.raw_name or ""))
+    assert swap.notional is None

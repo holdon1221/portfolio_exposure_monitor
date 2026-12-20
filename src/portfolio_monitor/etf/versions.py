@@ -213,7 +213,7 @@ def store_version(conn: sqlite3.Connection, etf: InstrumentKey, parsed: Parsed, 
                                 (etf_id, parsed.source_kind, parsed.origin, parsed.as_of_date.isoformat())).fetchone()
         if same_day is not None and same_day["sha256"] == digest:
             status = "failed: unchanged" if same_day["completeness"] == "failed" else "unchanged"
-            _retrieval(conn, etf_id, retrieved_at, parsed, digest, same_day["version_id"], status)
+            _retrieval(conn, etf_id, retrieved_at, parsed, digest, same_day["version_id"], status, source_url)
             return same_day["version_id"], status
         prior = conn.execute("""SELECT version_id, effective_at, effective_basis FROM etf_versions
                                 WHERE etf_id = ? AND source_kind = ? AND origin = ? AND as_of_date = ?
@@ -225,18 +225,19 @@ def store_version(conn: sqlite3.Connection, etf: InstrumentKey, parsed: Parsed, 
         else:
             timing = effective_time(parsed, sessions)
         if timing is None:
-            _retrieval(conn, etf_id, retrieved_at, parsed, digest, None, "deferred: no session calendar")
+            _retrieval(conn, etf_id, retrieved_at, parsed, digest, None, "deferred: no session calendar", source_url)
             return None, "deferred"
         multiple = parsed.multiple
         if multiple is None and parsed.source_kind == "index_proxy":
             meta = conn.execute("SELECT leverage FROM etf_metadata WHERE instrument_id = ?", (etf_id,)).fetchone()
             multiple = _dec(meta["leverage"]) if meta else None
-        last = conn.execute("""SELECT version_id FROM etf_versions WHERE etf_id = ? AND source_kind = ? AND
-                               origin = ? AND completeness != 'failed' AND as_of_date < ?
+        last = conn.execute("""SELECT version_id, parser_revision FROM etf_versions
+                               WHERE etf_id = ? AND source_kind = ? AND origin = ? AND completeness != 'failed'
+                                 AND as_of_date < ?
                                ORDER BY as_of_date DESC, recorded_at DESC, version_id DESC LIMIT 1""",
                             (etf_id, parsed.source_kind, parsed.origin, parsed.as_of_date.isoformat())).fetchone()
         meta = conn.execute("SELECT index_id FROM etf_metadata WHERE instrument_id = ?", (etf_id,)).fetchone()
-        previous = None if last is None else conn.execute(
+        previous = None if last is None or last["parser_revision"] != parsed.parser_revision else conn.execute(
             "SELECT COUNT(*) AS n FROM etf_holdings WHERE version_id = ? AND kind != 'cash'",
             (last["version_id"],)).fetchone()["n"]
         completeness, coverage, problems = validate(parsed, previous)
@@ -264,14 +265,14 @@ def store_version(conn: sqlite3.Connection, etf: InstrumentKey, parsed: Parsed, 
                      _text(h.market_value), _text(h.notional), h.raw_name, _text(h.price), h.currency,
                      _text(h.fx_rate)))
         status = "failed: " + "; ".join(problems) if problems else ("correction" if prior else "new")
-        _retrieval(conn, etf_id, retrieved_at, parsed, digest, version_id, status[:200])
+        _retrieval(conn, etf_id, retrieved_at, parsed, digest, version_id, status[:200], source_url)
     return version_id, status
 
 
-def _retrieval(conn, etf_id, retrieved_at, parsed, digest, version_id, status) -> None:
-    conn.execute("""INSERT INTO etf_retrievals (etf_id, retrieved_at, as_of_date, sha256, version_id, status)
-                    VALUES (?, ?, ?, ?, ?, ?)""",
-                 (etf_id, iso(retrieved_at), parsed.as_of_date.isoformat(), digest, version_id, status))
+def _retrieval(conn, etf_id, retrieved_at, parsed, digest, version_id, status, source_url) -> None:
+    conn.execute("""INSERT INTO etf_retrievals (etf_id, retrieved_at, as_of_date, sha256, version_id, status,
+                      source_url) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                 (etf_id, iso(retrieved_at), parsed.as_of_date.isoformat(), digest, version_id, status, source_url))
 
 
 def version_at(conn: sqlite3.Connection, etf: InstrumentKey, boundary: datetime,
