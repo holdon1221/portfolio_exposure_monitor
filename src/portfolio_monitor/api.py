@@ -253,6 +253,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                          "totals_pct": {"gross": payload["totals"]["gross_pct"], "net": payload["totals"]["net_pct"]},
                          "currencies": payload.get("currencies", {}), "fx_legs": payload.get("fx_legs", []),
                          "currency_complete": payload.get("currency_complete"),
+                         "cash_equivalents": payload["totals"].get("cash_equivalents"),
                          "etf_internal": {"cash": payload["totals"].get("etf_cash"),
                                           "unitemized": payload["totals"].get("etf_unitemized")},
                          "ratios_defined": payload.get("ratios_defined"), "coverage": payload["coverage"],
