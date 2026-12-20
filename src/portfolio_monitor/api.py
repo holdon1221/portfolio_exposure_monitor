@@ -21,11 +21,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from portfolio_monitor.auth import COOKIE_NAME, SESSION_SECONDS, LoginLimiter, Sessions, verify_password
-from portfolio_monitor.exposure.aggregate import DIMENSIONS
+from portfolio_monitor.exposure.aggregate import CATEGORY, DIMENSIONS, categories
 from portfolio_monitor.etf.rebalance import status_of
 from portfolio_monitor.etf.versions import version_at
 from portfolio_monitor.models import InstrumentKey, iso, minute_floor, parse_iso, utc_now
-from portfolio_monitor.ohlc import INTERVALS, bucket_end, bucket_start, build_bars
+from portfolio_monitor.ohlc import INTERVALS, bucket_start, build_bars
 from portfolio_monitor.storage.db import connect
 
 RESOLUTIONS = {"1m": 1, "5m": 5, "15m": 15, "1h": 60, "1d": 1440}
@@ -39,10 +39,11 @@ EARLIEST = datetime(2000, 1, 1).astimezone()
 LATEST = datetime(2100, 1, 1).astimezone()
 MAX_RANGE = timedelta(days=366)
 MAX_CALENDAR_RANGE = timedelta(days=3660)
-MAX_BARS = 1000
+MAX_BARS = 1500
+LOGOUT_MARKER = "pem_logout"
 ACCOUNT_KEY = r"^(\*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
 TOTAL_FIELDS = ("nav_krw", "usd_krw", "cash", "stablecoins", "long", "short", "net", "gross")
-LEVEL = "^(" + "|".join(DIMENSIONS) + ")$"
+LEVEL = "^(" + "|".join(DIMENSIONS + (CATEGORY,)) + ")$"
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
        "connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; "
        "frame-ancestors 'none'; form-action 'self'")
@@ -216,8 +217,11 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         finally:
             conn.close()
 
+    def signed_in(request: Request) -> bool:
+        return LOGOUT_MARKER not in request.cookies and sessions.valid(request.cookies.get(COOKIE_NAME))
+
     def user(request: Request) -> None:
-        if not sessions.valid(request.cookies.get(COOKIE_NAME)):
+        if not signed_in(request):
             raise HTTPException(401, "login required")
 
     def same_origin(request: Request) -> None:
@@ -240,9 +244,14 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         response = JSONResponse({"ok": True})
         response.set_cookie(COOKIE_NAME, sessions.issue(), max_age=SESSION_SECONDS, httponly=True, secure=True,
                             samesite="strict", path="/")
+        response.delete_cookie(LOGOUT_MARKER, path="/", secure=True, samesite="strict")
         return response
 
-    @app.post("/v1/logout", dependencies=[Depends(same_origin), Depends(user)])
+    @app.get("/v1/session")
+    def session(request: Request) -> dict:
+        return {"authenticated": signed_in(request)}
+
+    @app.post("/v1/logout", dependencies=[Depends(same_origin)])
     def logout() -> JSONResponse:
         response = JSONResponse({"ok": True})
         response.delete_cookie(COOKIE_NAME, path="/", secure=True, httponly=True, samesite="strict")
@@ -252,7 +261,9 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
     def latest(revision: Literal["latest", "timely"] = "latest", conn=Depends(db)) -> dict:
         row = _snapshot_row(conn, revision, None)
         payload = _payload(conn, row["snapshot_id"], "*")
-        return jsonable({**_envelope(row), "totals": {f: row[f] for f in TOTAL_FIELDS},
+        parts = [row["cash"], row["stablecoins"], payload["totals"].get("cash_equivalents", 0)]
+        cash_total = None if any(v is None for v in parts) else sum((Decimal(str(v)) for v in parts), Decimal(0))
+        return jsonable({**_envelope(row), "totals": {f: row[f] for f in TOTAL_FIELDS}, "cash_total": cash_total,
                          "totals_pct": {"gross": payload["totals"]["gross_pct"], "net": payload["totals"]["net_pct"]},
                          "cash_equivalents": payload["totals"].get("cash_equivalents"),
                          "etf_internal": {"cash": payload["totals"].get("etf_cash"),
@@ -294,16 +305,30 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         step = INTERVALS[interval]
         if b <= a or b - a > (MAX_RANGE if step and step < 1440 else MAX_CALENDAR_RANGE):
             raise HTTPException(400, "range must be positive and at most 366 days (3660 days for 1d and longer)")
-        a = bucket_start(a, interval)
-        b = bucket_end(bucket_start(b - timedelta(microseconds=1), interval), interval)
-        if step and (b - a) / timedelta(minutes=step) > MAX_BARS:
+        a, b = minute_floor(a), minute_floor(b)
+        if b <= a:
+            raise HTTPException(400, "range must cover at least one minute")
+        first, last = bucket_start(a, interval), bucket_start(b - timedelta(minutes=1), interval)
+        if step and (last - first) / timedelta(minutes=step) + 1 > MAX_BARS:
             raise HTTPException(400, f"too many bars; use a longer interval (max {MAX_BARS})")
-        rows = conn.execute("SELECT * FROM nav_history WHERE bucket >= ? AND bucket < ? ORDER BY bucket",
-                            (iso(a), iso(b))).fetchall()
+        conn.execute("BEGIN")
+        try:
+            common = _common(conn)
+            rows = conn.execute("SELECT * FROM nav_history WHERE bucket >= ? AND bucket < ? ORDER BY bucket",
+                                (iso(a), iso(b))).fetchall()
+            minutes = conn.execute("SELECT COUNT(DISTINCT minute) FROM portfolio_snapshots WHERE minute >= ? "
+                                   "AND minute < ?", (iso(a), iso(b))).fetchone()[0]
+            earliest = conn.execute("SELECT MIN(bucket) FROM nav_history").fetchone()[0]
+            gaps = [dict(r) for r in conn.execute(
+                """SELECT from_minute, to_minute, reason FROM collection_gaps WHERE to_minute >= ? AND from_minute < ?
+                   ORDER BY from_minute""", (iso(a), iso(b)))]
+        finally:
+            conn.execute("COMMIT")
         bars, omitted = build_bars(rows, interval, utc_now())
-        return jsonable({**_common(conn), "from": iso(a), "to": iso(b), "interval": interval,
+        return jsonable({**common, "from": iso(a), "to": iso(b), "interval": interval,
                          "last_bar_at": bars[-1]["last_at"] if bars else None, "bars": bars,
-                         "coarser_rows_omitted": omitted})
+                         "coarser_rows_omitted": omitted, "earliest": earliest, "gaps": gaps,
+                         "excluded_minutes": max(0, minutes - sum(r["samples"] for r in rows))})
 
     @app.get("/v1/exposures", dependencies=[Depends(user)])
     def exposures(level: str = Query("sector", pattern=LEVEL), account: str = Query("*", pattern=ACCOUNT_KEY),
@@ -311,7 +336,8 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                   measure: Literal["long", "short", "net", "gross"] = "gross", conn=Depends(db)) -> dict:
         row = _snapshot_row(conn, revision, _time(at, "at"))
         payload = _payload(conn, row["snapshot_id"], account)
-        buckets = payload.get("dimensions", {}).get(level, {})
+        dimensions = payload.get("dimensions", {})
+        buckets = categories(dimensions) if level == CATEGORY else dimensions.get(level, {})
         ordered = sorted(buckets.items(), key=lambda kv: abs(Decimal(str(kv[1][measure]))), reverse=True)
         shares, denominators = _shares(payload, buckets)
         return jsonable({**_envelope(row), "usd_krw": row["usd_krw"], "account": account, "level": level,
@@ -332,8 +358,8 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         for row in _bucketed(conn, a, b, step, revision):
             stored = conn.execute("SELECT payload FROM exposure_snapshots WHERE snapshot_id = ? AND account_key = ?",
                                   (row["snapshot_id"], account)).fetchone()
-            bucket = unpack_limited(stored["payload"], budget).get("dimensions", {}).get(level, {}).get(entity) \
-                if stored else None
+            dimensions = unpack_limited(stored["payload"], budget).get("dimensions", {}) if stored else {}
+            bucket = (categories(dimensions) if level == CATEGORY else dimensions.get(level, {})).get(entity)
             points.append({"as_of": row["minute"], "revision": row["revision"], "revision_kind": row["kind"],
                            "quality": row["nav_quality"], "completeness": row["completeness"],
                            "usd_krw": row["usd_krw"], "bucket": bucket})
