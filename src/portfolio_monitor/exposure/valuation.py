@@ -99,8 +99,8 @@ def _derivative_leaf(account: str, p: Position, market: Market,
     inst_type = p.extra.get("instType", p.instrument.kind.upper())
     family = str(spec.get("instFamily") or spec.get("uly") or p.instrument.symbol)
     underlying = _crypto_key(family.split("-")[0])
-    if inst_type == "OPTION":
-        return None, [f"option_exposure_unvalued:{p.position_key}"]
+    if inst_type != "SWAP":
+        return None, [f"unsupported_product:{p.position_key}"]
     try:
         size = p.quantity * num(spec["ctVal"], "ctVal") * num(spec["ctMult"], "ctMult")
     except (KeyError, ParseError):

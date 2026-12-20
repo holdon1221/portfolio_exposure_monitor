@@ -141,7 +141,7 @@ For a parent position with portfolio market value `V` (KRW) and an active versio
 
 ## 10. Exposure calculation
 
-Implements PRD section 6. Leaves carry signed KRW exposure, account, path and quality. Per dimension and entity: Long = sum of positive leaves, Short = sum of absolute negative leaves, Net = Long - Short, Gross = Long + Short, ratio = amount / NAV x 100, `null` when NAV <= 0 or when NAV is partial. Cash (account cash and ETF-internal cash) is excluded from risk Gross/Net and reported separately. Stablecoins are a spot asset class of their own (one entity per token): they are included in Gross/Net under `Stablecoins`, never merged into Cash, and also shown as their own total in the Overview. Capital allocation (by equity) is reported separately from risk exposure. Classification coverage = classified absolute exposure / total absolute exposure, with the denominator and unknown part shown, and marked partial when any account is missing.
+Implements PRD section 6. Leaves carry signed KRW exposure, account, path and quality. Per dimension and entity: Long = sum of positive leaves, Short = sum of absolute negative leaves, Net = Long - Short, Gross = Long + Short, ratio = amount / NAV x 100, `null` when NAV <= 0 or when NAV is partial. Cash (account cash and ETF-internal cash) is excluded from risk Gross/Net and reported separately. Stablecoins are an asset class of their own (one entity per token), never merged into fiat Cash; they are cash equivalents excluded from risk Gross/Net and shown as their own total in the Overview. Capital allocation (by equity) is reported separately from risk exposure. Classification coverage = classified absolute exposure / total absolute exposure, with the denominator and unknown part shown, and marked partial when any account is missing.
 
 Derivatives (OKX instrument metadata):
 
@@ -149,7 +149,7 @@ Derivatives (OKX instrument metadata):
 - Linear (`ctValCcy` = base coin): base quantity = contracts x ctVal x ctMult; exposure = base quantity x price (quote currency) x fx(quote -> KRW). For OKX swaps and futures `ctMult` is 1; the instrument value is read, not assumed.
 - Inverse (`ctValCcy` = USD or other fiat): face value = contracts x ctVal x ctMult in that currency; exposure = face value x fx(that currency -> KRW).
 - The computed notional is reconciled with the provider's `notionalUsd` when present; a difference above 0.5 % marks the leg `estimated` and raises a data alert.
-- Options: delta-adjusted exposure = provider delta in underlying units x price x fx, kept separate from contract notional; without provider greeks the option value is `Unknown data`.
+- Only OKX perpetual swaps are supported. Options and dated futures get no contract lookup or valuation; each such position is listed as unsupported and unvalued while the rest of the account is collected. A swap with a missing or invalid contract spec is unvalued on its own.
 - Leverage settings and margin are never used as notional.
 
 ### 10.1 NAV per provider (no double counting)

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import base64
 import hashlib
 import hmac
@@ -48,7 +47,6 @@ TIMEOUT_CODES = {"50004"}
 VALUATION_CCY = "USDT"
 DERIVATIVES = {"SWAP", "FUTURES", "OPTION"}
 SPEC_TTL = timedelta(hours=24)
-OPTION_SPEC_TIMEOUT = 5
 SPEC_FIELDS = ("ctVal", "ctMult", "ctValCcy", "ctType", "settleCcy", "uly", "instFamily")
 REL_TOLERANCE = Decimal("0.0005")
 ABS_TOLERANCE = Decimal("1")
@@ -72,26 +70,25 @@ FIAT = frozenset({
 })
 
 
-def _inst_family(inst_id: str) -> str:
-    parts = inst_id.split("-")
-    if len(parts) < 2:
-        raise ParseError("bad_inst_id")
-    return "-".join(parts[:2])
-
-
 def _close(a: Decimal, b: Decimal) -> bool:
     return abs(a - b) <= max(ABS_TOLERANCE, abs(b) * REL_TOLERANCE)
 
 
-def _valid_spec(inst_type: str, spec: dict | None) -> bool:
-    if not spec or not isinstance(spec.get("ctValCcy"), str) or not spec["ctValCcy"]:
+def _valid_swap_spec(spec: dict | None) -> bool:
+    if not spec or spec.get("ctType") not in ("linear", "inverse") or not isinstance(spec.get("ctValCcy"), str) \
+            or not spec["ctValCcy"] or (spec["ctType"] == "linear" and not isinstance(spec.get("settleCcy"), str)):
         return False
     try:
-        if num(spec.get("ctVal")) <= 0 or num(spec.get("ctMult")) <= 0:
-            return False
+        return num(spec.get("ctVal")) > 0 and num(spec.get("ctMult")) > 0
     except ParseError:
         return False
-    return inst_type == "OPTION" or spec.get("ctType") in ("linear", "inverse")
+
+
+def _imr(value) -> tuple[Decimal | None, bool]:
+    try:
+        return opt_num(value, "imr"), False
+    except ParseError:
+        return None, True
 
 
 class OkxAdapter:
@@ -152,16 +149,15 @@ class OkxAdapter:
             raise ParseError("unexpected_shape")
         return data, body
 
-    async def _specs_for(self, inst_type: str, family: str | None) -> dict[str, dict]:
-        cached = self._specs.get((inst_type, family))
+    async def _swap_specs(self) -> dict[str, dict]:
+        cached = self._specs.get("SWAP")
         if cached and self.clock() - cached[0] < SPEC_TTL:
             return cached[1]
-        params = {"instType": inst_type}
-        if family:
-            params["instFamily"] = family
-        data, _ = await self._get(INSTRUMENTS, params, signed=False)
-        specs = {item["instId"]: {k: item.get(k) for k in SPEC_FIELDS} for item in data}
-        self._specs[(inst_type, family)] = (self.clock(), specs)
+        data, _ = await self._get(INSTRUMENTS, {"instType": "SWAP"}, signed=False)
+        specs = {item["instId"]: {k: item.get(k) for k in SPEC_FIELDS} for item in data
+                 if isinstance(item.get("instId"), str)}
+        if specs:
+            self._specs["SWAP"] = (self.clock(), specs)
         return specs
 
     async def fetch(self, requested_at: datetime) -> AccountFetch:
@@ -177,25 +173,22 @@ class OkxAdapter:
             data, body = await self._get(path, params)
             results[name] = data
             raws.append(RawResponse(path, prune(body, RAW_KEEP, RAW_NUMERIC)))
-        specs = {}
+        specs, catalog, failure = {}, None, None
         for p in results["positions"]:
             inst_type = p["instType"]
-            if inst_type in DERIVATIVES:
-                family = _inst_family(p["instId"]) if inst_type == "OPTION" else None
-                if inst_type == "OPTION":
+            if inst_type in DERIVATIVES and inst_type != "SWAP":
+                specs[p["instId"]] = {"unsupported": inst_type}
+            elif inst_type == "SWAP":
+                if catalog is None and failure is None:
                     try:
-                        spec = (await asyncio.wait_for(self._specs_for(inst_type, family),
-                                                       OPTION_SPEC_TIMEOUT)).get(p["instId"])
-                    except (ProviderError, ParseError, httpx.HTTPError, TimeoutError, KeyError, TypeError,
-                            AttributeError) as exc:
-                        spec = {"unavailable": getattr(exc, "code", None) or type(exc).__name__}
-                else:
-                    spec = (await self._specs_for(inst_type, family)).get(p["instId"])
-                if not _valid_spec(inst_type, spec):
-                    self._specs.pop((inst_type, family), None)
-                    if inst_type != "OPTION":
-                        raise ParseError("missing_contract_spec")
-                    spec = spec if spec and spec.get("unavailable") else {"unavailable": "missing_contract_spec"}
+                        catalog = await self._swap_specs()
+                    except (ProviderError, ParseError, httpx.HTTPError) as exc:
+                        failure = getattr(exc, "code", None) or type(exc).__name__
+                spec = (catalog or {}).get(p["instId"])
+                if failure is not None:
+                    spec = {"unavailable": failure}
+                elif not _valid_swap_spec(spec):
+                    spec = {"unavailable": "missing_contract_spec"}
                 specs[p["instId"]] = spec
         received_at = self.clock()
         return self._build(results, specs, raws, requested_at, received_at)
@@ -315,7 +308,8 @@ class OkxAdapter:
                 "liab": p.get("liab"),
                 "liabCcy": p.get("liabCcy"),
                 "lever": p.get("lever"),
-                "imr": p.get("imr"),
+                "imr": _imr(p.get("imr"))[0],
+                "imr_invalid": _imr(p.get("imr"))[1],
                 "deltaBS": p.get("deltaBS"),
                 "deltaPA": p.get("deltaPA"),
                 "notionalUsd": p.get("notionalUsd"),

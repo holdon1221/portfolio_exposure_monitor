@@ -157,7 +157,7 @@ def test_position_signs_in_net_and_hedge_mode():
     assert by_key["pos:3"].quantity == Decimal("-2")
     assert by_key["pos:2"].instrument.symbol == by_key["pos:3"].instrument.symbol
     assert by_key["pos:2"].margin == Decimal("20") and by_key["pos:1"].margin is None
-    assert by_key["pos:1"].extra["imr"] == "30"
+    assert by_key["pos:1"].extra["imr"] == Decimal("30")
 
 
 def test_contract_specs_attached():
@@ -167,17 +167,9 @@ def test_contract_specs_attached():
     assert by_key["pos:1"].extra["spec"]["ctValCcy"] == "BTC"
     assert by_key["pos:4"].extra["spec"]["ctType"] == "inverse"
     assert by_key["pos:4"].extra["spec"]["ctVal"] == "100"
-    assert by_key["pos:5"].extra["spec"]["ctMult"] == "0.01"
-    assert by_key["pos:5"].extra["deltaBS"] == "0.004"
+    assert by_key["pos:5"].extra["spec"] == {"unsupported": "OPTION"}
     assert by_key["pos:6"].extra["balance_reflected"] is True
     assert by_key["pos:1"].extra["balance_reflected"] is False
-
-
-def test_option_specs_requested_by_family():
-    rec = Recorder()
-    run(make(rec))
-    option = [r for r in rec.requests if r.url.params.get("instType") == "OPTION"]
-    assert option and option[0].url.params["instFamily"] == "BTC-USD"
 
 
 def test_specs_are_cached_between_fetches():
@@ -185,7 +177,7 @@ def test_specs_are_cached_between_fetches():
     adapter = make(rec)
     run(adapter)
     run(adapter)
-    assert sum(r.url.path == "/api/v5/public/instruments" for r in rec.requests) == 2
+    assert sum(r.url.path == "/api/v5/public/instruments" for r in rec.requests) == 1
 
 
 def test_raw_payloads_are_redacted():
@@ -242,9 +234,11 @@ def test_details_must_be_a_list():
 def test_empty_spec_response_is_not_cached():
     rec = Recorder({"/api/v5/public/instruments": lambda r: httpx.Response(200, json=ok([]))})
     adapter = make(rec)
-    assert run(adapter).status is FetchStatus.PARSE_FAILED
+    fetch = run(adapter)
+    assert fetch.status is FetchStatus.OK
+    assert next(p for p in fetch.positions if p.position_key == "pos:1").extra["spec"]["unavailable"]
     del rec.overrides["/api/v5/public/instruments"]
-    assert run(adapter).status is FetchStatus.OK
+    assert next(p for p in run(adapter).positions if p.position_key == "pos:1").extra["spec"]["ctType"] == "linear"
 
 
 @pytest.mark.parametrize("response,status,code", [
@@ -328,11 +322,11 @@ def test_non_finite_numbers_are_parse_failures():
     assert fetch.status is FetchStatus.PARSE_FAILED and fetch.equity_reported is None
 
 
-def test_missing_contract_spec_fails_whole_fetch():
+def test_missing_contract_spec_keeps_the_account():
     rec = Recorder({"/api/v5/public/instruments": lambda r: httpx.Response(200, json=ok([]))})
     fetch = run(make(rec))
-    assert fetch.status is FetchStatus.PARSE_FAILED and fetch.error_code == "missing_contract_spec"
-    assert fetch.positions == []
+    assert fetch.status is FetchStatus.OK
+    assert all(p.extra["spec"].get("unavailable") for p in fetch.positions if p.extra.get("instType") == "SWAP")
 
 
 def test_spec_cache_is_replaced_after_ttl():
@@ -409,76 +403,42 @@ def test_numeric_raw_fields_drop_identifier_shaped_strings():
     assert raw.payload["data"][0]["ccy"] == "USDC"
 
 
-def test_regression_option_without_spec_keeps_the_rest_of_the_account():
-    def instruments(r):
-        kind = r.url.params["instType"]
-        return httpx.Response(200, json=ok([]) if kind == "OPTION" else INSTRUMENTS[kind])
-    fetch = run(make(Recorder({"/api/v5/public/instruments": instruments})))
-    assert fetch.status is FetchStatus.OK
-    option = next(p for p in fetch.positions if p.extra.get("instType") == "OPTION")
-    assert option.extra["spec"]["unavailable"] == "missing_contract_spec"
-    assert any(p.extra.get("instType") == "SWAP" for p in fetch.positions)
-
-
 def test_regression_cross_margin_keeps_requirement_separate_from_assigned_margin():
     fetch = run(make(Recorder({})))
     cross = next(p for p in fetch.positions if p.position_key == "pos:4")
     isolated = next(p for p in fetch.positions if p.position_key == "pos:2")
-    assert cross.margin is None and cross.extra["imr"] == "7"
+    assert cross.margin is None and cross.extra["imr"] == Decimal("7")
     assert isolated.margin == Decimal("20")
 
 
-def test_regression_option_catalog_error_keeps_the_rest_of_the_account():
+def test_regression_only_swaps_need_specs_and_bad_specs_stay_per_position():
+    seen = []
+
     def instruments(r):
         kind = r.url.params["instType"]
-        if kind == "OPTION":
-            return httpx.Response(200, json={"code": "51001", "msg": "Instrument ID does not exist", "data": []})
+        seen.append(kind)
+        if kind == "SWAP":
+            bad = json.loads(json.dumps(INSTRUMENTS["SWAP"]))
+            bad["data"].append({"instId": 5})
+            bad["data"][0]["ctVal"] = "NaN"
+            return httpx.Response(200, json=bad)
         return httpx.Response(200, json=INSTRUMENTS[kind])
     fetch = run(make(Recorder({"/api/v5/public/instruments": instruments})))
+    assert fetch.status is FetchStatus.OK and set(seen) == {"SWAP"} and seen.count("SWAP") == 1
+    by_type = {}
+    for p in fetch.positions:
+        by_type.setdefault(p.extra.get("instType"), []).append(p)
+    assert by_type["OPTION"][0].extra["spec"] == {"unsupported": "OPTION"}
+    swaps = {p.instrument.symbol: p.extra["spec"] for p in by_type["SWAP"]}
+    assert any(s.get("unavailable") for s in swaps.values()) and any(s.get("ctType") for s in swaps.values())
+
+
+@pytest.mark.parametrize("imr, expected, invalid", [("7", Decimal("7"), False), ("", None, False),
+                                                    ({"x": 1}, None, True), ("abc", None, True)])
+def test_regression_imr_is_parsed_without_failing_the_fetch(imr, expected, invalid):
+    positions = json.loads(json.dumps(FIXTURES["/api/v5/account/positions"]))
+    positions["data"][3]["imr"] = imr
+    fetch = run(make(Recorder({"/api/v5/account/positions": lambda r: httpx.Response(200, json=positions)})))
     assert fetch.status is FetchStatus.OK
-    assert any(p.extra.get("instType") == "OPTION" and p.extra["spec"].get("unavailable") for p in fetch.positions)
-
-
-@pytest.mark.parametrize("failure", ["timeout", "malformed"])
-def test_regression_option_catalog_failures_keep_the_account(failure):
-    def instruments(r):
-        kind = r.url.params["instType"]
-        if kind == "OPTION":
-            if failure == "timeout":
-                raise httpx.ReadTimeout("synthetic", request=r)
-            return httpx.Response(200, json=ok([{}]))
-        return httpx.Response(200, json=INSTRUMENTS[kind])
-    fetch = run(make(Recorder({"/api/v5/public/instruments": instruments})))
-    assert fetch.status is FetchStatus.OK
-    option = next(p for p in fetch.positions if p.extra.get("instType") == "OPTION")
-    assert option.extra["spec"].get("unavailable")
-    assert any(p.extra.get("instType") == "SWAP" and p.extra["spec"].get("ctType") for p in fetch.positions)
-
-
-def test_regression_slow_option_catalog_and_malformed_option_spec_keep_the_account(monkeypatch):
-    import portfolio_monitor.adapters.okx as okx_module
-    monkeypatch.setattr(okx_module, "OPTION_SPEC_TIMEOUT", 0.05)
-
-    rec = Recorder({})
-
-    async def handler(request):
-        if request.url.path == "/api/v5/public/instruments" and request.url.params["instType"] == "OPTION":
-            await asyncio.sleep(1)
-        return rec(request)
-    adapter = OkxAdapter(ACC, CREDS, transport=httpx.MockTransport(handler), clock=lambda: NOW, nav_confirmed=True)
-    fetch = run(adapter)
-    assert fetch.status is FetchStatus.OK
-    assert next(p for p in fetch.positions if p.extra.get("instType") == "OPTION").extra["spec"]["unavailable"]
-    bad = json.loads(json.dumps(INSTRUMENTS["OPTION"]))
-    bad["data"][0]["ctValCcy"] = ["BTC"]
-    fetch = run(make(Recorder({"/api/v5/public/instruments": lambda r: httpx.Response(
-        200, json=bad if r.url.params["instType"] == "OPTION" else INSTRUMENTS[r.url.params["instType"]])})))
-    assert next(p for p in fetch.positions if p.extra.get("instType") == "OPTION").extra["spec"]["unavailable"]
-
-
-def test_regression_malformed_swap_catalog_still_fails_the_fetch():
-    bad = json.loads(json.dumps(INSTRUMENTS["SWAP"]))
-    bad["data"].append({"ctVal": "1"})
-    fetch = run(make(Recorder({"/api/v5/public/instruments": lambda r: httpx.Response(
-        200, json=bad if r.url.params["instType"] == "SWAP" else INSTRUMENTS[r.url.params["instType"]])})))
-    assert fetch.status is FetchStatus.PARSE_FAILED
+    cross = next(p for p in fetch.positions if p.position_key == "pos:4")
+    assert cross.margin is None and cross.extra["imr"] == expected and cross.extra.get("imr_invalid", False) is invalid
