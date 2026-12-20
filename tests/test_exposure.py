@@ -11,6 +11,7 @@ from portfolio_monitor.exposure.lookthrough import (
     Classification,
     Component,
     Composition,
+    Leaf,
     expand,
 )
 from portfolio_monitor.exposure.valuation import Market, Quote, value_account
@@ -149,23 +150,15 @@ def test_hedge_mode_legs_keep_signs():
                                                                       D(4_200_000))
 
 
-def test_option_uses_provider_delta_or_is_unvalued():
-    spec = {"ctVal": "1", "ctMult": "0.01", "ctValCcy": "BTC", "ctType": "", "instFamily": "BTC-USD"}
+def test_direct_options_are_listed_but_exposure_is_unvalued():
     opt = Position("pos:opt", K("option", "OKX", "BTC-USD-261225-120000-C"), D(-1), "BTC", D("0.01"),
                    extra={"instType": "OPTION", "spec": {}, "deltaBS": "-600", "deltaPA": "-0.004"})
     m = market()
     m.prices[BTC] = Quote(D(100_000), "USDT", "live")
     result = value_account(fetch([opt]), m, classify, compose)
-    assert [(leaf.entity, leaf.exposure) for leaf in result.leaves] == [("BTC", D(-840_000))]
-    coin_only = Position("pos:opt", opt.instrument, D(-1), "BTC", None, extra=dict(opt.extra, deltaBS=None))
-    result = value_account(fetch([coin_only]), m, classify, compose)
-    assert [(leaf.entity, leaf.exposure) for leaf in result.leaves] == [("BTC", D(-600_000))]
-    nodelta = Position("pos:opt", opt.instrument, D(1), "BTC", D("0.01"),
-                       extra=dict(opt.extra, deltaBS=None, deltaPA=None))
-    result = value_account(fetch([nodelta]), m, classify, compose)
     assert result.leaves == [] and result.unvalued == ["pos:opt"]
-    agg = aggregate(result.leaves, D(1), True, result.unvalued)
-    assert agg["coverage"]["partial"] is True and agg["coverage"]["unvalued_positions"] == 1
+    assert result.flags == ["option_exposure_unvalued:pos:opt"]
+    assert result.derivatives[0]["type"] == "OPTION" and result.derivatives[0]["notional_krw"] is None
 
 
 def test_missing_contract_spec_is_unvalued_not_zero():
@@ -334,15 +327,15 @@ def test_valuation_falls_back_when_quantity_or_fx_missing():
     assert result.leaves[0].exposure == D(200)
 
 
-def test_cash_excluded_stablecoins_included():
+def test_cash_and_stablecoins_are_outside_risk_exposure():
     usdt = Position("trading:USDT", USDT, D(1000), "USDT")
     result = value_account(fetch([usdt], cash={"KRW": D(5_000_000)}), Market({}, {"KRW": ONE, "USDT": D(1500)}),
                            classify, compose)
     agg = aggregate(result.leaves, result.nav_krw, True)
     assert result.nav_krw == D(6_500_000)
-    assert agg["totals"]["gross"] == D(1_500_000) and agg["totals"]["stablecoins"] == D(1_500_000)
-    assert agg["totals"]["cash"] == D(5_000_000)
-    assert agg["dimensions"]["asset_class"] == {"Stablecoins": agg["dimensions"]["asset_class"]["Stablecoins"]}
+    assert agg["totals"]["gross"] == 0 and agg["totals"]["stablecoins"] == D(1_500_000)
+    assert agg["totals"]["cash"] == D(5_000_000) and agg["cash_and_equivalents"] == D(6_500_000)
+    assert agg["dimensions"]["asset_class"] == {} and agg["effective_leverage"] == 0
 
 
 def test_unpriced_position_is_unvalued_and_nav_unknown():
@@ -423,13 +416,6 @@ def test_index_approximation_drifts_with_component_returns():
     assert sorted((leaf.entity, leaf.exposure) for leaf in out.leaves) == [("X Corp", D(1200)), ("Y Corp", D(800))]
 
 
-def test_option_coin_delta_used_when_usd_fx_missing():
-    opt = Position("pos:opt", K("option", "OKX", "BTC-USD-261225-120000-C"), D(-1), "BTC", None,
-                   extra={"instType": "OPTION", "spec": {}, "deltaBS": "-600", "deltaPA": "-0.004"})
-    m = Market({BTC: Quote(D(100_000), "USDT", "live")}, {"USDT": D(1500)})
-    result = value_account(fetch([opt]), m, classify, compose)
-    assert [leaf.exposure for leaf in result.leaves] == [D(-600_000)]
-
 
 def test_index_return_fallback_uses_effective_returns():
     comps = {A: Composition("index_proxy", (Component(X, "security", D("0.5"), D("1.2"), corporate_action=True),
@@ -447,3 +433,38 @@ def test_unitemized_balances_are_non_risk_and_not_cash():
     assert agg["totals"]["etf_unitemized"] == D(-126) and agg["totals"]["etf_cash"] == D(0)
     assert agg["totals"]["gross"] == D(1126) and out.residuals == []
     assert "Unitemized balance (ETF-internal)" not in agg["dimensions"]["asset_class"]
+
+
+def test_futures_rows_keep_margin_and_only_isolated_positions_get_position_leverage():
+    from dataclasses import replace
+    m = market()
+    isolated = replace(eth_swap("5"), margin=D("500"), upnl=D("12"),
+                       extra=dict(eth_swap("5").extra, mgnMode="isolated", lever="10"))
+    cross = replace(eth_swap("-3", key="pos:eth2", notional="1285.71"), margin=D("100"),
+                    extra=dict(eth_swap("-3").extra, mgnMode="cross", lever="20"))
+    result = value_account(fetch([isolated, cross]), m, classify, compose)
+    rows = {d["position"]: d for d in result.derivatives}
+    long_row, short_row = rows["pos:eth"], rows["pos:eth2"]
+    assert long_row["side"] == "long" and short_row["side"] == "short"
+    assert long_row["margin_krw"] == D(750_000) and long_row["configured_leverage"] == "10"
+    assert long_row["position_leverage"] == abs(long_row["notional_krw"]) / D(750_000)
+    assert short_row["position_leverage"] is None and short_row["margin_mode"] == "cross"
+    agg = aggregate(result.leaves, D(1_000_000), True, [], result.derivatives)
+    assert agg["futures_gross"] == abs(long_row["notional_krw"]) + abs(short_row["notional_krw"])
+    assert agg["totals"]["gross"] == agg["futures_gross"]
+
+
+def test_effective_leverage_uses_gross_without_netting_and_needs_valid_nav():
+    leaves = [Leaf("a", "X", Classification("Equity", "Health Care", entity="X"), D(600), "exact", ("X",)),
+              Leaf("a", "X2", Classification("Equity", "Health Care", entity="X"), D(-400), "exact", ("X2",))]
+    agg = aggregate(leaves, D(500), True)
+    t = agg["totals"]
+    assert (t["long"], t["short"], t["gross"], t["net"], agg["effective_leverage"]) == \
+        (D(600), D(400), D(1000), D(200), D(2))
+    assert aggregate(leaves, D(0), True)["effective_leverage"] is None
+    assert aggregate(leaves, D(500), False)["effective_leverage"] is None
+
+
+def test_usdg_is_a_stablecoin():
+    from portfolio_monitor.classification.resolver import rule_classification
+    assert rule_classification(K("asset", "CRYPTO", "USDG")).asset_class == "Stablecoins"

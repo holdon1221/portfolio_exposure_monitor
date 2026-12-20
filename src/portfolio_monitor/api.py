@@ -251,6 +251,9 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         payload = _payload(conn, row["snapshot_id"], "*")
         return jsonable({**_envelope(row), "totals": {f: row[f] for f in TOTAL_FIELDS},
                          "totals_pct": {"gross": payload["totals"]["gross_pct"], "net": payload["totals"]["net_pct"]},
+                         "effective_leverage": payload.get("effective_leverage"),
+                         "cash_and_equivalents": payload.get("cash_and_equivalents"),
+                         "futures_gross": payload.get("futures_gross"),
                          "etf_internal": {"cash": payload["totals"].get("etf_cash"),
                                           "unitemized": payload["totals"].get("etf_unitemized")},
                          "ratios_defined": payload.get("ratios_defined"), "coverage": payload["coverage"],
@@ -295,6 +298,8 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                          "measure": measure, "denominators": denominators,
                          "status": payload.get("status"), "totals": payload.get("totals"),
                          "coverage": payload.get("coverage"), "ratios_defined": payload.get("ratios_defined"),
+                         "effective_leverage": payload.get("effective_leverage"),
+                         "derivatives": payload.get("derivatives", []),
                          "buckets": [{"key": k, "value": v[measure], **v, "share_of_gross_pct": shares[k]}
                                      for k, v in ordered]})
 

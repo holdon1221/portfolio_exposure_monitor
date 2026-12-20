@@ -50,6 +50,7 @@ class AccountValuation:
     residuals: list[tuple[tuple[str, ...], Decimal]] = field(default_factory=list)
     unvalued: list[str] = field(default_factory=list)
     flags: list[str] = field(default_factory=list)
+    derivatives: list[dict] = field(default_factory=list)
 
 
 def _crypto_key(code: str) -> InstrumentKey:
@@ -98,20 +99,7 @@ def _derivative_leaf(account: str, p: Position, market: Market,
     family = str(spec.get("instFamily") or spec.get("uly") or p.instrument.symbol)
     underlying = _crypto_key(family.split("-")[0])
     if inst_type == "OPTION":
-        delta_usd, delta_coin = p.extra.get("deltaBS"), p.extra.get("deltaPA")
-        exposure = None
-        try:
-            if delta_usd not in (None, ""):
-                exposure = market.to_krw(num(delta_usd, "deltaBS"), "USD")
-            if exposure is None and delta_coin not in (None, "") and underlying in market.prices:
-                quote = market.prices[underlying]
-                exposure = market.to_krw(num(delta_coin, "deltaPA") * quote.price, quote.currency)
-        except ParseError:
-            exposure = None
-        if exposure is None:
-            return None, [f"option_without_delta:{p.position_key}"]
-        return classified_leaf(account, underlying, classify(underlying), exposure, "estimated",
-                               (p.instrument.symbol,)), []
+        return None, [f"option_exposure_unvalued:{p.position_key}"]
     try:
         size = p.quantity * num(spec["ctVal"], "ctVal") * num(spec["ctMult"], "ctMult")
     except (KeyError, ParseError):
@@ -143,6 +131,18 @@ def _derivative_leaf(account: str, p: Position, market: Market,
     return classified_leaf(account, underlying, classify(underlying), exposure, quality, (p.instrument.symbol,)), flags
 
 
+def _derivative_row(p: Position, leaf: Leaf | None, market: Market) -> dict:
+    notional = leaf.exposure if leaf is not None else None
+    margin = market.to_krw(p.margin, p.currency) if p.margin is not None and p.currency else None
+    isolated = p.extra.get("mgnMode") == "isolated"
+    return {"position": p.position_key, "type": p.extra.get("instType", p.instrument.kind.upper()),
+            "side": None if notional is None or notional == 0 else ("long" if notional > 0 else "short"),
+            "notional_krw": notional, "configured_leverage": p.extra.get("lever"), "margin": p.margin,
+            "margin_currency": p.currency, "margin_krw": margin, "margin_mode": p.extra.get("mgnMode"),
+            "upnl": p.upnl, "position_leverage": abs(notional) / margin
+            if isolated and notional is not None and margin is not None and margin > 0 else None}
+
+
 def value_account(fetch: AccountFetch, market: Market, classify: Callable[[InstrumentKey], Classification | None],
                   compose: Callable[[InstrumentKey], Composition | None]) -> AccountValuation:
     account = fetch.account_id
@@ -170,6 +170,7 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
         if p.instrument.kind in DERIVATIVES:
             leaf, flags = _derivative_leaf(account, p, market, classify)
             result.flags.extend(flags)
+            result.derivatives.append(_derivative_row(p, leaf, market))
             if leaf is None:
                 result.unvalued.append(p.position_key)
             else:
