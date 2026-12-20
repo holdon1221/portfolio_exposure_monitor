@@ -33,7 +33,7 @@ const KO_LABELS = {
   "GLOBAL": "글로벌",
   "EM": "신흥국",
   "Information Technology": "정보기술",
-  "Semiconductors & Equipment": "반도체·장비",
+  "Semiconductors & Equipment": "반도체",
   "Semiconductors": "반도체",
   "Semiconductor Devices": "반도체",
   "Logic & Processors": "로직·프로세서",
