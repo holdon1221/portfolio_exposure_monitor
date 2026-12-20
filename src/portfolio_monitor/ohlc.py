@@ -31,6 +31,33 @@ def bucket_end(start: datetime, interval: str) -> datetime:
     return start + timedelta(minutes=INTERVALS[interval])
 
 
+def _usd(r) -> tuple[Decimal, Decimal, Decimal, Decimal, int] | None:
+    if r["span_minutes"] == 1:
+        try:
+            rate = Decimal(r["usd_krw"]) if r["usd_krw"] is not None else None
+        except ArithmeticError:
+            return None
+        if rate is None or not rate.is_finite() or rate <= 0:
+            return None
+        value = Decimal(r["close"]) / rate
+        return value, value, value, value, 1
+    if r["usd_samples"] and r["usd_open"] is not None:
+        return (Decimal(r["usd_open"]), Decimal(r["usd_high"]), Decimal(r["usd_low"]), Decimal(r["usd_close"]),
+                r["usd_samples"])
+    return None
+
+
+def _merge_usd(bar: dict, usd) -> None:
+    if usd is None:
+        return
+    current = bar["usd"]
+    if current is None:
+        bar["usd"] = {"open": usd[0], "high": usd[1], "low": usd[2], "close": usd[3], "samples": usd[4]}
+        return
+    current["high"], current["low"] = max(current["high"], usd[1]), min(current["low"], usd[2])
+    current["close"], current["samples"] = usd[3], current["samples"] + usd[4]
+
+
 def build_bars(rows, interval: str, now: datetime) -> tuple[list[dict], int]:
     bars: dict[datetime, dict] = {}
     omitted = 0
@@ -46,10 +73,12 @@ def build_bars(rows, interval: str, now: datetime) -> tuple[list[dict], int]:
             bars[start] = {"start": iso(start), "end": iso(end), "open": Decimal(r["open"]), "high": high,
                            "low": low, "close": Decimal(r["close"]), "first_at": r["first_at"],
                            "last_at": r["last_at"], "samples": r["samples"], "quality": r["quality"],
-                           "closed": now >= end}
+                           "closed": now >= end, "usd": None}
+            _merge_usd(bars[start], _usd(r))
             continue
         bar["high"], bar["low"] = max(bar["high"], high), min(bar["low"], low)
         bar["close"], bar["last_at"] = Decimal(r["close"]), r["last_at"]
         bar["samples"] += r["samples"]
         bar["quality"] = max(bar["quality"], r["quality"], key=HISTORY_QUALITY.index)
+        _merge_usd(bar, _usd(r))
     return list(bars.values()), omitted

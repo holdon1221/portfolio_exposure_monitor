@@ -314,6 +314,10 @@ def test_nav_history_follows_the_latest_revision_and_skips_partial_nav(conn):
     repo.write_portfolio_revision(conn, T0, "late", T0, T0, T0, totals(nav_quality="partial"),
                                   [("run", "a"), ("run", "d")], {"*": {}}, "v1")
     assert conn.execute("SELECT COUNT(*) FROM nav_history").fetchone()[0] == 0
+    T2 = T0 + timedelta(minutes=2)
+    repo.write_portfolio_revision(conn, T2, "timely", T2, T2, T2, totals(nav_krw=Decimal("0"), usd_krw=Decimal(1400)),
+                                  [("run", "e")], {"*": {}}, "v1")
+    assert conn.execute("SELECT COUNT(*) FROM nav_history").fetchone()[0] == 0
 
 
 def test_nav_history_migration_backfills_latest_complete_minutes(tmp_path):
@@ -327,7 +331,8 @@ def test_nav_history_migration_backfills_latest_complete_minutes(tmp_path):
     for minute, rev, nav, quality in (("2026-12-01T00:00:00.000000Z", 0, "100", "exact"),
                                       ("2026-12-01T00:00:00.000000Z", 1, "110", "proxy"),
                                       ("2026-12-01T00:01:00.000000Z", 0, "50", "partial"),
-                                      ("2026-12-01T00:02:00.000000Z", 0, None, "exact")):
+                                      ("2026-12-01T00:02:00.000000Z", 0, None, "exact"),
+                                      ("2026-12-01T00:03:00.000000Z", 0, "0.00", "exact")):
         c.execute("""INSERT INTO portfolio_snapshots (minute, revision, kind, valuation_at, knowledge_at, computed_at,
                      inputs_sha256, nav_krw, nav_quality, completeness, missing_accounts, stale_sources,
                      calculation_version) VALUES (?, ?, ?, ?, ?, ?, 'x', ?, ?, 'partial', '[]', '[]', 'v')""",

@@ -337,10 +337,13 @@ async function holdings() {
   }
 }
 
-function drawCandles(id, data, rate) {
+function drawCandles(id, data) {
   const c = chart(id);
   if (!c) return;
-  const bars = data.bars;
+  const usd = state.currency === "USD";
+  const rate = usd ? "1" : null;
+  const bars = data.bars.map((b) => (usd ? (b.usd ? { ...b, ...b.usd, krw_samples: b.samples } : null) : b))
+    .filter((b) => b);
   const value = (v) => convert(v, rate);
   const ohlc = bars.map((b) => {
     const item = { value: [b.start, value(b.open), value(b.close), value(b.low), value(b.high)] };
@@ -358,7 +361,7 @@ function drawCandles(id, data, rate) {
       },
     },
     xAxis: { type: "time" }, yAxis: { type: "value", scale: true },
-    series: [{ name: "NAV", type: "candlestick", encode: { x: 0, y: [1, 2, 3, 4] }, data: ohlc,
+    series: [{ name: "NAV", type: "candlestick", large: false, encode: { x: 0, y: [1, 2, 3, 4] }, data: ohlc,
       itemStyle: { color: "#d63b3b", color0: "#2f6fdb", borderColor: "#d63b3b", borderColor0: "#2f6fdb" } }],
   }, true);
 }
@@ -367,15 +370,17 @@ async function history() {
   const days = Number($("range").value);
   const end = new Date();
   const start = new Date(end.getTime() - days * 86400000);
-  const auto = days <= 1 ? "5m" : days <= 7 ? "1h" : days <= 30 ? "4h" : days <= 365 ? "1d" : "1w";
+  const auto = days < 1 ? "1m" : days <= 1 ? "5m" : days <= 7 ? "1h" : days <= 30 ? "4h" : days <= 365 ? "1d" : "1w";
   const interval = $("interval").value === "auto" ? auto : $("interval").value;
   const data = await api(`/v1/portfolio/ohlc?from=${start.toISOString()}&to=${end.toISOString()}&interval=${interval}`);
-  drawCandles("history-chart", data, state.latest.totals.usd_krw);
+  drawCandles("history-chart", data);
   const since = new Date(Math.max(start.getTime(), end.getTime() - 365 * 86400000));
   const hist = await api(`/v1/portfolio/history?from=${since.toISOString()}&to=${end.toISOString()}&resolution=1d`);
   const open = data.bars.filter((b) => !b.closed).length;
+  const noRate = state.currency === "USD" ? data.bars.filter((b) => !b.usd).length : 0;
   $("history-notes").replaceChildren(
     el("p", { class: "muted" }, `UTC 기준 ${interval} 봉 ${data.bars.length}개 (진행 중 ${open}개, 점선) · 부분 NAV 분은 제외 · 빈 구간은 채우지 않음`
+      + (noRate ? ` · 분별 환율이 없어 USD 봉 ${noRate}개 제외` : "")
       + (data.coarser_rows_omitted ? ` · 5분으로 압축된 구간 ${data.coarser_rows_omitted}개는 1분 봉에서 제외` : "")),
     el("p", { class: "muted" }, hist.cash_flows_complete
       ? "현금흐름 조정 수익률/MDD를 계산할 수 있습니다."
