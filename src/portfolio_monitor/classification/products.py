@@ -5,7 +5,7 @@ import json
 import re
 import tomllib
 import sqlite3
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -36,11 +36,12 @@ class Product:
     digest: str
     entry: str
     recorded_at: datetime | None = None
+    version_id: int | None = None
 
     @property
     def ref(self) -> str:
-        recorded = f"@{iso(self.recorded_at)}" if self.recorded_at else ""
-        return f"{self.key.kind}:{self.key.venue}:{self.key.symbol}@{self.document_date}#{self.digest[:16]}{recorded}"
+        version = f"#v{self.version_id}" if self.version_id is not None else ""
+        return f"{self.key.kind}:{self.key.venue}:{self.key.symbol}@{self.document_date}#{self.digest[:16]}{version}"
 
 
 def maturity_bucket(years: Decimal, bounds: tuple[Decimal, Decimal, Decimal] = DEFAULT_BOUNDS) -> str:
@@ -139,14 +140,19 @@ def _product(taxonomy: Taxonomy, item: dict, bounds: tuple[Decimal, Decimal, Dec
         if cash_kind not in CASH_KINDS or levels or multiple != 1:
             raise TaxonomyError("cash-equivalent products need a cash_kind and no leverage")
         cls = Classification(CASH_EQUIVALENT, entity=cash_kind)
-    entry = json.dumps([item, [str(b) for b in bounds]], sort_keys=True, default=str)
+    digest = hashlib.sha256(json.dumps([item, [str(b) for b in bounds]], sort_keys=True, default=str).encode())
+    entry = json.dumps({"type": kind_type, "multiple": str(multiple), "classification": asdict(cls),
+                        "document": document, "document_date": document_date}, sort_keys=True)
     return Product(InstrumentKey(kind, venue, symbol), kind_type, multiple, cls, document, document_date,
-                   hashlib.sha256(entry.encode()).hexdigest(), entry)
+                   digest.hexdigest(), entry)
 
 
 def load_products(taxonomy: Taxonomy, path: Path) -> dict[InstrumentKey, Product]:
-    with path.open("rb") as fh:
-        data = tomllib.load(fh)
+    return load_products_text(taxonomy, path.read_bytes().decode())
+
+
+def load_products_text(taxonomy: Taxonomy, text: str) -> dict[InstrumentKey, Product]:
+    data = tomllib.loads(text)
     entries = data.get("product", [])
     if set(data) - {"product", "bond_maturity"} or not isinstance(entries, list) \
             or not all(isinstance(e, dict) for e in entries):
@@ -183,28 +189,31 @@ def record_products(conn: sqlite3.Connection, products: dict[InstrumentKey, Prod
 
 
 class ProductLookup:
-    def __init__(self, conn: sqlite3.Connection, taxonomy: Taxonomy, knowledge: datetime):
+    def __init__(self, conn: sqlite3.Connection, knowledge: datetime):
         self.products: dict[InstrumentKey, Product] = {}
-        self.removed: dict[InstrumentKey, datetime] = {}
+        self.removed: dict[InstrumentKey, tuple[datetime, int]] = {}
         self.used: set[str] = set()
         self.recorded: datetime | None = None
         self.failed: list[str] = []
         rows = conn.execute(
-            """SELECT instrument_key, recorded_at, entry FROM product_versions v WHERE version_id = (
+            """SELECT instrument_key, recorded_at, entry, version_id, digest FROM product_versions v WHERE version_id = (
                  SELECT version_id FROM product_versions WHERE instrument_key = v.instrument_key AND recorded_at <= ?
                  ORDER BY recorded_at DESC, version_id DESC LIMIT 1)""", (iso(knowledge),)).fetchall()
-        for key, recorded, entry in rows:
+        for key, recorded, entry, version_id, digest in rows:
+            kind, venue, symbol = key.split(":", 2)
+            instrument = InstrumentKey(kind, venue, symbol)
             if entry is None:
-                kind, venue, symbol = key.split(":", 2)
-                self.removed[InstrumentKey(kind, venue, symbol)] = parse_iso(recorded)
+                self.removed[instrument] = (parse_iso(recorded), version_id)
                 continue
             try:
-                item, bounds = json.loads(entry)
-                product = _product(taxonomy, item, tuple(Decimal(b) for b in bounds))
-            except (TaxonomyError, ValueError, TypeError, ArithmeticError):
+                stored = json.loads(entry)
+                product = Product(instrument, stored["type"], Decimal(stored["multiple"]),
+                                  Classification(**stored["classification"]), stored["document"],
+                                  stored["document_date"], digest, entry, parse_iso(recorded), version_id)
+            except (ValueError, TypeError, KeyError, ArithmeticError):
                 self.failed.append(key)
                 continue
-            self.products[product.key] = replace(product, recorded_at=parse_iso(recorded))
+            self.products[instrument] = product
 
     def _note(self, ref: str, recorded: datetime) -> None:
         self.used.add(ref)
@@ -215,5 +224,6 @@ class ProductLookup:
         if product is not None:
             self._note(product.ref, product.recorded_at)
         elif key in self.removed:
-            self._note(f"{_key_text(key)}@removed:{iso(self.removed[key])}", self.removed[key])
+            recorded, version_id = self.removed[key]
+            self._note(f"{_key_text(key)}@removed#v{version_id}", recorded)
         return product

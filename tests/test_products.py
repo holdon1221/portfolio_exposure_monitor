@@ -229,11 +229,11 @@ def test_regression_product_history_resolves_the_revision_known_at_each_cutoff(t
     f.write_text("")
     record_products(conn, load_products(TAX, f), t0 + timedelta(hours=2))
     key = K("stock", "US", "S")
-    assert ProductLookup(conn, TAX, t0 - timedelta(seconds=1))(key) is None
-    early = ProductLookup(conn, TAX, t0 + timedelta(minutes=30))
+    assert ProductLookup(conn, t0 - timedelta(seconds=1))(key) is None
+    early = ProductLookup(conn, t0 + timedelta(minutes=30))
     assert early(key).multiple == 2 and early.recorded == t0
-    assert ProductLookup(conn, TAX, t0 + timedelta(hours=1))(key).multiple == -2
-    assert ProductLookup(conn, TAX, t0 + timedelta(hours=3))(key) is None
+    assert ProductLookup(conn, t0 + timedelta(hours=1))(key).multiple == -2
+    assert ProductLookup(conn, t0 + timedelta(hours=3))(key) is None
     assert conn.execute("SELECT COUNT(*) FROM product_versions").fetchone()[0] == 3
     with pytest.raises(sqlite3.DatabaseError):
         conn.execute("UPDATE product_versions SET digest = 'x'")
@@ -261,7 +261,7 @@ def test_regression_snapshot_knowledge_includes_product_revision_time(tmp_path):
     boundary = minute + timedelta(seconds=50)
     snap = compute_snapshot(conn, [account], QuoteBook(), minute, boundary, minute + timedelta(minutes=5),
                             lambda k: None, timedelta(minutes=2), timedelta(minutes=10),
-                            lambda knowledge: ProductLookup(conn, TAX, knowledge))
+                            lambda knowledge: ProductLookup(conn, knowledge))
     assert snap.exposures["*"]["totals"]["gross"] == D(2000)
     assert any(kind == "product" for kind, _ in snap.inputs)
     assert snap.knowledge_used >= minute + timedelta(seconds=40)
@@ -310,7 +310,7 @@ def test_regression_removal_enters_snapshot_inputs_and_knowledge(tmp_path):
     def run(knowledge):
         return compute_snapshot(conn, [account], QuoteBook(), minute, boundary, knowledge, lambda k: None,
                                 timedelta(minutes=2), timedelta(minutes=10),
-                                lambda at: ProductLookup(conn, TAX, at))
+                                lambda at: ProductLookup(conn, at))
     before = run(minute + timedelta(seconds=40))
     after = run(minute + timedelta(minutes=5))
     assert before.exposures["*"]["totals"]["gross"] == D(2000)
@@ -332,13 +332,13 @@ def test_regression_lookup_orders_by_recorded_time_and_refs_carry_it(tmp_path):
     conn.execute("INSERT INTO product_versions (instrument_key, recorded_at, digest, entry) VALUES (?, ?, NULL, NULL)",
                  ("stock:US:S", iso(t + timedelta(seconds=1))))
     key = K("stock", "US", "S")
-    assert ProductLookup(conn, TAX, t + timedelta(seconds=2))(key).multiple == 3
+    assert ProductLookup(conn, t + timedelta(seconds=2))(key).multiple == 3
     f.write_text("")
     record_products(conn, load_products(TAX, f), t + timedelta(seconds=3))
     f.write_text(product("S", 'type = "single_sector"\nmultiple = "3"\nsector = "Health Care"'))
     record_products(conn, load_products(TAX, f), t + timedelta(seconds=4))
-    first = ProductLookup(conn, TAX, t + timedelta(seconds=2))(key).ref
-    second = ProductLookup(conn, TAX, t + timedelta(seconds=5))(key).ref
+    first = ProductLookup(conn, t + timedelta(seconds=2))(key).ref
+    second = ProductLookup(conn, t + timedelta(seconds=5))(key).ref
     assert first != second
 
 
@@ -382,3 +382,75 @@ def test_regression_stored_history_is_used_without_a_file_and_content_changes_ar
                         "AND resolved_at IS NULL").fetchone()[0] == 1
     stub.settings.products = None
     assert Collector.product_lookup(stub)(now)(K("stock", "US", "S")).multiple == 2
+
+
+def test_regression_same_timestamp_revisions_have_unique_references(tmp_path):
+    from datetime import datetime, timezone
+    from portfolio_monitor.classification.products import ProductLookup, record_products
+    conn = history_db(tmp_path)
+    t = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    key = K("stock", "US", "S")
+    f = tmp_path / "p.toml"
+    refs = []
+    for body in (product("S", 'type = "single_sector"\nmultiple = "2"\nsector = "Health Care"'), "",
+                 product("S", 'type = "single_sector"\nmultiple = "2"\nsector = "Health Care"')):
+        f.write_text(body)
+        record_products(conn, load_products(TAX, f), t)
+        lookup = ProductLookup(conn, t)
+        lookup(key)
+        refs.append(sorted(lookup.used))
+    assert refs[0] != refs[2] and refs[1] != refs[2] and all(refs)
+    assert ProductLookup(conn, t)(key).multiple == 2
+
+
+def test_regression_history_does_not_depend_on_the_current_taxonomy(tmp_path):
+    from dataclasses import replace
+    from datetime import datetime, timezone
+    from portfolio_monitor.classification.products import ProductLookup, record_products
+    conn = history_db(tmp_path)
+    t = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    f = tmp_path / "p.toml"
+    f.write_text(product("S", 'type = "single_sector"\nmultiple = "2"\nsector = "Health Care"\n'
+                              'industry_group = "Pharmaceuticals & Biotechnology"'))
+    record_products(conn, load_products(TAX, f), t)
+    changed = replace(TAX, paths={k: v for k, v in TAX.paths.items() if v[0] != "Health Care"})
+    found = ProductLookup(conn, t)(K("stock", "US", "S"))
+    assert found is not None and found.classification.industry_group == "Pharmaceuticals & Biotechnology"
+
+
+def test_regression_collector_reads_the_product_file_once_per_check(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from pathlib import Path
+    from types import SimpleNamespace
+    from portfolio_monitor.collector import Collector
+    conn = history_db(tmp_path)
+    now = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    f = tmp_path / "p.toml"
+    contents = [product("S", 'type = "single_sector"\nmultiple = "2"\nsector = "Health Care"'),
+                product("S", 'type = "single_sector"\nmultiple = "3"\nsector = "Health Care"')]
+    reads = []
+
+    def read_bytes(self):
+        reads.append(1)
+        return contents[min(len(reads) - 1, 1)].encode()
+
+    def no_open(self, *args, **kwargs):
+        raise AssertionError("second read")
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    monkeypatch.setattr(Path, "open", no_open)
+    stub = SimpleNamespace(settings=SimpleNamespace(products=f), taxonomy=TAX, conn=conn, clock=lambda: now)
+    assert Collector.product_lookup(stub)(now)(K("stock", "US", "S")).multiple == 2 and len(reads) == 1
+
+
+def test_regression_cash_equivalent_products_reach_the_cash_composition(tmp_path):
+    f = tmp_path / "p.toml"
+    f.write_text(product("M", 'type = "cash_equivalent"\nmultiple = "1"\ncash_kind = "mmf"'))
+    items = load_products(TAX, f)
+    out = expand("acct", K("stock", "US", "M"), D(100), "exact", lambda k: None, lambda k: None, products=items.get)
+    agg = aggregate(out.leaves, D(100), True)
+    assert agg["totals"]["gross"] == 0 and agg["totals"]["cash_equivalents"] == D(100)
+    from portfolio_monitor import api
+    import inspect
+    assert '"cash_equivalents"' in inspect.getsource(api)
+    js = (__import__("pathlib").Path(api.__file__).parent / "web/app.js").read_text()
+    assert "cash_equivalents" in js

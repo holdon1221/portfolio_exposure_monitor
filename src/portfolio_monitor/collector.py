@@ -20,7 +20,7 @@ import httpx
 from portfolio_monitor.adapters import build_adapter, check_distinct_credentials
 from portfolio_monitor.adapters.common import ProviderError, guarded_fetch
 from portfolio_monitor.adapters.toss import TossAdapter
-from portfolio_monitor.classification.products import ProductLookup, load_products, record_products
+from portfolio_monitor.classification.products import ProductLookup, load_products_text, record_products
 from portfolio_monitor.classification.resolver import load_overrides, load_toss_mapping, sync_overrides, sync_toss, \
     toss_rows
 from portfolio_monitor.classification.taxonomy import load_taxonomy
@@ -253,15 +253,16 @@ class Collector:
     def product_lookup(self):
         path = self.settings.products
         try:
-            stamp = hashlib.sha256(path.read_bytes()).hexdigest() if path is not None else None
-            if path is not None and stamp != getattr(self, "_products_stamp", None):
-                record_products(self.conn, load_products(self.taxonomy, path), self.clock())
+            data = path.read_bytes() if path is not None else None
+            stamp = hashlib.sha256(data).hexdigest() if data is not None else None
+            if data is not None and stamp != getattr(self, "_products_stamp", None):
+                record_products(self.conn, load_products_text(self.taxonomy, data.decode()), self.clock())
                 self._products_stamp = stamp
                 repo.resolve_alert(self.conn, "classification:products", self.clock())
         except (OSError, ValueError, ArithmeticError, sqlite3.Error) as exc:
             repo.raise_alert(self.conn, "classification:products", "warning",
                              f"product file could not be loaded ({type(exc).__name__})", self.clock())
-        return lambda knowledge: ProductLookup(self.conn, self.taxonomy, knowledge)
+        return lambda knowledge: ProductLookup(self.conn, knowledge)
 
     def snapshot(self, minute: datetime, kind: str, knowledge: datetime) -> bool:
         s = self.settings.scheduler
