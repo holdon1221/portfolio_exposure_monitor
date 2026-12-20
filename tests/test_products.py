@@ -187,13 +187,6 @@ def test_regression_stablecoins_are_outside_risk_but_in_cash_composition():
     assert "Stablecoins" not in agg["dimensions"]["asset_class"]
 
 
-def test_regression_product_lookup_ignores_revisions_after_knowledge(products):
-    from datetime import datetime, timedelta, timezone
-    from portfolio_monitor.snapshot import products_at
-    at = datetime(2026, 12, 20, tzinfo=timezone.utc)
-    lookup = products_at({SEMI: products[SEMI]}, {SEMI: at})
-    assert lookup(at)(SEMI) is products[SEMI] and lookup(at - timedelta(seconds=1))(SEMI) is None
-
 
 def test_regression_collector_keeps_last_good_products_on_invalid_reload(tmp_path):
     from types import SimpleNamespace
@@ -213,3 +206,80 @@ def test_regression_collector_keeps_last_good_products_on_invalid_reload(tmp_pat
     assert Collector.product_lookup(stub)(now)(K("stock", "US", "S")).multiple == 2
     assert conn.execute("SELECT COUNT(*) FROM alerts WHERE alert_key = 'classification:products' "
                         "AND resolved_at IS NULL").fetchone()[0] == 1
+
+
+def history_db(tmp_path):
+    from portfolio_monitor.storage.db import connect, migrate
+    conn = connect(tmp_path / "h.db")
+    migrate(conn)
+    return conn
+
+
+def test_regression_product_history_resolves_the_revision_known_at_each_cutoff(tmp_path):
+    import sqlite3
+    from datetime import datetime, timedelta, timezone
+    from portfolio_monitor.classification.products import ProductLookup, record_products
+    conn = history_db(tmp_path)
+    t0 = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    f = tmp_path / "p.toml"
+    f.write_text(product("S", 'type = "single_sector"\nmultiple = "2"\nsector = "Health Care"'))
+    assert record_products(conn, load_products(TAX, f), t0) == 1
+    assert record_products(conn, load_products(TAX, f), t0 + timedelta(minutes=1)) == 0
+    f.write_text(product("S", 'type = "single_sector"\nmultiple = "-2"\nsector = "Health Care"'))
+    record_products(conn, load_products(TAX, f), t0 + timedelta(hours=1))
+    f.write_text("")
+    record_products(conn, load_products(TAX, f), t0 + timedelta(hours=2))
+    key = K("stock", "US", "S")
+    assert ProductLookup(conn, TAX, t0 - timedelta(seconds=1))(key) is None
+    early = ProductLookup(conn, TAX, t0 + timedelta(minutes=30))
+    assert early(key).multiple == 2 and early.recorded == t0
+    assert ProductLookup(conn, TAX, t0 + timedelta(hours=1))(key).multiple == -2
+    assert ProductLookup(conn, TAX, t0 + timedelta(hours=3))(key) is None
+    assert conn.execute("SELECT COUNT(*) FROM product_versions").fetchone()[0] == 3
+    with pytest.raises(sqlite3.DatabaseError):
+        conn.execute("UPDATE product_versions SET digest = 'x'")
+
+
+def test_regression_snapshot_knowledge_includes_product_revision_time(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from portfolio_monitor.classification.products import ProductLookup, record_products
+    from portfolio_monitor.config import AccountConfig
+    from portfolio_monitor.market.book import QuoteBook
+    from portfolio_monitor.models import AccountFetch, FetchStatus, Position
+    from portfolio_monitor.snapshot import compute_snapshot
+    from portfolio_monitor.storage import repo
+    conn = history_db(tmp_path)
+    minute = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    account = AccountConfig(id="00000000-0000-4000-8000-000000000001", provider="toss", type="brokerage", label="T",
+                            secret="synthetic")
+    repo.register_account(conn, account, minute)
+    fetch = AccountFetch(account_id=account.id, status=FetchStatus.OK, requested_at=minute, received_at=minute,
+                         positions=[Position("s", K("stock", "US", "S"), D(10), "KRW", D(100))], cash={"KRW": D(0)})
+    repo.record_fetch(conn, fetch, minute, 0, minute + timedelta(seconds=5))
+    f = tmp_path / "p.toml"
+    f.write_text(product("S", 'type = "single_sector"\nmultiple = "2"\nsector = "Health Care"'))
+    record_products(conn, load_products(TAX, f), minute + timedelta(seconds=40))
+    boundary = minute + timedelta(seconds=50)
+    snap = compute_snapshot(conn, [account], QuoteBook(), minute, boundary, minute + timedelta(minutes=5),
+                            lambda k: None, timedelta(minutes=2), timedelta(minutes=10),
+                            lambda knowledge: ProductLookup(conn, TAX, knowledge))
+    assert snap.exposures["*"]["totals"]["gross"] == D(2000)
+    assert any(kind == "product" for kind, _ in snap.inputs)
+    assert snap.knowledge_used >= minute + timedelta(seconds=40)
+
+
+def test_regression_collector_records_history_and_keeps_it_on_invalid_reload(tmp_path):
+    import os
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from portfolio_monitor.collector import Collector
+    conn = history_db(tmp_path)
+    now = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    f = tmp_path / "p.toml"
+    f.write_text(product("S", 'type = "single_sector"\nmultiple = "2"\nsector = "Health Care"'))
+    stub = SimpleNamespace(settings=SimpleNamespace(products=f), taxonomy=TAX, conn=conn, clock=lambda: now)
+    assert Collector.product_lookup(stub)(now)(K("stock", "US", "S")).multiple == 2
+    f.write_text(product("S", 'type = "single_sector"\nmultiple = "1e1000000"\nsector = "Health Care"'))
+    os.utime(f, ns=(1, 1))
+    assert Collector.product_lookup(stub)(now)(K("stock", "US", "S")).multiple == 2
+    assert conn.execute("SELECT COUNT(*) FROM product_versions").fetchone()[0] == 1

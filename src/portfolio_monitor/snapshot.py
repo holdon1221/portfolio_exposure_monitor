@@ -41,15 +41,6 @@ def _price_keys(fetches) -> list[InstrumentKey]:
     return sorted(keys, key=lambda k: (k.kind, k.venue, k.symbol))
 
 
-def products_at(products: dict, recorded: dict):
-    def at(knowledge: datetime):
-        def lookup(key):
-            product = products.get(key)
-            return product if product is not None and recorded.get(key, knowledge) <= knowledge else None
-        return lookup
-    return at
-
-
 def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], book: QuoteBook, minute: datetime,
                      boundary: datetime, knowledge: datetime, compose, stale_after: timedelta,
                      drop_after: timedelta, products=None) -> Snapshot:
@@ -81,8 +72,9 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
         recorded.append(quotes_recorded)
     classify = classifier_at(conn, boundary, knowledge)
     valuations: dict[str, AccountValuation] = {}
+    lookup = products(knowledge) if products else None
     for account_id, fetch in fetches.items():
-        valuation = value_account(fetch, market, classify, compose, products(knowledge) if products else None)
+        valuation = value_account(fetch, market, classify, compose, lookup)
         valuations[account_id] = valuation
         state = states[account_id]
         state["nav_krw"] = valuation.nav_krw
@@ -93,6 +85,8 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
         state["residuals"] = [{"path": "/".join(path), "krw": r} for path, r in valuation.residuals]
     inputs.extend(("classification", ref) for ref in sorted(classify.used))
     inputs.extend(("product", ref) for ref in sorted({r for v in valuations.values() for r in v.products}))
+    if lookup is not None and lookup.recorded is not None:
+        recorded.append(lookup.recorded)
     if isinstance(compose, Composer):
         inputs.extend(("etf_version", ref) for ref in sorted(compose.used, key=int))
         inputs.extend(("isin", ref) for ref in sorted(compose.isins_used))
