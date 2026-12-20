@@ -16,6 +16,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from portfolio_monitor.config import ConfigError, load_secrets, load_settings
+from portfolio_monitor.ohlc import compact_history
 from portfolio_monitor.storage.db import MIGRATIONS_DIR, connect
 
 MAGIC = b"PEMBK1\n"
@@ -235,6 +236,24 @@ def restore_backup(backup: Path, target: Path, key: bytes) -> None:
         partial.unlink(missing_ok=True)
 
 
+def compact_with_backup(db_path: Path, backup_dir: Path, key: bytes, now: datetime) -> dict:
+    path = create_backup(db_path, backup_dir, key, now)
+    with tempfile.TemporaryDirectory(dir=backup_dir) as tmp:
+        restored = Path(tmp) / "restore-test.db"
+        restore_backup(path, restored, key)
+        check = sqlite3.connect(restored)
+        try:
+            check.execute("SELECT COUNT(*) FROM nav_history").fetchone()
+        finally:
+            check.close()
+    conn = connect(db_path)
+    try:
+        result = compact_history(conn, now)
+    finally:
+        conn.close()
+    return {"backup": path.name, **result}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="pem-backup")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -244,6 +263,8 @@ def main(argv: list[str] | None = None) -> int:
     restore.add_argument("--config", type=Path, required=True)
     restore.add_argument("--file", type=Path, required=True)
     restore.add_argument("--target", type=Path, required=True)
+    compact = sub.add_parser("compact-history")
+    compact.add_argument("--config", type=Path, required=True)
     keygen = sub.add_parser("keygen")
     keygen.add_argument("--key", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -260,10 +281,13 @@ def main(argv: list[str] | None = None) -> int:
             prune_backups(backup_dir, now)
             write_status(settings.data_dir, path.name, now)
             print(path.name)
+        elif args.command == "compact-history":
+            result = compact_with_backup(settings.db_path, backup_dir, key, datetime.now(timezone.utc))
+            print(json.dumps(result))
         else:
             restore_backup(args.file, args.target, key)
             print("restored")
-    except (BackupError, ConfigError, KeyError, OSError, sqlite3.Error) as exc:
+    except (BackupError, ConfigError, KeyError, OSError, ValueError, sqlite3.Error) as exc:
         print(f"backup error: {exc}", file=sys.stderr)
         return 2
     return 0

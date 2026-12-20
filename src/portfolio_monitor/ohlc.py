@@ -4,10 +4,14 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from portfolio_monitor.models import iso, parse_iso
+from portfolio_monitor.storage.db import write_tx
 
 INTERVALS = {"1m": 1, "5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440, "1w": 10080, "1M": None, "1y": None}
 HISTORY_QUALITY = ("exact", "proxy", "stale")
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+HISTORY_RETENTION = timedelta(days=90)
+STORED = ("open", "high", "low", "close", "first_at", "last_at", "samples", "quality", "usd_open", "usd_high",
+          "usd_low", "usd_close", "usd_samples")
 
 
 def bucket_start(t: datetime, interval: str) -> datetime:
@@ -86,3 +90,39 @@ def build_bars(rows, interval: str, now: datetime) -> tuple[list[dict], int]:
         bar["quality"] = max(bar["quality"], r["quality"], key=HISTORY_QUALITY.index)
         _merge_usd(bar, r)
     return list(bars.values()), omitted
+
+
+def _stored(bar: dict) -> tuple:
+    usd = bar["usd"] or {}
+    return (str(bar["open"]), str(bar["high"]), str(bar["low"]), str(bar["close"]), bar["first_at"], bar["last_at"],
+            bar["samples"], bar["quality"], *[None if k not in usd else str(usd[k]) for k in ("open", "high", "low",
+                                                                                              "close")],
+            usd.get("samples", 0))
+
+
+def compact_history(conn, now: datetime, keep: timedelta = HISTORY_RETENTION) -> dict:
+    cutoff = iso(bucket_start(now - keep, "5m"))
+    with write_tx(conn):
+        rows = conn.execute("SELECT * FROM nav_history WHERE span_minutes = 1 AND bucket < ? ORDER BY bucket",
+                            (cutoff,)).fetchall()
+        if not rows:
+            return {"cutoff": cutoff, "minutes": 0, "buckets": 0}
+        bars, _ = build_bars(rows, "5m", now)
+        expected = {bar["start"]: _stored(bar) for bar in bars}
+        first = bars[0]["start"]
+        existing = {r[0] for r in conn.execute(
+            "SELECT bucket FROM nav_history WHERE span_minutes = 5 AND bucket >= ? AND bucket < ?", (first, cutoff))}
+        if existing & expected.keys():
+            raise ValueError("a 5-minute history row already exists for a bucket with minute rows")
+        conn.executemany(f"INSERT INTO nav_history (bucket, span_minutes, {', '.join(STORED)}) "
+                         f"VALUES (?, 5, {', '.join('?' * len(STORED))})",
+                         [(start, *values) for start, values in expected.items()])
+        stored = {r["bucket"]: tuple(r[k] for k in STORED) for r in conn.execute(
+            "SELECT * FROM nav_history WHERE span_minutes = 5 AND bucket >= ? AND bucket < ?", (first, cutoff))
+            if r["bucket"] in expected}
+        if stored != expected or sum(v[6] for v in stored.values()) != len(rows):
+            raise ValueError("5-minute history rows did not verify against the minute rows")
+        deleted = conn.execute("DELETE FROM nav_history WHERE span_minutes = 1 AND bucket < ?", (cutoff,)).rowcount
+        if deleted != len(rows):
+            raise ValueError("minute row count changed during compaction")
+    return {"cutoff": cutoff, "minutes": len(rows), "buckets": len(bars)}
