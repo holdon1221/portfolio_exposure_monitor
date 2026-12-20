@@ -138,7 +138,12 @@ async function overview() {
       `분모: 평가된 리스크 Gross · 미확인 ${amount(latest.coverage.unknown_abs)} · 미평가 ${unvalued}건`
         + (unvalued ? " — 미평가분이 빠져 전체 기준 분류율은 산출 불가" : "")));
   $("overview-meta").replaceChildren("품질 ", badge(latest.quality), " ", badge(latest.completeness),
-    ` 기준 ${latest.as_of} · 계산 ${latest.retrieved_at} · rev ${latest.revision} (${latest.revision_kind})`);
+    ` 기준 ${latest.as_of} · 계산 ${latest.retrieved_at} · rev ${latest.revision} (${latest.revision_kind})`
+    + ` · 계산 기준 ${latest.calculation_version || "이전 기준"}`);
+  if ((latest.derivatives || []).length || latest.futures_gross) {
+    $("overview-cards").append(card("선물 Gross", latest.futures_complete === false ? "산출 불가"
+      : amount(latest.futures_gross), latest.futures_complete === false ? "미평가 선물 포함" : ""));
+  }
   const end = new Date();
   const start = new Date(end.getTime() - 86400000);
   drawNav("nav-chart", await api(`/v1/portfolio/history?from=${start.toISOString()}&to=${end.toISOString()}&resolution=5m`));
@@ -365,7 +370,8 @@ async function history() {
   drawNav("history-chart", hist);
   const partial = hist.points.filter((p) => p.completeness === "partial").length;
   $("history-notes").replaceChildren(
-    el("p", { class: "muted" }, `공백 구간 ${hist.gaps.length}개 · 부분 NAV 점 ${partial}개`),
+    el("p", { class: "muted" }, `공백 구간 ${hist.gaps.length}개 · 부분 NAV 점 ${partial}개 · 계산 기준 `
+      + [...new Set(hist.points.map((p) => p.calculation_version || "이전 기준"))].join(" → ")),
     el("p", { class: "muted" }, hist.cash_flows_complete
       ? "현금흐름 조정 수익률/MDD를 계산할 수 있습니다."
       : `현금흐름 조정 수익률/MDD 미표시: ${hist.metrics_reason}`));

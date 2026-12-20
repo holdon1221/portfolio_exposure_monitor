@@ -131,12 +131,20 @@ def _derivative_leaf(account: str, p: Position, market: Market,
     return classified_leaf(account, underlying, classify(underlying), exposure, quality, (p.instrument.symbol,)), flags
 
 
+def _collateral_krw(amount: Decimal, currency: str | None, market: Market) -> Decimal | None:
+    if currency is None:
+        return None
+    direct = market.to_krw(amount, currency)
+    quote = market.prices.get(_crypto_key(currency))
+    return direct if direct is not None or quote is None else market.to_krw(amount * quote.price, quote.currency)
+
+
 def _derivative_row(p: Position, leaf: Leaf | None, market: Market) -> dict:
     notional = leaf.exposure if leaf is not None else None
-    margin = market.to_krw(p.margin, p.currency) if p.margin is not None and p.currency else None
+    margin = _collateral_krw(p.margin, p.currency, market) if p.margin is not None else None
     isolated = p.extra.get("mgnMode") == "isolated"
     return {"position": p.position_key, "type": p.extra.get("instType", p.instrument.kind.upper()),
-            "side": None if notional is None or notional == 0 else ("long" if notional > 0 else "short"),
+            "side": None if p.quantity == 0 else ("long" if p.quantity > 0 else "short"),
             "notional_krw": notional, "configured_leverage": p.extra.get("lever"), "margin": p.margin,
             "margin_currency": p.currency, "margin_krw": margin, "margin_mode": p.extra.get("mgnMode"),
             "upnl": p.upnl, "position_leverage": abs(notional) / margin
