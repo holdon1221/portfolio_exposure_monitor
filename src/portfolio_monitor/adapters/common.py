@@ -206,9 +206,10 @@ async def guarded_fetch(account_id: str, timeout: float, fetch: Callable[[dateti
 
 
 def valid_swap_spec(spec: dict | None) -> bool:
-    if not spec or spec.get("ctType") not in ("linear", "inverse") or not isinstance(spec.get("ctValCcy"), str) \
-            or not spec["ctValCcy"] or (spec["ctType"] == "linear"
-                                        and not (isinstance(spec.get("settleCcy"), str) and spec["settleCcy"])):
+    if not spec or spec.get("ctType") not in ("linear", "inverse"):
+        return False
+    currency = spec.get("settleCcy" if spec["ctType"] == "linear" else "ctValCcy")
+    if not (isinstance(currency, str) and currency):
         return False
     try:
         return num(spec.get("ctVal")) > 0 and num(spec.get("ctMult")) > 0

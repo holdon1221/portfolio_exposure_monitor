@@ -116,12 +116,12 @@ def _derivative_leaf(account: str, p: Position, market: Market,
     if spec["ctType"] == "linear":
         if p.price is None:
             return None, [f"missing_mark:{p.position_key}"]
-        exposure = _collateral_krw(size * p.price, spec["settleCcy"], market)
+        exposure, quality = _collateral_krw(size * p.price, spec["settleCcy"], market)
     else:
-        exposure = _collateral_krw(size, spec["ctValCcy"], market)
+        exposure, quality = _collateral_krw(size, spec["ctValCcy"], market)
     if exposure is None:
         return None, [f"missing_fx:{p.position_key}"]
-    quality, flags = "exact", []
+    flags = []
     reported, usd_rate = p.extra.get("notionalUsd"), market.fx.get("USD")
     try:
         reported = None if reported in (None, "") else num(reported, "notionalUsd")
@@ -139,12 +139,14 @@ def _derivative_leaf(account: str, p: Position, market: Market,
                            (p.instrument.symbol,)), flags
 
 
-def _collateral_krw(amount: Decimal, currency: str | None, market: Market) -> Decimal | None:
+def _collateral_krw(amount: Decimal, currency: str | None, market: Market) -> tuple[Decimal | None, str]:
     if currency is None:
-        return None
+        return None, "exact"
     direct = market.to_krw(amount, currency)
     quote = market.prices.get(_crypto_key(currency))
-    return direct if direct is not None or quote is None else market.to_krw(amount * quote.price, quote.currency)
+    if direct is not None or quote is None:
+        return direct, "exact"
+    return market.to_krw(amount * quote.price, quote.currency), "exact" if quote.quality in ("live", "nav") else "estimated"
 
 
 def _derivative_row(p: Position, leaf: Leaf | None, market: Market) -> dict:
@@ -153,7 +155,7 @@ def _derivative_row(p: Position, leaf: Leaf | None, market: Market) -> dict:
     assigned = None if cross else p.margin
     requirement = p.extra.get("imr") if p.extra.get("imr") is not None else (
         p.margin if cross and p.margin is not None else None)
-    margin = _collateral_krw(assigned, p.currency, market) if assigned is not None else None
+    margin = _collateral_krw(assigned, p.currency, market)[0] if assigned is not None else None
     isolated = p.extra.get("mgnMode") == "isolated"
     return {"position": p.position_key, "type": p.extra.get("instType", p.instrument.kind.upper()),
             "side": None if p.quantity == 0 else ("long" if p.quantity > 0 else "short"),
