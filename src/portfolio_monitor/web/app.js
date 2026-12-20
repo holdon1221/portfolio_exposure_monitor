@@ -503,13 +503,15 @@ async function history() {
     + (open ? ` (진행 중 ${open}개, 점선)` : "")];
   if (!data.earliest) notes.push("기록된 NAV가 없습니다");
   else if (Date.parse(data.earliest) > Date.parse(data.from)) notes.push(`기록은 ${utc(data.earliest)} UTC부터 있어 선택 기간 중 일부만 표시`);
-  if (data.excluded_minutes) notes.push(`계좌 누락 등으로 전체 NAV를 확인할 수 없는 ${data.excluded_minutes.toLocaleString("ko-KR")}분 제외`);
+  const compacted = data.compacted_minutes_omitted || 0;
+  const partial = data.excluded_minutes - compacted;
+  if (partial > 0) notes.push(`계좌 누락 등으로 전체 NAV를 확인할 수 없는 ${partial.toLocaleString("ko-KR")}분 제외`);
   if (data.gaps.length) {
     const listed = data.gaps.slice(0, 10).map((g) => `${utc(g.from_minute)} ~ ${utc(g.to_minute)}`).join(", ");
     notes.push(`수집 공백 ${data.gaps.length}구간 (빨간 음영, UTC): ${listed}${data.gaps.length > 10 ? ` 외 ${data.gaps.length - 10}구간` : ""}`);
   }
   if (noRate) notes.push(`환율이 없는 ${noRate.toLocaleString("ko-KR")}분은 USD 봉에서 제외`);
-  if (data.coarser_rows_omitted) notes.push(`5분으로 압축된 구간 ${data.coarser_rows_omitted}개는 1분 봉에서 제외`);
+  if (compacted) notes.push(`5분으로 압축된 기록 ${compacted.toLocaleString("ko-KR")}분은 1분 봉이나 기간 경계에서 제외`);
   $("history-notes").replaceChildren(el("p", { class: "muted" }, notes.join(" · ")),
     drawn && drawn.zoomed ? el("p", { class: "muted" }, el("span", { id: "history-window" }, currentWindow()),
       " — 봉이 많아 일부 구간만 표시, 아래 슬라이더나 드래그로 전체 기간 이동") : "",
