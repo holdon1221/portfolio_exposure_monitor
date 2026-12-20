@@ -145,7 +145,8 @@ def _derivative_row(p: Position, leaf: Leaf | None, market: Market) -> dict:
     notional = leaf.exposure if leaf is not None else None
     cross = p.extra.get("mgnMode") == "cross"
     assigned = None if cross else p.margin
-    requirement = p.extra.get("imr") or (str(p.margin) if cross and p.margin is not None else None)
+    requirement = p.extra.get("imr") if p.extra.get("imr") is not None else (
+        p.margin if cross and p.margin is not None else None)
     margin = _collateral_krw(assigned, p.currency, market) if assigned is not None else None
     isolated = p.extra.get("mgnMode") == "isolated"
     return {"position": p.position_key, "type": p.extra.get("instType", p.instrument.kind.upper()),

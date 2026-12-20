@@ -504,7 +504,7 @@ def test_regression_legacy_cross_rows_report_stored_margin_as_requirement():
     legacy = Position("pos:l", K("swap", "OKX", "ETH-USDT-SWAP"), D(5), "USDT", D(4000), margin=D(30),
                       extra={**eth_swap("5").extra, "mgnMode": "cross", "lever": "10"})
     row = value_account(fetch([legacy]), market(), classify, compose).derivatives[0]
-    assert row["margin"] is None and row["margin_krw"] is None and row["initial_margin_requirement"] == "30"
+    assert row["margin"] is None and row["margin_krw"] is None and row["initial_margin_requirement"] == D(30)
 
 
 def test_regression_effective_leverage_on_inexact_nav_is_flagged():
@@ -557,3 +557,15 @@ def test_regression_unsupported_derivative_types_are_unvalued():
         result = value_account(fetch([pos]), market(), classify, compose)
         assert result.leaves == [] and result.unvalued == [f"pos:{kind}"]
         assert result.flags == [f"unsupported_product:pos:{kind}"]
+
+
+def test_regression_zero_imr_and_unsupported_futures_keep_swap_subtotal():
+    from dataclasses import replace
+    cross = replace(eth_swap("5"), extra={**eth_swap("5").extra, "mgnMode": "cross", "imr": D(0)})
+    dated = Position("pos:f", K("futures", "OKX", "BTC-USD-261225"), D(1), "BTC", D(100_000),
+                     extra={"instType": "FUTURES", "spec": {"unsupported": "FUTURES"}})
+    result = value_account(fetch([cross, dated]), market(), classify, compose)
+    rows = {d["position"]: d for d in result.derivatives}
+    assert rows["pos:eth"]["initial_margin_requirement"] == D(0)
+    agg = aggregate(result.leaves, D(1_000_000), True, result.unvalued, result.derivatives)
+    assert agg["futures_gross"] == abs(rows["pos:eth"]["notional_krw"]) and agg["exposure_complete"] is False

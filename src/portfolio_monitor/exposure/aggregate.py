@@ -70,7 +70,7 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
     classified_abs = total_abs - unknown_abs - unclassified_equity
     cash = sum((leaf.exposure for leaf in leaves if leaf.classification.asset_class == CASH), ZERO)
     stablecoins = sum((leaf.exposure for leaf in leaves if leaf.classification.asset_class == STABLECOINS), ZERO)
-    futures = [d for d in derivatives if d.get("type") != "OPTION"]
+    futures = [d for d in derivatives if d.get("type") == "SWAP"]
     futures_valued = all(d.get("notional_krw") is not None for d in futures)
     return {
         "nav": nav,

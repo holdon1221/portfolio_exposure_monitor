@@ -442,3 +442,34 @@ def test_regression_imr_is_parsed_without_failing_the_fetch(imr, expected, inval
     assert fetch.status is FetchStatus.OK
     cross = next(p for p in fetch.positions if p.position_key == "pos:4")
     assert cross.margin is None and cross.extra["imr"] == expected and cross.extra.get("imr_invalid", False) is invalid
+
+
+def test_regression_swap_spec_edge_cases_stay_per_position():
+    def instruments(r):
+        bad = json.loads(json.dumps(INSTRUMENTS["SWAP"]))
+        bad["data"][0]["settleCcy"] = ""
+        bad["data"].append(None)
+        return httpx.Response(200, json=bad)
+    fetch = run(make(Recorder({"/api/v5/public/instruments": instruments})))
+    assert fetch.status is FetchStatus.OK
+    specs = {p.instrument.symbol: p.extra["spec"] for p in fetch.positions if p.extra.get("instType") == "SWAP"}
+    assert any(s.get("unavailable") for s in specs.values()) and any(s.get("ctType") for s in specs.values())
+
+
+def test_regression_unsupported_option_fields_and_slow_catalog_never_fail_the_account(monkeypatch):
+    import portfolio_monitor.adapters.okx as okx_module
+    positions = json.loads(json.dumps(FIXTURES["/api/v5/account/positions"]))
+    positions["data"][4]["markPx"] = "NaN"
+    fetch = run(make(Recorder({"/api/v5/account/positions": lambda r: httpx.Response(200, json=positions)})))
+    assert fetch.status is FetchStatus.OK
+    monkeypatch.setattr(okx_module, "SPEC_WAIT", 0.05)
+    rec = Recorder({})
+
+    async def handler(request):
+        if request.url.path == "/api/v5/public/instruments":
+            await asyncio.sleep(3)
+        return rec(request)
+    adapter = OkxAdapter(ACC, CREDS, transport=httpx.MockTransport(handler), clock=lambda: NOW, nav_confirmed=True)
+    fetch = asyncio.run(guarded_fetch(ACC, 2, adapter.fetch, now=lambda: NOW))
+    assert fetch.status is FetchStatus.OK
+    assert all(p.extra["spec"].get("unavailable") for p in fetch.positions if p.extra.get("instType") == "SWAP")
