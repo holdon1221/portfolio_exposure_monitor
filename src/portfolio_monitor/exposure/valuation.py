@@ -116,9 +116,9 @@ def _derivative_leaf(account: str, p: Position, market: Market,
     if spec["ctType"] == "linear":
         if p.price is None:
             return None, [f"missing_mark:{p.position_key}"]
-        exposure = market.to_krw(size * p.price, spec["settleCcy"])
+        exposure = _collateral_krw(size * p.price, spec["settleCcy"], market)
     else:
-        exposure = market.to_krw(size, spec["ctValCcy"])
+        exposure = _collateral_krw(size, spec["ctValCcy"], market)
     if exposure is None:
         return None, [f"missing_fx:{p.position_key}"]
     quality, flags = "exact", []
