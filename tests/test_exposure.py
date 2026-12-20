@@ -469,7 +469,7 @@ def test_currency_composition_uses_holding_currency_and_sums_to_nav():
 
 def test_futures_and_leverage_do_not_inflate_currency_totals():
     result = value_account(fetch([eth_swap("5")], cash={"USDT": D(100)}), market(), classify, compose)
-    assert set(result.currencies) == {"USDT|crypto"} and result.currencies["USDT|crypto"]["native"] == D(100)
+    assert set(result.currencies) == {"USDT|stablecoin"} and result.currencies["USDT|stablecoin"]["native"] == D(100)
 
 
 def test_explicit_fx_position_has_two_legs_and_counts_once_in_gross():
@@ -487,8 +487,49 @@ def test_explicit_fx_position_has_two_legs_and_counts_once_in_gross():
 def test_currency_composition_flags_missing_fx_and_unattributed_remainder():
     missing = value_account(fetch([Position("x", X, D(10), "USD")], cash={"GBP": D(5)}),
                             Market({X: Quote(D(100), "USD", "live")}, {"USD": D(1400)}), classify, compose)
-    assert not missing.currency_complete and "GBP|fiat" not in missing.currencies
+    assert not missing.currency_complete and missing.currencies["GBP|fiat"]["krw"] is None
     reported = value_account(fetch([], cash={"KRW": D(1_000_000)}, equity={"KRW": D(1_050_000)}),
                              Market({}, {"KRW": ONE}), classify, compose)
     assert reported.currencies["unattributed|unattributed"]["krw"] == D(50_000)
     assert sum(r["krw"] for r in reported.currencies.values()) == reported.nav_krw
+
+
+def test_regression_cash_and_liabilities_classify_like_holdings_and_keep_native_without_rates():
+    result = value_account(fetch([], cash={"NZD": D(10), "USDT": D(5)}, liabilities={"USDT": D(2)}),
+                           Market({}, {"USDT": D(1400)}), classify, compose)
+    rows = result.currencies
+    assert rows["NZD|fiat"]["native"] == D(10) and rows["NZD|fiat"]["krw"] is None
+    assert rows["USDT|stablecoin"]["peg"] == "USD" and rows["USDT|stablecoin"]["native"] == D(3)
+    assert not result.currency_complete
+
+
+def test_regression_holding_without_currency_is_flagged_and_native_market_value_kept():
+    reported = Position("cma", K("unresolved", "SCRAPED", "h"), D(0), None, None, None, extra={"value_krw": "5000"})
+    native_only = Position("y", Y, D(2), "GBP", None, D(30), extra={"value_krw": "60000"})
+    result = value_account(fetch([reported, native_only], cash={"KRW": D(0)}), Market({}, {"KRW": ONE}), classify,
+                           compose)
+    assert result.currencies["unknown|security"]["krw"] == D(5000) and not result.currency_complete
+    assert result.currencies["GBP|security"]["native"] == D(30)
+
+
+def test_regression_fx_legs_survive_missing_rate():
+    fx = Position("fx:1", K("fx", "BROKER", "USDJPY"), D(10_000), "USD", D(150))
+    result = value_account(fetch([fx], cash={"KRW": D(0)}), Market({}, {"KRW": ONE, "USD": D(1400)}), classify,
+                           compose)
+    legs = [(leg["currency"], leg["native"], leg["krw"]) for leg in result.fx_legs]
+    assert legs == [("USD", D(10_000), D(14_000_000)), ("JPY", D(-1_500_000), None)]
+    assert result.unvalued == ["fx:1"] and not result.currency_complete
+
+
+def test_regression_currency_merge_uses_the_same_accounts_as_nav():
+    from types import SimpleNamespace
+    from portfolio_monitor.snapshot import merge_currencies
+    row = {"currency": "KRW", "kind": "fiat", "peg": None, "native": D(100), "krw": D(100)}
+    valuations = {"a": SimpleNamespace(currencies={"KRW|fiat": dict(row)}, currency_complete=True),
+                  "b": SimpleNamespace(currencies={"KRW|fiat": dict(row)}, currency_complete=True)}
+    states = {"a": {"nav_krw": D(100), "nav_quality": "exact"},
+              "b": {"nav_krw": D(100), "nav_quality": "indeterminate"}, "c": {"status": "missing"}}
+    merged, complete = merge_currencies(valuations, states)
+    assert merged["KRW|fiat"]["krw"] == D(100) and not complete
+    agg = aggregate([], D(100), True, [], {"X|fiat": {**row, "krw": None}}, [], False)
+    assert agg["currencies"]["X|fiat"]["pct_nav"] is None and agg["currency_complete"] is False

@@ -41,6 +41,22 @@ def _price_keys(fetches) -> list[InstrumentKey]:
     return sorted(keys, key=lambda k: (k.kind, k.venue, k.symbol))
 
 
+def merge_currencies(valuations: dict, states: dict) -> tuple[dict, bool]:
+    included = {a for a, s in states.items()
+                if s.get("nav_krw") is not None and s.get("nav_quality") != "indeterminate"}
+    currencies: dict[str, dict] = {}
+    for account, v in valuations.items():
+        if account not in included:
+            continue
+        for key, row in v.currencies.items():
+            merged = currencies.setdefault(key, {**row, "native": Decimal(0), "krw": Decimal(0)})
+            for field_name in ("krw", "native"):
+                merged[field_name] = None if row[field_name] is None or merged[field_name] is None \
+                    else merged[field_name] + row[field_name]
+    complete = included == set(states) and all(valuations[a].currency_complete for a in included)
+    return currencies, complete
+
+
 def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], book: QuoteBook, minute: datetime,
                      boundary: datetime, knowledge: datetime, compose, stale_after: timedelta,
                      drop_after: timedelta) -> Snapshot:
@@ -103,15 +119,8 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
     complete = ratios_defined and nav_quality == "exact"
     leaves = [leaf for v in valuations.values() for leaf in v.leaves]
     unvalued = [f"{a}:{u}" for a, v in valuations.items() for u in v.unvalued]
-    currencies: dict[str, dict] = {}
-    for v in valuations.values():
-        for key, row in v.currencies.items():
-            merged = currencies.setdefault(key, {**row, "native": Decimal(0), "krw": Decimal(0)})
-            merged["krw"] += row["krw"]
-            merged["native"] = None if row["native"] is None or merged["native"] is None \
-                else merged["native"] + row["native"]
+    currencies, currency_complete = merge_currencies(valuations, states)
     fx_legs = [{**leg, "account": a} for a, v in valuations.items() for leg in v.fx_legs]
-    currency_complete = all(v.currency_complete for v in valuations.values())
     portfolio = aggregate(leaves, nav, ratios_defined, unvalued, currencies, fx_legs, currency_complete)
     portfolio["accounts"] = states
     portfolio["unvalued"] = unvalued

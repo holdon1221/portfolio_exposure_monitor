@@ -94,23 +94,31 @@ def _in_nav(p: Position) -> bool:
 
 def _add_currency(result: AccountValuation, code: str, kind: str, native: Decimal | None, krw: Decimal | None,
                   peg: str | None = None) -> None:
-    if krw is None:
-        result.currency_complete = False
-        return
     row = result.currencies.setdefault(f"{code}|{kind}", {"currency": code, "kind": kind, "peg": peg,
                                                           "native": Decimal(0), "krw": Decimal(0)})
-    row["krw"] += krw
+    if krw is None or native is None and kind != "unattributed":
+        result.currency_complete = False
+    row["krw"] = None if krw is None or row["krw"] is None else row["krw"] + krw
     row["native"] = None if native is None or row["native"] is None else row["native"] + native
 
 
-def _holding_currency(p: Position, market: Market, classify) -> tuple[str | None, str, str | None]:
+def _code_kind(code: str, classify, cash: bool) -> tuple[str, str | None]:
+    cls = classify(_crypto_key(code))
+    if cls is not None and cls.asset_class == STABLECOINS:
+        return "stablecoin", "USD"
+    return ("fiat" if cash or code in FIAT or (cls is not None and cls.asset_class == CASH) else "crypto"), None
+
+
+def _holding_currency(p: Position, market: Market, classify) -> tuple[str | None, str, str | None, Decimal | None]:
     if p.instrument.kind == "asset":
-        cls = classify(p.instrument)
-        if cls is not None and cls.asset_class == STABLECOINS:
-            return p.instrument.symbol, "stablecoin", "USD"
-        return p.instrument.symbol, "fiat" if p.instrument.symbol in FIAT else "crypto", None
+        kind, peg = _code_kind(p.instrument.symbol, classify, False)
+        return p.instrument.symbol, kind, peg, p.quantity
     quote = market.prices.get(p.instrument)
-    return (quote.currency if quote is not None else None) or p.currency, "security", None
+    if quote is not None:
+        return quote.currency, "security", None, p.quantity * quote.price
+    if p.price is not None and p.currency:
+        return p.currency, "security", None, p.quantity * p.price
+    return p.currency, "security", None, p.market_value if p.currency else None
 
 
 def _fx_legs(account: str, p: Position, market: Market) -> tuple[Leaf | None, list[dict]]:
@@ -119,13 +127,13 @@ def _fx_legs(account: str, p: Position, market: Market) -> tuple[Leaf | None, li
     if len(pair) != 6 or p.price is None or p.price <= 0:
         return None, []
     base_krw, quote_krw = market.to_krw(p.quantity, base), market.to_krw(-p.quantity * p.price, quote)
-    if base_krw is None or quote_krw is None:
-        return None, []
     legs = [{"position": p.position_key, "pair": f"{base}/{quote}", "currency": base, "native": p.quantity,
              "krw": base_krw},
             {"position": p.position_key, "pair": f"{base}/{quote}", "currency": quote, "native": -p.quantity * p.price,
              "krw": quote_krw}]
     entity = f"{base}/{quote}"
+    if base_krw is None or quote_krw is None:
+        return None, legs
     return Leaf(account, entity, Classification(FX, entity=entity), base_krw, "estimated", (p.position_key,)), legs
 
 
@@ -201,14 +209,16 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
         nav = revalued
     result = AccountValuation(account, nav, fetch.nav_quality.value if nav is not None else "missing")
     for currency, amount, value in zip(fetch.cash, fetch.cash.values(), cash_values):
-        _add_currency(result, currency, "fiat" if currency in FIAT else "crypto", amount, value)
+        kind, peg = _code_kind(currency, classify, True)
+        _add_currency(result, currency, kind, amount, value, peg)
     for (currency, amount), value in zip(fetch.liabilities.items(), debt_values):
-        _add_currency(result, currency, "fiat" if currency in FIAT else "crypto", -amount, value)
+        kind, peg = _code_kind(currency, classify, False)
+        _add_currency(result, currency, kind, -amount, value, peg)
     for p in nav_positions:
         value = _first(_valuations(p, market))[0]
-        code, kind, peg = _holding_currency(p, market, classify)
-        native = p.quantity if p.instrument.kind == "asset" else (
-            value / market.fx[code] if value is not None and code in market.fx and market.fx[code] else None)
+        code, kind, peg, native = _holding_currency(p, market, classify)
+        if code is None:
+            result.currency_complete = False
         _add_currency(result, code or "unknown", kind, native, value, peg)
     if nav is not None and revalued is not None and nav != revalued:
         _add_currency(result, "unattributed", "unattributed", None, nav - revalued)
@@ -225,11 +235,12 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
             continue
         if p.instrument.kind == "fx":
             leaf, legs = _fx_legs(account, p, market)
+            result.fx_legs.extend(legs)
             if leaf is None:
                 result.unvalued.append(p.position_key)
+                result.currency_complete = False
             else:
                 result.leaves.append(leaf)
-                result.fx_legs.extend(legs)
             continue
         if p.instrument.kind in DERIVATIVES:
             leaf, flags = _derivative_leaf(account, p, market, classify)
