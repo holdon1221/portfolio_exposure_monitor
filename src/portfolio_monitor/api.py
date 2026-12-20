@@ -40,6 +40,7 @@ LATEST = datetime(2100, 1, 1).astimezone()
 MAX_RANGE = timedelta(days=366)
 MAX_CALENDAR_RANGE = timedelta(days=3660)
 MAX_BARS = 1500
+LOGOUT_MARKER = "pem_logout"
 ACCOUNT_KEY = r"^(\*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
 TOTAL_FIELDS = ("nav_krw", "usd_krw", "cash", "stablecoins", "long", "short", "net", "gross")
 LEVEL = "^(" + "|".join(DIMENSIONS + (CATEGORY,)) + ")$"
@@ -216,8 +217,11 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         finally:
             conn.close()
 
+    def signed_in(request: Request) -> bool:
+        return LOGOUT_MARKER not in request.cookies and sessions.valid(request.cookies.get(COOKIE_NAME))
+
     def user(request: Request) -> None:
-        if not sessions.valid(request.cookies.get(COOKIE_NAME)):
+        if not signed_in(request):
             raise HTTPException(401, "login required")
 
     def same_origin(request: Request) -> None:
@@ -240,9 +244,14 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         response = JSONResponse({"ok": True})
         response.set_cookie(COOKIE_NAME, sessions.issue(), max_age=SESSION_SECONDS, httponly=True, secure=True,
                             samesite="strict", path="/")
+        response.delete_cookie(LOGOUT_MARKER, path="/", secure=True, samesite="strict")
         return response
 
-    @app.post("/v1/logout", dependencies=[Depends(same_origin), Depends(user)])
+    @app.get("/v1/session")
+    def session(request: Request) -> dict:
+        return {"authenticated": signed_in(request)}
+
+    @app.post("/v1/logout", dependencies=[Depends(same_origin)])
     def logout() -> JSONResponse:
         response = JSONResponse({"ok": True})
         response.delete_cookie(COOKIE_NAME, path="/", secure=True, httponly=True, samesite="strict")
@@ -310,12 +319,15 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
             minutes = conn.execute("SELECT COUNT(DISTINCT minute) FROM portfolio_snapshots WHERE minute >= ? "
                                    "AND minute < ?", (iso(a), iso(b))).fetchone()[0]
             earliest = conn.execute("SELECT MIN(bucket) FROM nav_history").fetchone()[0]
+            gaps = [dict(r) for r in conn.execute(
+                """SELECT from_minute, to_minute, reason FROM collection_gaps WHERE to_minute >= ? AND from_minute < ?
+                   ORDER BY from_minute""", (iso(a), iso(b)))]
         finally:
             conn.execute("COMMIT")
         bars, omitted = build_bars(rows, interval, utc_now())
         return jsonable({**common, "from": iso(a), "to": iso(b), "interval": interval,
                          "last_bar_at": bars[-1]["last_at"] if bars else None, "bars": bars,
-                         "coarser_rows_omitted": omitted, "earliest": earliest,
+                         "coarser_rows_omitted": omitted, "earliest": earliest, "gaps": gaps,
                          "excluded_minutes": max(0, minutes - sum(r["samples"] for r in rows))})
 
     @app.get("/v1/exposures", dependencies=[Depends(user)])
