@@ -3,6 +3,7 @@
 const NON_EQUITY = new Set(["Cryptocurrency", "Stablecoins", "Fixed Income", "Commodities", "Other", "Unknown data",
   "Index"]);
 const STALE_SNAPSHOT_MS = 3 * 60 * 1000;
+const REQUEST_TIMEOUT_MS = 20000;
 const state = {
   authenticated: false, view: "overview", latest: null, currency: "KRW", timer: null, charts: {},
   controller: null, account: null, etf: null, etfOffset: 0, parentClass: null, open: new Set(), period: null, seq: 0,
@@ -26,7 +27,8 @@ class Superseded extends Error {}
 
 async function api(path, guarded = true) {
   const generation = state.generation;
-  const response = await fetch(path, { credentials: "same-origin", cache: "no-store", signal: state.controller.signal });
+  const response = await fetch(path, { credentials: "same-origin", cache: "no-store",
+    signal: AbortSignal.any([state.controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) });
   if (response.status === 401) {
     endSession("세션이 만료되었습니다. 다시 로그인하세요.");
     throw new AuthError("login required");
@@ -562,8 +564,8 @@ async function start() {
   state.controller = new AbortController();
   $("auth").hidden = true;
   $("app").hidden = false;
-  await refresh();
   schedule();
+  await refresh();
 }
 
 async function boot(message = "") {
@@ -607,7 +609,7 @@ $("login").addEventListener("submit", async (event) => {
   button.disabled = true;
   try {
     if (state.logout) await state.logout;
-    const response = await fetch("/v1/login", { method: "POST", credentials: "same-origin",
+    const response = await fetch("/v1/login", { method: "POST", credentials: "same-origin", signal: AbortSignal.timeout(10000),
       headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: $("password").value }) });
     $("password").value = "";
     if (response.ok) {
