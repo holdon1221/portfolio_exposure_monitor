@@ -228,8 +228,9 @@ async function exposure() {
       yAxis: { type: "category", inverse: true, axisLabel: { interval: 0 }, data: top.map((r) => rowName(r, data.level, keys)) },
       series: [{ type: "bar", data: top.map((r) => convert(r.value, rate)) }] }, true);
   }
-  const table = el("table", {}, el("tr", {}, el("th", {}, "항목"), el("th", { class: "opt" }, "Long"),
-    el("th", { class: "opt" }, "Short"), el("th", { class: "opt" }, "Net"), el("th", {}, "Gross"), el("th", {}, `${data.measure} % NAV`),
+  const opt = (measure) => ({ class: data.measure === measure ? "" : "opt" });
+  const table = el("table", {}, el("tr", {}, el("th", {}, "항목"), el("th", opt("long"), "Long"),
+    el("th", opt("short"), "Short"), el("th", opt("net"), "Net"), el("th", {}, "Gross"), el("th", {}, `${data.measure} % NAV`),
     el("th", { class: "opt" }, "Gross 구성비"), el("th", { class: "opt" }, "품질"), el("th", {}, "")));
   for (const r of rows) {
     const expandable = (r.sub_industries || []).length + (r.entities || []).length > 0;
@@ -243,8 +244,8 @@ async function exposure() {
     const cell = el("td", {}, name);
     if (r.sector) cell.append(el("span", { class: "muted parent" }, ko(r.sector)));
     table.append(el("tr", {}, cell,
-      el("td", { class: "opt" }, money(r.long, rate)), el("td", { class: "opt" }, money(r.short, rate)),
-      el("td", { class: "opt" }, money(r.net, rate)), el("td", {}, money(r.gross, rate)), el("td", {}, pct(r[`${data.measure}_pct`])),
+      el("td", opt("long"), money(r.long, rate)), el("td", opt("short"), money(r.short, rate)),
+      el("td", opt("net"), money(r.net, rate)), el("td", {}, money(r.gross, rate)), el("td", {}, pct(r[`${data.measure}_pct`])),
       el("td", { class: "opt" }, pct(r.share_of_gross_pct)), el("td", { class: "opt" }, badge(r.quality)),
       el("td", {}, el("button", { class: "link", type: "button", onclick: () => period(r) }, "기간"))));
     if (open) table.append(el("tr", { class: "detail-row" }, el("td", { colspan: "9" }, details(r, rate))));
@@ -614,7 +615,7 @@ $("login").addEventListener("submit", async (event) => {
   }
 });
 $("logout").addEventListener("click", () => {
-  document.cookie = "pem_logout=1; path=/; Secure; SameSite=Strict";
+  document.cookie = "pem_logout=1; path=/; max-age=43200; Secure; SameSite=Strict";
   endSession();
   state.logout = fetch("/v1/logout", { method: "POST", credentials: "same-origin", signal: AbortSignal.timeout(5000) })
     .catch(() => {}).finally(() => { state.logout = null; });
