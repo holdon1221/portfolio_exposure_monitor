@@ -182,7 +182,10 @@ def create_backup(db_path: Path, backup_dir: Path, key: bytes, now: datetime) ->
         partial = Path(tmp) / "backup.enc"
         encrypt_file(plain, partial, key)
         os.chmod(partial, 0o600)
-        os.replace(partial, target)
+        try:
+            os.link(partial, target)
+        except FileExistsError:
+            raise BackupError(f"backup already exists: {target.name}") from None
     return target
 
 
