@@ -107,7 +107,7 @@ def _envelope(row: sqlite3.Row) -> dict:
     return {"as_of": row["minute"], "retrieved_at": row["computed_at"], "revision": row["revision"],
             "revision_kind": row["kind"], "quality": row["nav_quality"], "completeness": row["completeness"],
             "missing_accounts": json.loads(row["missing_accounts"]),
-            "stale_sources": json.loads(row["stale_sources"])}
+            "stale_sources": json.loads(row["stale_sources"]), "calculation_version": row["calculation_version"]}
 
 
 def _payload(conn: sqlite3.Connection, snapshot_id: int, account: str, budget: list[int] | None = None) -> dict:
@@ -254,6 +254,8 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                          "effective_leverage": payload.get("effective_leverage"),
                          "cash_and_equivalents": payload.get("cash_and_equivalents"),
                          "futures_gross": payload.get("futures_gross"),
+                         "futures_complete": payload.get("futures_complete"),
+                         "derivatives": payload.get("derivatives", []),
                          "etf_internal": {"cash": payload["totals"].get("etf_cash"),
                                           "unitemized": payload["totals"].get("etf_unitemized")},
                          "ratios_defined": payload.get("ratios_defined"), "coverage": payload["coverage"],
@@ -274,7 +276,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         points = [{"as_of": r["minute"], "retrieved_at": r["computed_at"], "revision": r["revision"],
                    "revision_kind": r["kind"], "quality": r["nav_quality"], "completeness": r["completeness"],
                    "missing_accounts": json.loads(r["missing_accounts"]),
-                   "stale_sources": json.loads(r["stale_sources"]),
+                   "stale_sources": json.loads(r["stale_sources"]), "calculation_version": r["calculation_version"],
                    **{f: r[f] for f in ("nav_krw", "usd_krw", "gross", "net", "long", "short")}} for r in rows]
         enabled = conn.execute("SELECT COUNT(*) AS n FROM accounts WHERE enabled = 1").fetchone()["n"]
         with_flows = conn.execute("""SELECT COUNT(DISTINCT account_id) AS n FROM cash_flows WHERE occurred_at >= ?

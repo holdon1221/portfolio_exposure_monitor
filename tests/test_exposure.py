@@ -468,3 +468,25 @@ def test_effective_leverage_uses_gross_without_netting_and_needs_valid_nav():
 def test_usdg_is_a_stablecoin():
     from portfolio_monitor.classification.resolver import rule_classification
     assert rule_classification(K("asset", "CRYPTO", "USDG")).asset_class == "Stablecoins"
+
+
+def test_regression_coin_margin_converts_through_collateral_quote_and_side_survives_unvalued():
+    from dataclasses import replace
+    spec = {"ctVal": "100", "ctMult": "1", "ctValCcy": "USD", "ctType": "inverse", "settleCcy": "BTC",
+            "instFamily": "BTC-USD"}
+    inverse = Position("pos:btc", K("swap", "OKX", "BTC-USD-SWAP"), D(-7), "BTC", D(100_000), margin=D("0.01"),
+                       extra={"instType": "SWAP", "spec": spec, "mgnMode": "isolated", "lever": "5"})
+    m = Market({BTC: Quote(D(100_000), "USDT", "live")}, {"USDT": D(1500), "USD": D(1400), "KRW": ONE})
+    row = value_account(fetch([inverse]), m, classify, compose).derivatives[0]
+    assert row["margin_krw"] == D(1_500_000) and row["side"] == "short"
+    assert row["position_leverage"] == abs(row["notional_krw"]) / D(1_500_000)
+    unpriced = replace(inverse, extra=dict(inverse.extra, spec={}))
+    row = value_account(fetch([unpriced]), m, classify, compose).derivatives[0]
+    assert row["notional_krw"] is None and row["side"] == "short" and row["position_leverage"] is None
+    agg = aggregate([], D(1_000_000), True, [], [row])
+    assert agg["futures_gross"] is None and agg["futures_complete"] is False
+
+
+def test_regression_calculation_version_marks_new_rules():
+    from portfolio_monitor.snapshot import CALCULATION_VERSION
+    assert CALCULATION_VERSION == "calc-2026.2"

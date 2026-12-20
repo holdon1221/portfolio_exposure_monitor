@@ -15,7 +15,7 @@ from portfolio_monitor.market.book import QuoteBook
 from portfolio_monitor.models import InstrumentKey, iso, parse_iso
 from portfolio_monitor.storage import repo
 
-CALCULATION_VERSION = "calc-2026.1"
+CALCULATION_VERSION = "calc-2026.2"
 QUALITY_ORDER = ("exact", "proxy", "stale")
 
 
@@ -34,6 +34,8 @@ def _price_keys(fetches) -> list[InstrumentKey]:
     for fetch in fetches:
         for p in fetch.positions:
             keys.add(p.instrument)
+            if p.instrument.kind in ("swap", "futures", "option") and p.currency:
+                keys.add(InstrumentKey("asset", "CRYPTO", p.currency))
             if p.extra.get("instType") == "OPTION":
                 spec = p.extra.get("spec") or {}
                 family = str(spec.get("instFamily") or spec.get("uly") or p.instrument.symbol)
