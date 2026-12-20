@@ -4,6 +4,9 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal
 
+from babel import Locale
+from babel.numbers import get_territory_currencies, list_currencies
+
 from portfolio_monitor.adapters.common import ParseError, num
 from portfolio_monitor.exposure.lookthrough import (
     CASH,
@@ -23,18 +26,17 @@ NOTIONAL_TOLERANCE = Decimal("0.005")
 REMAINDER_TOLERANCE = Decimal("1000")
 PROVIDER_REL_TOLERANCE = Decimal("0.0005")
 REVALUED_REL_TOLERANCE = Decimal("0.005")
-FIAT = frozenset({
-    "AED", "AFN", "ALL", "AMD", "ANG", "AOA", "ARS", "AUD", "AWG", "AZN", "BAM", "BBD", "BDT", "BGN", "BHD", "BIF",
-    "BMD", "BND", "BOB", "BRL", "BSD", "BTN", "BWP", "BYN", "BZD", "CAD", "CDF", "CHF", "CLP", "CNH", "CNY", "COP",
-    "CRC", "CUP", "CVE", "CZK", "DJF", "DKK", "DOP", "DZD", "EGP", "ERN", "ETB", "EUR", "FJD", "FKP", "GBP", "GEL",
-    "GHS", "GIP", "GMD", "GNF", "GTQ", "GYD", "HKD", "HNL", "HTG", "HUF", "IDR", "ILS", "INR", "IQD", "IRR", "ISK",
-    "JMD", "JOD", "JPY", "KES", "KGS", "KHR", "KMF", "KPW", "KRW", "KWD", "KYD", "KZT", "LAK", "LBP", "LKR", "LRD",
-    "LSL", "LYD", "MAD", "MDL", "MGA", "MKD", "MMK", "MNT", "MOP", "MRU", "MUR", "MVR", "MWK", "MXN", "MYR", "MZN",
-    "NAD", "NGN", "NIO", "NOK", "NPR", "NZD", "OMR", "PAB", "PEN", "PGK", "PHP", "PKR", "PLN", "PYG", "QAR", "RON",
-    "RSD", "RUB", "RWF", "SAR", "SBD", "SCR", "SDG", "SEK", "SGD", "SHP", "SLE", "SOS", "SRD", "SSP", "STN", "SVC",
-    "SYP", "SZL", "THB", "TJS", "TMT", "TND", "TOP", "TRY", "TTD", "TWD", "TZS", "UAH", "UGX", "USD", "UYU", "UZS",
-    "VED", "VES", "VND", "VUV", "WST", "XAF", "XCG", "XCD", "XOF", "XPF", "YER", "ZAR", "ZMW", "ZWG"
-})
+MARKET_ALIASES = {"CNH": "CNY"}
+TENDER = frozenset(c for territory in Locale("en").territories if territory.isalpha()
+                   for c in get_territory_currencies(territory, tender=True))
+ISO_UNITS = frozenset(list_currencies())
+
+
+def currency_kind(code: str) -> str:
+    iso = MARKET_ALIASES.get(code, code)
+    if iso in TENDER:
+        return "fiat"
+    return "special" if iso in ISO_UNITS else "crypto"
 
 
 @dataclass(frozen=True)
@@ -117,6 +119,8 @@ def _in_nav(p: Position) -> bool:
 def _add_currency(result: AccountValuation, code: str, kind: str, native: Decimal | None, krw: Decimal | None,
                   peg: str | None = None) -> None:
     row = result.currencies.setdefault(f"{code}|{kind}", {"currency": code, "kind": kind, "peg": peg,
+                                                          "iso": MARKET_ALIASES.get(code, code if code in ISO_UNITS
+                                                                                     else None),
                                                           "native": Decimal(0), "krw": Decimal(0)})
     if krw is None or native is None and kind != "unattributed":
         result.currency_complete = False
@@ -128,12 +132,14 @@ def _code_kind(code: str, classify) -> tuple[str, str | None]:
     cls = classify(_crypto_key(code))
     if cls is not None and cls.asset_class == STABLECOINS:
         return "stablecoin", "USD"
-    return ("fiat" if code in FIAT else "crypto"), None
+    return currency_kind(code), None
 
 
 def _holding_currency(p: Position, market: Market, classify) -> tuple[Decimal | None, str | None, str, str | None,
                                                                      Decimal | None]:
     value, _, currency, native, basis = _source(_valuations(p, market))
+    if p.extra.get("currency_reported") is False:
+        return value, None, "security", None, None
     if p.instrument.kind == "asset" and value is not None and basis == "quantity":
         kind, peg = _code_kind(p.instrument.symbol, classify)
         return value, p.instrument.symbol, kind, peg, p.quantity
@@ -238,6 +244,8 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
         if code is None:
             result.currency_complete = False
         _add_currency(result, code or "unknown", kind, native, value, peg)
+    if fetch.detail.get("cash_currency_reported") is False:
+        result.currency_complete = False
     if nav is not None and revalued is not None and nav != revalued:
         _add_currency(result, "unattributed", "unattributed", None, nav - revalued)
     elif nav is None or revalued is None:
@@ -280,7 +288,7 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
     for currency, value in zip(fetch.liabilities, debt_values):
         if value is None:
             result.unvalued.append(f"liability:{currency}")
-        elif value and currency in FIAT:
+        elif value and currency_kind(currency) != "crypto":
             entity = f"cash:{currency}"
             result.leaves.append(Leaf(account, entity, Classification(CASH, entity=entity), value, "exact",
                                       (f"liability:{currency}",)))

@@ -220,3 +220,21 @@ def test_cash_without_currency_but_fx_fields_is_flagged():
     assert fetch.cash == {}
     assert fetch.detail["reconciliation"]["foreign_values_in_krw"] is False
     assert fetch.nav_quality is NavQuality.INDETERMINATE
+
+
+def test_regression_missing_currency_is_not_attributed_to_krw():
+    from portfolio_monitor.exposure.valuation import Market, value_account
+    accounts, holdings = json.loads(json.dumps(ACCOUNTS)), json.loads(json.dumps(HOLDINGS))
+    accounts["accounts"][0]["totalAssetRaw"] = "8,992,000원"
+    holdings["holdings"].append({"brokerId": B, "accountNumber": ISA, "category": "foreign_stock",
+                                 "productName": "Synthetic", "productCode": "ABCD", "quantityRaw": "1",
+                                 "evaluationAmountRaw": "5,000원"})
+    fetch = run(make(fake_call(accounts=accounts, holdings=holdings)))
+    by_venue = {p.instrument.venue: p for p in fetch.positions}
+    assert by_venue["SCRAPED"].extra["currency_reported"] is False
+    assert by_venue["XKRX"].extra["currency_reported"] is True
+    assert fetch.detail["cash_currency_reported"] is False
+    result = value_account(fetch, Market({}, {"KRW": Decimal(1), "USD": Decimal(1400)}), lambda k: None,
+                           lambda k: None)
+    assert result.currencies["unknown|security"]["krw"] == Decimal(5000) and not result.currency_complete
+    assert "KRW|security" in result.currencies
