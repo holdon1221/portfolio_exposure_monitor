@@ -3,6 +3,7 @@ import base64
 import hashlib
 import hmac
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -171,7 +172,7 @@ def test_contract_specs_attached():
     assert by_key["pos:1"].extra["spec"]["ctValCcy"] == "BTC"
     assert by_key["pos:4"].extra["spec"]["ctType"] == "inverse"
     assert by_key["pos:4"].extra["spec"]["ctVal"] == "100"
-    assert by_key["unsupported:option:BTC-USD-261225-120000-C"].extra == {"instType": "OPTION", "unsupported": True}
+    assert by_key["unsupported:4:option:BTC-USD-261225-120000-C"].extra == {"instType": "OPTION", "unsupported": True}
     assert by_key["pos:6"].extra["balance_reflected"] is True
     assert by_key["pos:1"].extra["balance_reflected"] is False
 
@@ -481,7 +482,9 @@ def test_regression_unsupported_option_fields_and_slow_catalog_never_fail_the_ac
 def test_regression_malformed_unsupported_rows_never_reach_position_parsing():
     rows = [{"instType": "OPTION", "instId": "X-OPT", "posId": "9", "pos": "NaN", "posSide": "sideways",
              "ccy": {"bad": 1}},
-            {"instType": "FUTURES", "posId": "10", "pos": "x"}]
+            {"instType": "FUTURES", "posId": "10", "pos": "x"},
+            {"instType": "OPTION", "instId": "X-OPT", "posId": "11", "pos": "1"},
+            {"instType": {}, "posId": "12"}, {"instType": None, "posId": "13"}]
 
     def positions(r):
         body = json.loads(json.dumps(FIXTURES["/api/v5/account/positions"]))
@@ -489,5 +492,15 @@ def test_regression_malformed_unsupported_rows_never_reach_position_parsing():
         return httpx.Response(200, json=body)
     fetch = run(make(Recorder({"/api/v5/account/positions": positions})))
     keys = {p.position_key for p in fetch.positions}
-    assert fetch.status is FetchStatus.OK and {"unsupported:option:X-OPT", "pos:1", "pos:4"} <= keys
-    assert any(k.startswith("unsupported:futures:row") for k in keys)
+    assert fetch.status is FetchStatus.OK and {"pos:1", "pos:4"} <= keys and len(keys) == len(fetch.positions)
+    assert sum(k.endswith(":option:X-OPT") for k in keys) == 2 and any(":futures:row" in k for k in keys)
+    assert sum(":unsupported:row" in k for k in keys) == 2
+    from portfolio_monitor.exposure.valuation import Market, value_account
+    odd = [p for p in fetch.positions if p.position_key.startswith("unsupported:")]
+    market = Market({}, {"KRW": Decimal(1), "USD": Decimal(1400)})
+    plain = value_account(replace(fetch, positions=[p for p in fetch.positions if p not in odd]), market,
+                          lambda k: None, lambda k: None)
+    full = value_account(fetch, market, lambda k: None, lambda k: None)
+    assert (full.nav_krw, full.nav_quality, full.flags.count("remainder_unknown")) == \
+        (plain.nav_krw, plain.nav_quality, plain.flags.count("remainder_unknown"))
+    assert set(full.unvalued) - set(plain.unvalued) == {p.position_key for p in odd}
