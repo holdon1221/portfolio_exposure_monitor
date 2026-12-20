@@ -253,14 +253,15 @@ async function exposure() {
   const parts = [el("p", { class: "muted" }, note), el("p", { class: "muted" }, `${denominators} · 실배율 ${lev}`), table];
   if ((data.derivatives || []).length) {
     const fmt = (v, suffix = "") => (v === null || v === undefined ? "산출 불가" : `${Number(v).toFixed(2)}${suffix}`);
-    const dt = el("table", {}, el("tr", {}, ...["포지션", "종류", "방향", "명목", "설정 레버리지", "증거금", "마진 방식",
-      "포지션 실배율", "미실현손익"].map((h) => el("th", {}, h))));
+    const dt = el("table", {}, el("tr", {}, ...["포지션", "종류", "방향", "명목", "설정 레버리지", "배정 증거금",
+      "개시증거금 요구액", "마진 방식", "포지션 실배율", "미실현손익"].map((h) => el("th", {}, h))));
     for (const d of data.derivatives) {
       dt.append(el("tr", {}, el("td", {}, d.position), el("td", {}, d.type || "—"),
         el("td", {}, d.side === "long" ? "매수" : d.side === "short" ? "매도" : "미평가"),
         el("td", {}, d.notional_krw === null ? "미평가" : money(d.notional_krw, rate)),
         el("td", {}, d.configured_leverage ? `${d.configured_leverage}배` : "—"),
         el("td", {}, d.margin === null ? "—" : `${d.margin} ${d.margin_currency || ""}`),
+        el("td", {}, d.initial_margin_requirement ? `${d.initial_margin_requirement} ${d.margin_currency || ""}` : "—"),
         el("td", {}, d.margin_mode === "isolated" ? "격리" : d.margin_mode === "cross" ? "교차" : "—"),
         el("td", {}, fmt(d.position_leverage, "배")), el("td", {}, d.upnl === null ? "—" : `${d.upnl}`)));
     }

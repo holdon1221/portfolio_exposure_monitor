@@ -183,7 +183,9 @@ class OkxAdapter:
                 spec = (await self._specs_for(inst_type, family)).get(p["instId"])
                 if not _valid_spec(inst_type, spec):
                     self._specs.pop((inst_type, family), None)
-                    raise ParseError("missing_contract_spec")
+                    if inst_type != "OPTION":
+                        raise ParseError("missing_contract_spec")
+                    spec = {}
                 specs[p["instId"]] = spec
         received_at = self.clock()
         return self._build(results, specs, raws, requested_at, received_at)
@@ -292,7 +294,7 @@ class OkxAdapter:
             currency=(p.get("posCcy") or p.get("ccy")) if margin_leg else p.get("ccy"),
             price=opt_num(p.get("markPx"), "markPx"),
             notional=opt_num(p.get("notionalUsd"), "notionalUsd"),
-            margin=opt_num(p.get("imr") if p.get("mgnMode") == "cross" else p.get("margin"), "margin"),
+            margin=opt_num(p.get("margin"), "margin") if p.get("mgnMode") == "isolated" else None,
             upnl=opt_num(p.get("upl"), "upl"),
             extra={
                 "instType": inst_type,
@@ -303,6 +305,7 @@ class OkxAdapter:
                 "liab": p.get("liab"),
                 "liabCcy": p.get("liabCcy"),
                 "lever": p.get("lever"),
+                "imr": p.get("imr"),
                 "deltaBS": p.get("deltaBS"),
                 "deltaPA": p.get("deltaPA"),
                 "notionalUsd": p.get("notionalUsd"),

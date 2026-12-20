@@ -147,6 +147,7 @@ def _derivative_row(p: Position, leaf: Leaf | None, market: Market) -> dict:
             "side": None if p.quantity == 0 else ("long" if p.quantity > 0 else "short"),
             "notional_krw": notional, "configured_leverage": p.extra.get("lever"), "margin": p.margin,
             "margin_currency": p.currency, "margin_krw": margin, "margin_mode": p.extra.get("mgnMode"),
+            "initial_margin_requirement": p.extra.get("imr"),
             "upnl": p.upnl, "position_leverage": abs(notional) / margin
             if isolated and notional is not None and margin is not None and margin > 0 else None}
 

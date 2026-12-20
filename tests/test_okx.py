@@ -156,7 +156,8 @@ def test_position_signs_in_net_and_hedge_mode():
     assert by_key["pos:2"].quantity == Decimal("5")
     assert by_key["pos:3"].quantity == Decimal("-2")
     assert by_key["pos:2"].instrument.symbol == by_key["pos:3"].instrument.symbol
-    assert by_key["pos:2"].margin == Decimal("20") and by_key["pos:1"].margin == Decimal("30")
+    assert by_key["pos:2"].margin == Decimal("20") and by_key["pos:1"].margin is None
+    assert by_key["pos:1"].extra["imr"] == "30"
 
 
 def test_contract_specs_attached():
@@ -406,3 +407,22 @@ def test_numeric_raw_fields_drop_identifier_shaped_strings():
     assert raw.payload["data"][0]["frozenBal"] == "12.5"
     assert raw.payload["data"][0]["bal"] == "[dropped]"
     assert raw.payload["data"][0]["ccy"] == "USDC"
+
+
+def test_regression_option_without_spec_keeps_the_rest_of_the_account():
+    def instruments(r):
+        kind = r.url.params["instType"]
+        return httpx.Response(200, json=ok([]) if kind == "OPTION" else INSTRUMENTS[kind])
+    fetch = run(make(Recorder({"/api/v5/public/instruments": instruments})))
+    assert fetch.status is FetchStatus.OK
+    option = next(p for p in fetch.positions if p.extra.get("instType") == "OPTION")
+    assert not option.extra["spec"]
+    assert any(p.extra.get("instType") == "SWAP" for p in fetch.positions)
+
+
+def test_regression_cross_margin_keeps_requirement_separate_from_assigned_margin():
+    fetch = run(make(Recorder({})))
+    cross = next(p for p in fetch.positions if p.position_key == "pos:4")
+    isolated = next(p for p in fetch.positions if p.position_key == "pos:2")
+    assert cross.margin is None and cross.extra["imr"] == "7"
+    assert isolated.margin == Decimal("20")
