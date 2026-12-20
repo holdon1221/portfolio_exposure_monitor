@@ -11,7 +11,7 @@ HISTORY_QUALITY = ("exact", "proxy", "stale")
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 HISTORY_RETENTION = timedelta(days=90)
 STORED = ("open", "high", "low", "close", "first_at", "last_at", "samples", "quality", "usd_open", "usd_high",
-          "usd_low", "usd_close", "usd_samples")
+          "usd_low", "usd_close", "usd_samples", "usd_first_at", "usd_last_at", "usd_quality")
 
 
 def bucket_start(t: datetime, interval: str) -> datetime:
@@ -35,7 +35,7 @@ def bucket_end(start: datetime, interval: str) -> datetime:
     return start + timedelta(minutes=INTERVALS[interval])
 
 
-def _usd(r) -> tuple[Decimal, Decimal, Decimal, Decimal, int] | None:
+def _usd(r) -> dict | None:
     if r["span_minutes"] == 1:
         try:
             rate = Decimal(r["usd_krw"]) if r["usd_krw"] is not None else None
@@ -44,10 +44,12 @@ def _usd(r) -> tuple[Decimal, Decimal, Decimal, Decimal, int] | None:
         if rate is None or not rate.is_finite() or rate <= 0:
             return None
         value = Decimal(r["close"]) / rate
-        return value, value, value, value, 1
+        return {"open": value, "high": value, "low": value, "close": value, "samples": 1,
+                "first_at": r["first_at"], "last_at": r["last_at"], "quality": r["quality"]}
     if r["usd_samples"] and r["usd_open"] is not None:
-        return (Decimal(r["usd_open"]), Decimal(r["usd_high"]), Decimal(r["usd_low"]), Decimal(r["usd_close"]),
-                r["usd_samples"])
+        return {"open": Decimal(r["usd_open"]), "high": Decimal(r["usd_high"]), "low": Decimal(r["usd_low"]),
+                "close": Decimal(r["usd_close"]), "samples": r["usd_samples"], "first_at": r["usd_first_at"],
+                "last_at": r["usd_last_at"], "quality": r["usd_quality"]}
     return None
 
 
@@ -57,13 +59,12 @@ def _merge_usd(bar: dict, r) -> None:
         return
     current = bar["usd"]
     if current is None:
-        bar["usd"] = {"open": usd[0], "high": usd[1], "low": usd[2], "close": usd[3], "samples": usd[4],
-                      "first_at": r["first_at"], "last_at": r["last_at"], "quality": r["quality"]}
+        bar["usd"] = usd
         return
-    current["high"], current["low"] = max(current["high"], usd[1]), min(current["low"], usd[2])
-    current["close"], current["samples"] = usd[3], current["samples"] + usd[4]
-    current["last_at"] = r["last_at"]
-    current["quality"] = max(current["quality"], r["quality"], key=HISTORY_QUALITY.index)
+    current["high"], current["low"] = max(current["high"], usd["high"]), min(current["low"], usd["low"])
+    current["close"], current["samples"] = usd["close"], current["samples"] + usd["samples"]
+    current["last_at"] = usd["last_at"]
+    current["quality"] = max(current["quality"], usd["quality"], key=HISTORY_QUALITY.index)
 
 
 def build_bars(rows, interval: str, now: datetime) -> tuple[list[dict], int]:
@@ -97,12 +98,20 @@ def _stored(bar: dict) -> tuple:
     return (str(bar["open"]), str(bar["high"]), str(bar["low"]), str(bar["close"]), bar["first_at"], bar["last_at"],
             bar["samples"], bar["quality"], *[None if k not in usd else str(usd[k]) for k in ("open", "high", "low",
                                                                                               "close")],
-            usd.get("samples", 0))
+            usd.get("samples", 0), usd.get("first_at"), usd.get("last_at"), usd.get("quality"))
 
 
-def compact_history(conn, now: datetime, keep: timedelta = HISTORY_RETENTION) -> dict:
+def eligible_minutes(conn, now: datetime, keep: timedelta = HISTORY_RETENTION) -> list[tuple]:
+    return [tuple(r) for r in conn.execute(
+        """SELECT bucket, open, high, low, close, first_at, last_at, samples, quality, usd_krw FROM nav_history
+           WHERE span_minutes = 1 AND bucket < ? ORDER BY bucket""", (iso(bucket_start(now - keep, "5m")),))]
+
+
+def compact_history(conn, now: datetime, keep: timedelta = HISTORY_RETENTION, backed_up: list | None = None) -> dict:
     cutoff = iso(bucket_start(now - keep, "5m"))
     with write_tx(conn):
+        if backed_up is not None and eligible_minutes(conn, now, keep) != backed_up:
+            raise ValueError("minute rows changed after the verified backup; run the compaction again")
         rows = conn.execute("SELECT * FROM nav_history WHERE span_minutes = 1 AND bucket < ? ORDER BY bucket",
                             (cutoff,)).fetchall()
         if not rows:

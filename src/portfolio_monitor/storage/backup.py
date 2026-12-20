@@ -16,7 +16,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from portfolio_monitor.config import ConfigError, load_secrets, load_settings
-from portfolio_monitor.ohlc import compact_history
+from portfolio_monitor.ohlc import compact_history, eligible_minutes
 from portfolio_monitor.storage.db import MIGRATIONS_DIR, connect
 
 MAGIC = b"PEMBK1\n"
@@ -243,12 +243,12 @@ def compact_with_backup(db_path: Path, backup_dir: Path, key: bytes, now: dateti
         restore_backup(path, restored, key)
         check = sqlite3.connect(restored)
         try:
-            check.execute("SELECT COUNT(*) FROM nav_history").fetchone()
+            backed_up = eligible_minutes(check, now)
         finally:
             check.close()
     conn = connect(db_path)
     try:
-        result = compact_history(conn, now)
+        result = compact_history(conn, now, backed_up=backed_up)
     finally:
         conn.close()
     return {"backup": path.name, **result}

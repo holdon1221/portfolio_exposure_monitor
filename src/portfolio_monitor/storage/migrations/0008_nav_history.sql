@@ -1,5 +1,5 @@
 CREATE TABLE nav_history (
-    bucket TEXT NOT NULL,
+    bucket TEXT PRIMARY KEY,
     span_minutes INTEGER NOT NULL CHECK (span_minutes IN (1, 5)),
     open TEXT NOT NULL,
     high TEXT NOT NULL,
@@ -14,8 +14,7 @@ CREATE TABLE nav_history (
     usd_high TEXT,
     usd_low TEXT,
     usd_close TEXT,
-    usd_samples INTEGER NOT NULL DEFAULT 0 CHECK (usd_samples >= 0),
-    PRIMARY KEY (bucket, span_minutes)
+    usd_samples INTEGER NOT NULL DEFAULT 0 CHECK (usd_samples >= 0)
 );
 
 INSERT INTO nav_history (bucket, span_minutes, open, high, low, close, first_at, last_at, samples, quality, usd_krw)

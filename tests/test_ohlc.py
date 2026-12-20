@@ -12,7 +12,9 @@ def t(*args):
 
 def row(bucket, o, h, low, c, n=1, span=1, quality="exact", rate=None, usd=None):
     return {"usd_krw": rate, "usd_open": usd and str(usd[0]), "usd_high": usd and str(usd[1]),
-            "usd_low": usd and str(usd[2]), "usd_close": usd and str(usd[3]), "usd_samples": usd[4] if usd else 0,"bucket": bucket.strftime("%Y-%m-%dT%H:%M:%S.000000Z"), "span_minutes": span, "open": str(o),
+            "usd_low": usd and str(usd[2]), "usd_close": usd and str(usd[3]), "usd_samples": usd[4] if usd else 0,
+            "usd_first_at": usd and bucket.isoformat(), "usd_last_at": usd and bucket.isoformat(),
+            "usd_quality": usd and quality,"bucket": bucket.strftime("%Y-%m-%dT%H:%M:%S.000000Z"), "span_minutes": span, "open": str(o),
             "high": str(h), "low": str(low), "close": str(c), "first_at": bucket.isoformat(),
             "last_at": (bucket + timedelta(minutes=span - 1)).isoformat(), "samples": n, "quality": quality}
 
