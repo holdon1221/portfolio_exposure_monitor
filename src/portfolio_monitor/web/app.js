@@ -6,7 +6,7 @@ const STALE_SNAPSHOT_MS = 3 * 60 * 1000;
 const state = {
   authenticated: false, view: "overview", latest: null, currency: "KRW", timer: null, charts: {},
   controller: null, account: null, etf: null, etfOffset: 0, parentClass: null, open: new Set(), period: null, seq: 0,
-  events: [], probe: 0, startupFailed: false, pendingLogout: false, logout: null, onlineAt: 0, signingIn: false, generation: 0, inflight: false,
+  events: [], probe: 0, startupFailed: false, onlineAt: 0, logout: null, generation: 0, inflight: false,
 };
 const $ = (id) => document.getElementById(id);
 
@@ -566,15 +566,15 @@ async function start() {
 
 async function boot() {
   const probe = ++state.probe;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (;;) {
     const started = Date.now();
     try {
       const response = await fetch("/v1/session", { credentials: "same-origin", cache: "no-store" });
-      const authenticated = response.ok && (await response.json()).authenticated;
+      if (!response.ok) throw new Error(`session ${response.status}`);
+      const authenticated = (await response.json()).authenticated;
       if (probe !== state.probe || state.authenticated) return;
       state.startupFailed = false;
-      if (authenticated) return start();
-      return showLogin();
+      return authenticated ? start() : showLogin();
     } catch {
       if (probe !== state.probe || state.authenticated) return;
       if (state.onlineAt <= started) break;
@@ -584,32 +584,9 @@ async function boot() {
   showLogin("서버에 연결할 수 없습니다.");
 }
 
-async function attemptLogout() {
-  for (let attempt = 0; attempt < 2 && state.pendingLogout; attempt += 1) {
-    const started = Date.now();
-    try {
-      const response = await fetch("/v1/logout", { method: "POST", credentials: "same-origin" });
-      if (state.pendingLogout) state.pendingLogout = !response.ok && response.status !== 401;
-    } catch {
-      if (state.onlineAt <= started) break;
-    }
-  }
-  return state.pendingLogout ? "서버 로그아웃 실패: 화면 데이터만 지웠습니다. 연결되면 다시 시도합니다." : "";
-}
-
-function serverLogout() {
-  if (!state.logout) {
-    state.pendingLogout = true;
-    state.logout = attemptLogout().finally(() => { state.logout = null; });
-  }
-  return state.logout;
-}
-
 function online() {
   state.onlineAt = Date.now();
-  if (state.pendingLogout) {
-    if (!state.signingIn) serverLogout();
-  } else if (state.authenticated) refresh();
+  if (state.authenticated) refresh();
   else if (state.startupFailed) boot();
 }
 
@@ -619,7 +596,6 @@ $("login").addEventListener("submit", async (event) => {
   state.startupFailed = false;
   const button = $("login").querySelector("button");
   button.disabled = true;
-  state.signingIn = true;
   try {
     if (state.logout) await state.logout;
     const response = await fetch("/v1/login", { method: "POST", credentials: "same-origin",
@@ -627,7 +603,6 @@ $("login").addEventListener("submit", async (event) => {
     $("password").value = "";
     if (response.ok) {
       $("login-error").textContent = "";
-      state.pendingLogout = false;
       start();
     } else {
       $("login-error").textContent = response.status === 429 ? "시도 횟수 초과" : "로그인 실패";
@@ -636,13 +611,13 @@ $("login").addEventListener("submit", async (event) => {
     $("login-error").textContent = "서버에 연결할 수 없습니다.";
   } finally {
     button.disabled = false;
-    state.signingIn = false;
-    if (state.pendingLogout && navigator.onLine) serverLogout();
   }
 });
-$("logout").addEventListener("click", async () => {
+$("logout").addEventListener("click", () => {
+  document.cookie = "pem_logout=1; path=/; Secure; SameSite=Strict";
   endSession();
-  $("login-error").textContent = await serverLogout();
+  state.logout = fetch("/v1/logout", { method: "POST", credentials: "same-origin", signal: AbortSignal.timeout(5000) })
+    .catch(() => {}).finally(() => { state.logout = null; });
 });
 function show(view) {
   state.view = view;

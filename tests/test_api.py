@@ -95,7 +95,7 @@ def test_login_cookie_flags_and_logout(client):
     out = client.post("/v1/logout")
     assert out.status_code == 200 and 'pem_session=""' in out.headers["set-cookie"]
     assert client.get("/v1/portfolio/latest").status_code == 401
-    assert client.post("/v1/logout").status_code == 401
+    assert client.post("/v1/logout").status_code == 200
 
 
 def test_rate_limited_login(client):
@@ -428,3 +428,15 @@ def test_ohlc_returns_every_overlapping_gap(client, tmp_path):
     body = client.get("/v1/portfolio/ohlc", params={"from": "2026-11-30T00:00:00Z", "to": "2026-12-01T00:00:00Z",
                                                      "interval": "1h"}).json()
     assert len(body["gaps"]) == 1001
+
+
+def test_logout_marker_ends_the_session_without_the_server_at_logout_time(client):
+    login(client)
+    client.cookies.set("pem_logout", "1", domain="testserver.local")
+    assert client.get("/v1/session").json() == {"authenticated": False}
+    assert client.get("/v1/portfolio/latest").status_code == 401
+    r = login(client)
+    assert "pem_logout" in r.headers.get("set-cookie", "") and "pem_logout" not in client.cookies
+    assert client.get("/v1/portfolio/latest").status_code == 200
+    client.cookies.clear()
+    assert client.post("/v1/logout").status_code == 200
