@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import fcntl
+import hashlib
 import logging
 import random
 import shutil
@@ -251,11 +252,9 @@ class Collector:
 
     def product_lookup(self):
         path = self.settings.products
-        if path is None:
-            return None
         try:
-            stamp = path.stat().st_mtime_ns
-            if stamp != getattr(self, "_products_stamp", None):
+            stamp = hashlib.sha256(path.read_bytes()).hexdigest() if path is not None else None
+            if path is not None and stamp != getattr(self, "_products_stamp", None):
                 record_products(self.conn, load_products(self.taxonomy, path), self.clock())
                 self._products_stamp = stamp
                 repo.resolve_alert(self.conn, "classification:products", self.clock())

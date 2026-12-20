@@ -36,6 +36,7 @@ class Classification:
     fund: bool = False
     country: str | None = None
     index: str | None = None
+    maturity: str | None = None
 
 
 @dataclass(frozen=True)

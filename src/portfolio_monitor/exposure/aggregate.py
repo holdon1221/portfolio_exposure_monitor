@@ -22,8 +22,10 @@ def _bucket_key(leaf: Leaf, dimension: str) -> tuple[str, str]:
     if dimension in ("index", "country"):
         value = getattr(c, dimension) or UNASSIGNED
         return value, value
-    if c.asset_class in (INDEX, FIXED_INCOME) and c.entity:
-        return f"{c.asset_class} > {c.entity}", c.entity
+    if c.asset_class == INDEX and c.entity:
+        return f"{INDEX} > {c.entity}", c.entity
+    if c.asset_class == FIXED_INCOME and c.maturity:
+        return f"{FIXED_INCOME} > {c.maturity}", c.maturity
     if c.asset_class != EQUITY:
         return c.asset_class, c.asset_class
     parts: list[str] = []

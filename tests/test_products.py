@@ -110,7 +110,6 @@ def test_maturity_bucket_bounds_are_configurable_and_reject_negative():
     product("A", 'type = "single_sector"\nmultiple = "1"\nsector = "Health"'),
     product("A", 'type = "index"\nmultiple = "1"\nsector = "Health Care"'),
     product("A", 'type = "bond"\nmultiple = "1"\nmaturity = "long"'),
-    product("A", 'type = "bond"\nmultiple = "2"\nmaturity_years = "15"'),
     product("A", 'type = "bond"\nmultiple = "1"\nmaturity_years = "-1"'),
     product("A", 'type = "cash_equivalent"\nmultiple = "1"\ncash_kind = "fund"'),
     product("A", 'type = "single_sector"\nsector = "Health Care"'),
@@ -157,7 +156,7 @@ def test_regression_bond_bucket_comes_from_documented_maturity_and_file_bounds(t
     f = tmp_path / "p.toml"
     f.write_text('[bond_maturity]\nbounds = ["0.5", "2", "5"]\n'
                  + product("B", 'type = "bond"\nmultiple = "1"\nmaturity_years = "4"'))
-    assert load_products(TAX, f)[K("stock", "US", "B")].classification.entity == "intermediate"
+    assert load_products(TAX, f)[K("stock", "US", "B")].classification.maturity == "intermediate"
 
 
 def test_regression_revision_reference_changes_with_any_profile_field(tmp_path):
@@ -319,3 +318,67 @@ def test_regression_removal_enters_snapshot_inputs_and_knowledge(tmp_path):
     assert after.knowledge_used >= minute + timedelta(seconds=50)
     assert [r for kind, r in after.inputs if kind == "product"] != [r for kind, r in before.inputs if kind == "product"]
     assert any(kind == "product" and "removed" in r for kind, r in after.inputs)
+
+
+def test_regression_lookup_orders_by_recorded_time_and_refs_carry_it(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from portfolio_monitor.classification.products import ProductLookup, record_products
+    from portfolio_monitor.models import iso
+    conn = history_db(tmp_path)
+    t = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    f = tmp_path / "p.toml"
+    f.write_text(product("S", 'type = "single_sector"\nmultiple = "3"\nsector = "Health Care"'))
+    record_products(conn, load_products(TAX, f), t + timedelta(seconds=2))
+    conn.execute("INSERT INTO product_versions (instrument_key, recorded_at, digest, entry) VALUES (?, ?, NULL, NULL)",
+                 ("stock:US:S", iso(t + timedelta(seconds=1))))
+    key = K("stock", "US", "S")
+    assert ProductLookup(conn, TAX, t + timedelta(seconds=2))(key).multiple == 3
+    f.write_text("")
+    record_products(conn, load_products(TAX, f), t + timedelta(seconds=3))
+    f.write_text(product("S", 'type = "single_sector"\nmultiple = "3"\nsector = "Health Care"'))
+    record_products(conn, load_products(TAX, f), t + timedelta(seconds=4))
+    first = ProductLookup(conn, TAX, t + timedelta(seconds=2))(key).ref
+    second = ProductLookup(conn, TAX, t + timedelta(seconds=5))(key).ref
+    assert first != second
+
+
+def test_regression_numbers_must_be_quoted_decimals(tmp_path):
+    f = tmp_path / "p.toml"
+    f.write_text(product("S", 'type = "single_sector"\nmultiple = 1.0000000000000001\nsector = "Health Care"'))
+    with pytest.raises(TaxonomyError):
+        load_products(TAX, f)
+
+
+def test_regression_leveraged_bond_keeps_multiple_and_bucket_and_other_bonds_keep_keys(tmp_path):
+    from portfolio_monitor.exposure.lookthrough import Leaf
+    f = tmp_path / "p.toml"
+    f.write_text(product("B", 'type = "bond"\nmultiple = "-3"\nmaturity_years = "20"')
+                 + product("U", 'type = "bond"\nmultiple = "2"\nmaturity_years = "0.1"'))
+    items = load_products(TAX, f)
+    out = expand("acct", K("stock", "US", "B"), D(100), "exact", lambda k: None, lambda k: None, products=items.get)
+    assert out.leaves[0].exposure == D(-300)
+    assert items[K("stock", "US", "U")].classification.asset_class == "Fixed Income"
+    plain = Leaf("a", "SYN", Classification("Fixed Income", entity="SYN"), D(50), "exact", ("SYN",))
+    agg = aggregate(out.leaves + [plain], D(1000), True)
+    assert "Fixed Income" in agg["dimensions"]["sector"] and "Fixed Income > long" in agg["dimensions"]["sector"]
+
+
+def test_regression_stored_history_is_used_without_a_file_and_content_changes_are_detected(tmp_path):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    import os
+    from portfolio_monitor.collector import Collector
+    conn = history_db(tmp_path)
+    now = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    f = tmp_path / "p.toml"
+    f.write_text(product("S", 'type = "single_sector"\nmultiple = "2"\nsector = "Health Care"'))
+    stub = SimpleNamespace(settings=SimpleNamespace(products=f), taxonomy=TAX, conn=conn, clock=lambda: now)
+    Collector.product_lookup(stub)
+    stat = f.stat()
+    f.write_text(product("S", 'type = "single_sector"\nmultiple = "bad"\nsector = "Health Care"'))
+    os.utime(f, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    Collector.product_lookup(stub)
+    assert conn.execute("SELECT COUNT(*) FROM alerts WHERE alert_key = 'classification:products' "
+                        "AND resolved_at IS NULL").fetchone()[0] == 1
+    stub.settings.products = None
+    assert Collector.product_lookup(stub)(now)(K("stock", "US", "S")).multiple == 2
