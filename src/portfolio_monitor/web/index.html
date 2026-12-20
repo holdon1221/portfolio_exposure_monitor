@@ -72,9 +72,14 @@
     </section>
     <section id="history" class="view" hidden>
       <div class="filters">
-        <select id="range">
+        <select id="range" aria-label="조회 기간">
           <option value="1">1일</option><option value="7">7일</option><option value="30">30일</option>
           <option value="365">1년</option>
+        </select>
+        <select id="interval" aria-label="봉 단위">
+          <option value="1m">1분</option><option value="5m" selected>5분</option><option value="15m">15분</option>
+          <option value="1h">1시간</option><option value="4h">4시간</option><option value="1d">일</option>
+          <option value="1w">주</option><option value="1M">월</option><option value="1y">년</option>
         </select>
       </div>
       <div id="history-chart" class="chart"></div>

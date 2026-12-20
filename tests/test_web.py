@@ -54,7 +54,7 @@ def test_app_uses_no_storage_or_innerhtml():
     js = (WEB / "app.js").read_text()
     for forbidden in ("localStorage", "sessionStorage", "indexedDB", "innerHTML", "eval(", "new Function"):
         assert forbidden not in js
-    assert 'cache: "no-store"' in js and "setInterval(refresh, 10000)" in js
+    assert 'cache: "no-store"' in js and "setInterval(() => refresh(true), 10000)" in js
 
 
 def test_vendor_license_present():
