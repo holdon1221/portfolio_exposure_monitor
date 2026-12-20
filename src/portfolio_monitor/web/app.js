@@ -1,7 +1,8 @@
 "use strict";
 
 const LEVELS = ["asset_class", "sector", "industry_group", "industry", "sub_industry", "entity"];
-const NON_EQUITY = new Set(["Cryptocurrency", "Stablecoins", "Fixed Income", "Commodities", "Other", "Unknown data"]);
+const NON_EQUITY = new Set(["Cryptocurrency", "Stablecoins", "Fixed Income", "Commodities", "Other", "Unknown data",
+  "Index"]);
 const STALE_SNAPSHOT_MS = 3 * 60 * 1000;
 const state = {
   authenticated: false, view: "overview", latest: null, currency: "KRW", timer: null, charts: {},
@@ -123,6 +124,7 @@ async function overview() {
     card("NAV", money(t.nav_krw, rate), partialNote),
     card("현금", amount(t.cash), partialNote),
     card("스테이블코인", amount(t.stablecoins), partialNote),
+    card("현금성 자산", amount(latest.cash_equivalents), `MMF·RP·초단기채 · 리스크 제외 ${partialNote}`.trim()),
     card("ETF 내부 현금", amount(latest.etf_internal.cash), "리스크 익스포져 제외"),
     card("ETF 미항목화 잔액", amount(latest.etf_internal.unitemized),
       "공시 총자산·총부채와 개별 보유내역의 차액 — 현금 아님, 리스크 익스포져 제외"),
@@ -168,7 +170,8 @@ function drill(bucket) {
 function inScope(row, level) {
   if (level === "entity" && (row.path === undefined || row.asset_class === undefined)) return true;
   if (state.parentClass) {
-    const cls = level === "entity" ? row.asset_class : (row.key.includes(" > ") || !NON_EQUITY.has(row.key) ? "Equity" : row.key);
+    const head = row.key.split(" > ")[0];
+    const cls = level === "entity" ? row.asset_class : (NON_EQUITY.has(head) ? head : "Equity");
     if (cls !== state.parentClass) return false;
   }
   if (!state.parent) return true;
