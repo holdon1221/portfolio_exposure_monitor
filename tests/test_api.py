@@ -416,3 +416,15 @@ def test_ohlc_returns_recorded_collection_gaps(client, tmp_path):
     later = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:30:00Z", "to": "2026-12-01T01:00:00Z",
                                                       "interval": "5m"}).json()
     assert later["gaps"] == []
+
+
+def test_ohlc_returns_every_overlapping_gap(client, tmp_path):
+    conn = connect(tmp_path / "m.db")
+    start = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    conn.executemany("INSERT INTO collection_gaps VALUES (?, ?, 'test', ?)",
+                     [((start + timedelta(minutes=i)).strftime("%Y-%m-%dT%H:%M:%S.000000Z"),) * 3 for i in range(1001)])
+    conn.close()
+    login(client)
+    body = client.get("/v1/portfolio/ohlc", params={"from": "2026-11-30T00:00:00Z", "to": "2026-12-01T00:00:00Z",
+                                                     "interval": "1h"}).json()
+    assert len(body["gaps"]) == 1001

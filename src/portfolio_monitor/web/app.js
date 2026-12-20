@@ -6,7 +6,7 @@ const STALE_SNAPSHOT_MS = 3 * 60 * 1000;
 const state = {
   authenticated: false, view: "overview", latest: null, currency: "KRW", timer: null, charts: {},
   controller: null, account: null, etf: null, etfOffset: 0, parentClass: null, open: new Set(), period: null, seq: 0,
-  events: [], probe: 0, startupFailed: false, pendingLogout: false, logout: null, onlineAt: 0, generation: 0, inflight: false,
+  events: [], probe: 0, startupFailed: false, pendingLogout: false, logout: null, onlineAt: 0, signingIn: false, generation: 0, inflight: false,
 };
 const $ = (id) => document.getElementById(id);
 
@@ -126,7 +126,8 @@ async function overview() {
         + amount(Number(latest.coverage.total_abs) - Number(latest.coverage.classified_abs))
         + (unvalued ? ` · 미평가 ${unvalued}건 제외` : "") + (latest.missing_accounts.length ? " · 누락 계좌 제외" : "")));
   $("overview-meta").textContent = `계산 ${utc(latest.retrieved_at)} UTC · rev ${latest.revision} (${latest.revision_kind})`;
-  await Promise.all([history(), industries()]);
+  const failed = (await Promise.allSettled([history(), industries()])).find((r) => r.status === "rejected");
+  if (failed) throw failed.reason;
 }
 
 async function industries() {
@@ -606,8 +607,9 @@ function serverLogout() {
 
 function online() {
   state.onlineAt = Date.now();
-  if (state.pendingLogout) serverLogout();
-  else if (state.authenticated) refresh();
+  if (state.pendingLogout) {
+    if (!state.signingIn) serverLogout();
+  } else if (state.authenticated) refresh();
   else if (state.startupFailed) boot();
 }
 
@@ -617,14 +619,15 @@ $("login").addEventListener("submit", async (event) => {
   state.startupFailed = false;
   const button = $("login").querySelector("button");
   button.disabled = true;
+  state.signingIn = true;
   try {
     if (state.logout) await state.logout;
-    state.pendingLogout = false;
     const response = await fetch("/v1/login", { method: "POST", credentials: "same-origin",
       headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: $("password").value }) });
     $("password").value = "";
     if (response.ok) {
       $("login-error").textContent = "";
+      state.pendingLogout = false;
       start();
     } else {
       $("login-error").textContent = response.status === 429 ? "시도 횟수 초과" : "로그인 실패";
@@ -633,6 +636,8 @@ $("login").addEventListener("submit", async (event) => {
     $("login-error").textContent = "서버에 연결할 수 없습니다.";
   } finally {
     button.disabled = false;
+    state.signingIn = false;
+    if (state.pendingLogout && navigator.onLine) serverLogout();
   }
 });
 $("logout").addEventListener("click", async () => {
