@@ -272,6 +272,15 @@ def test_late_revisions_rebuild_the_compacted_row_from_snapshots(tmp_path):
     c.close()
     restated = get(0, 5, "5m")
     assert [b["samples"] for b in restated["bars"]] == [2] and restated["excluded_minutes"] == 0
+    c = connect(db)
+    for minute, hours in ((start, 3), (start + timedelta(minutes=2), 4)):
+        later = minute + timedelta(hours=hours)
+        repo.write_portfolio_revision(c, minute, "late", minute, later, later,
+                                      {"nav_krw": D(1), "usd_krw": None, "nav_quality": "partial",
+                                       "completeness": "partial"}, [("run", str(hours))], {"*": {}}, "v1")
+    c.close()
+    empty = get(0, 5, "5m")
+    assert empty["bars"] == [] and empty["earliest"] is None and empty["excluded_minutes"] == 2
 
 
 def test_a_compacted_bucket_stays_compacted_without_usable_minutes(conn):
@@ -287,7 +296,7 @@ def test_a_compacted_bucket_stays_compacted_without_usable_minutes(conn):
                                       "v1")
 
     revise(1, "partial", "late", 1)
-    assert rows(conn) == []
+    assert [(r["span_minutes"], r["samples"], r["open"], r["minutes"]) for r in rows(conn)] == [(5, 0, None, None)]
     revise(100, "exact", "restatement", 2)
     assert [(r["span_minutes"], r["samples"], r["minutes"]) for r in rows(conn)] == [(5, 1, 1)]
 

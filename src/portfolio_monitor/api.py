@@ -314,7 +314,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         conn.execute("BEGIN")
         try:
             common = _common(conn)
-            rows = conn.execute("SELECT * FROM nav_history WHERE bucket >= ? AND bucket < ? ORDER BY bucket",
+            rows = conn.execute("SELECT * FROM nav_history WHERE samples > 0 AND bucket >= ? AND bucket < ? ORDER BY bucket",
                                 (iso(a - timedelta(minutes=4)), iso(b))).fetchall()
             inside, boundary = [], []
             for r in rows:
@@ -326,7 +326,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                     boundary.append(r)
             minutes = conn.execute("SELECT COUNT(DISTINCT minute) FROM portfolio_snapshots WHERE minute >= ? "
                                    "AND minute < ?", (iso(a), iso(b))).fetchone()[0]
-            earliest = conn.execute("SELECT MIN(bucket) FROM nav_history").fetchone()[0]
+            earliest = conn.execute("SELECT MIN(bucket) FROM nav_history WHERE samples > 0").fetchone()[0]
             gaps = [dict(r) for r in conn.execute(
                 """SELECT from_minute, to_minute, reason FROM collection_gaps WHERE to_minute >= ? AND from_minute < ?
                    ORDER BY from_minute""", (iso(a), iso(b)))]
