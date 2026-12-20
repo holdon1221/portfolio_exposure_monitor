@@ -93,6 +93,8 @@ def _product(taxonomy: Taxonomy, item: dict, bounds: tuple[Decimal, Decimal, Dec
     document, statement = _text(item, "document"), _text(item, "statement")
     if not kind or not venue or not symbol or kind_type not in TYPES:
         raise TaxonomyError("products need kind, venue, symbol and a known type")
+    if kind not in ("stock", "etf", "fund"):
+        raise TaxonomyError("products must be listed securities (kind stock, etf or fund)")
     if not document or not DOCUMENT_RE.fullmatch(document) or not statement:
         raise TaxonomyError("products need an https document and the quoted statement")
     try:

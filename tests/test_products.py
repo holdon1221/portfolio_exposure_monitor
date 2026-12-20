@@ -549,3 +549,12 @@ def test_regression_product_entities_use_the_escaped_instrument_key():
     entities = {key: p.classification.entity for key, p in loaded.items()}
     assert len(set(entities.values())) == 2
     assert all(entity == symbol(key) for key, entity in entities.items())
+
+
+def test_regression_products_cannot_override_tokens_or_cash():
+    for kind, venue, sym in (("asset", "CRYPTO", "USDC"), ("cash", "BROKER", "KRW")):
+        text = (f'[[product]]\nkind = "{kind}"\nvenue = "{venue}"\nsymbol = "{sym}"\ndocument = "{DOC}"\n'
+                f'statement = "Synthetic objective."\ndocument_date = "2026-09-28"\n'
+                f'type = "index"\nmultiple = "2"\nindex = "US Broad Market"\ncountry = "US"\n')
+        with pytest.raises(TaxonomyError):
+            load_products_text(TAX, text)
