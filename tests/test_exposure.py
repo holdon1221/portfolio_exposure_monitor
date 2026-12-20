@@ -597,3 +597,17 @@ def test_regression_currency_kinds_follow_iso_metadata_and_market_aliases():
     assert rows["XDR|special"]["native"] == D(1) and rows["NZD|fiat"]["native"] == D(2)
     assert rows["CNH|fiat"]["iso"] == "CNY" and rows["CNH|fiat"]["native"] == D(5)
     assert "XDR|crypto" not in rows and "CNH|crypto" not in rows
+
+
+def test_regression_currency_metadata_on_every_row_and_leg_and_version_bump():
+    from portfolio_monitor.snapshot import CALCULATION_VERSION
+    xdr = Position("x", X, D(10), "XDR", D(1))
+    fx = Position("fx:c", K("fx", "BROKER", "CNHXDR"), D(100), "CNH", D("0.1"))
+    result = value_account(fetch([xdr, fx], cash={"KRW": D(0)}), Market({}, {"KRW": ONE, "XDR": D(2000),
+                                                                           "CNH": D(200)}), classify, compose)
+    row = result.currencies["XDR|security"]
+    assert (row["currency_kind"], row["iso"]) == ("special", "XDR")
+    legs = {leg["currency"]: leg for leg in result.fx_legs}
+    assert (legs["CNH"]["currency_kind"], legs["CNH"]["iso"]) == ("fiat", "CNY")
+    assert legs["XDR"]["currency_kind"] == "special"
+    assert CALCULATION_VERSION == "calc-2026.2"
