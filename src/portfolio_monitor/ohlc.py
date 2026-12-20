@@ -47,15 +47,19 @@ def _usd(r) -> tuple[Decimal, Decimal, Decimal, Decimal, int] | None:
     return None
 
 
-def _merge_usd(bar: dict, usd) -> None:
+def _merge_usd(bar: dict, r) -> None:
+    usd = _usd(r)
     if usd is None:
         return
     current = bar["usd"]
     if current is None:
-        bar["usd"] = {"open": usd[0], "high": usd[1], "low": usd[2], "close": usd[3], "samples": usd[4]}
+        bar["usd"] = {"open": usd[0], "high": usd[1], "low": usd[2], "close": usd[3], "samples": usd[4],
+                      "first_at": r["first_at"], "last_at": r["last_at"], "quality": r["quality"]}
         return
     current["high"], current["low"] = max(current["high"], usd[1]), min(current["low"], usd[2])
     current["close"], current["samples"] = usd[3], current["samples"] + usd[4]
+    current["last_at"] = r["last_at"]
+    current["quality"] = max(current["quality"], r["quality"], key=HISTORY_QUALITY.index)
 
 
 def build_bars(rows, interval: str, now: datetime) -> tuple[list[dict], int]:
@@ -74,11 +78,11 @@ def build_bars(rows, interval: str, now: datetime) -> tuple[list[dict], int]:
                            "low": low, "close": Decimal(r["close"]), "first_at": r["first_at"],
                            "last_at": r["last_at"], "samples": r["samples"], "quality": r["quality"],
                            "closed": now >= end, "usd": None}
-            _merge_usd(bars[start], _usd(r))
+            _merge_usd(bars[start], r)
             continue
         bar["high"], bar["low"] = max(bar["high"], high), min(bar["low"], low)
         bar["close"], bar["last_at"] = Decimal(r["close"]), r["last_at"]
         bar["samples"] += r["samples"]
         bar["quality"] = max(bar["quality"], r["quality"], key=HISTORY_QUALITY.index)
-        _merge_usd(bar, _usd(r))
+        _merge_usd(bar, r)
     return list(bars.values()), omitted

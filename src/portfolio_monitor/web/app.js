@@ -351,6 +351,7 @@ function drawCandles(id, data) {
     return item;
   });
   c.setOption({
+    useUTC: true,
     tooltip: {
       trigger: "axis", axisPointer: { type: "cross" },
       formatter: (items) => {
@@ -372,6 +373,13 @@ async function history() {
   const start = new Date(end.getTime() - days * 86400000);
   const auto = days < 1 ? "1m" : days <= 1 ? "5m" : days <= 7 ? "1h" : days <= 30 ? "4h" : days <= 365 ? "1d" : "1w";
   const interval = $("interval").value === "auto" ? auto : $("interval").value;
+  const minutes = { "1m": 1, "5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440 }[interval];
+  if (minutes && (days * 1440 / minutes > 1000 || (days > 366 && minutes < 1440))) {
+    chart("history-chart")?.clear();
+    $("history-notes").replaceChildren(el("p", { class: "error" },
+      `${interval} 봉은 이 기간에 너무 많습니다. 더 긴 봉 간격이나 더 짧은 기간을 선택하세요.`));
+    return;
+  }
   const data = await api(`/v1/portfolio/ohlc?from=${start.toISOString()}&to=${end.toISOString()}&interval=${interval}`);
   drawCandles("history-chart", data);
   const since = new Date(Math.max(start.getTime(), end.getTime() - 365 * 86400000));

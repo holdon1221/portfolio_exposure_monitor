@@ -58,5 +58,8 @@ def test_usd_bars_use_each_minute_rate_and_skip_minutes_without_one():
     bars, _ = build_bars(rows, "1h", t(2026, 12, 3))
     usd = bars[0]["usd"]
     assert (usd["open"], usd["high"], usd["low"], usd["close"], usd["samples"]) == (D(1), D(3), D("0.25"), D(1), 7)
+    only = build_bars([rows[0], row(t(2026, 12, 2, 0, 1), 9, 9, 9, 9, quality="stale")], "5m", t(2026, 12, 3))[0][0]
+    assert only["usd"]["samples"] == 1 and only["usd"]["quality"] == "exact"
+    assert only["usd"]["last_at"] == only["usd"]["first_at"] and only["quality"] == "stale"
     assert bars[0]["low"] == D(5) and bars[0]["samples"] == 9
     assert build_bars(rows[2:3], "1m", t(2026, 12, 3))[0][0]["usd"] is None
