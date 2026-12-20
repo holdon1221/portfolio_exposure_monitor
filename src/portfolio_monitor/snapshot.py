@@ -34,8 +34,11 @@ def _price_keys(fetches) -> list[InstrumentKey]:
     for fetch in fetches:
         for p in fetch.positions:
             keys.add(p.instrument)
-            if p.instrument.kind == "swap" and isinstance(p.currency, str) and p.currency:
-                keys.add(InstrumentKey("asset", "CRYPTO", p.currency))
+            if p.instrument.kind == "swap":
+                spec = p.extra.get("spec") if isinstance(p.extra.get("spec"), dict) else {}
+                for code in (p.currency, spec.get("settleCcy"), spec.get("ctValCcy")):
+                    if isinstance(code, str) and code:
+                        keys.add(InstrumentKey("asset", "CRYPTO", code))
     return sorted(keys, key=lambda k: (k.kind, k.venue, k.symbol))
 
 
