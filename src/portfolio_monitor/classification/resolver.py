@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import tomllib
+from contextlib import nullcontext
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -66,7 +67,9 @@ def load_overrides(taxonomy: Taxonomy, valid_from: datetime, path: Path = DEFAUL
 def _same(existing: dict | None, row: dict) -> bool:
     return existing is not None and existing["asset_class"] != repo.REVOKED and all(
         existing[f] == row[f] for f in repo.CLASSIFICATION_FIELDS) and bool(existing["fund"]) == row["fund"] and \
-        json.loads(existing["themes"]) == list(row["themes"])
+        json.loads(existing["themes"]) == list(row["themes"]) and \
+        json.loads(existing["evidence"]) == json.loads(json.dumps(row["evidence"], default=str)) and \
+        Decimal(str(existing["confidence"])) == Decimal(str(row["confidence"]))
 
 
 def sync_overrides(conn: sqlite3.Connection, overrides: dict, now: datetime, taxonomy_version: str) -> int:
@@ -176,9 +179,9 @@ def toss_rows(taxonomy: Taxonomy, sectors: dict, members: dict, mapping: dict, h
 
 
 def sync_toss(conn: sqlite3.Connection, rows: dict, problems: dict, now: datetime, taxonomy_version: str,
-              source: str = "toss", enqueue: bool = True) -> int:
+              source: str = "toss", enqueue: bool = True, tx: bool = True) -> int:
     written = 0
-    with write_tx(conn):
+    with write_tx(conn) if tx else nullcontext(conn):
         current = repo.latest_by_source(conn, source)
         for key, row in rows.items():
             instrument = repo.instrument_id(conn, key, now)

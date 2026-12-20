@@ -118,7 +118,8 @@ def test_cik_lookup_handles_share_classes_and_backs_off():
     companies = {"0": {"cik_str": 1, "ticker": "BRK-B", "title": "x"}, "1": {"cik_str": True, "ticker": "BAD"}}
     client = SecClient(AGENT, transport=sec_transport(seen, companies))
     assert asyncio.run(client.cik_for("BRK.B")) == "0000000001"
-    assert asyncio.run(client.cik_for("BAD")) is None
+    with pytest.raises(SecError):
+        asyncio.run(client.cik_for("BAD"))
     assert asyncio.run(client.sic_for("0000000001")) == "2834"
     with pytest.raises(SecError):
         asyncio.run(client.sic_for("1"))
@@ -138,12 +139,12 @@ def test_collector_sic_refresh_keeps_rows_on_transient_failure(tmp_path, monkeyp
     companies = {"0": {"cik_str": 1, "ticker": "AAA", "title": "x"}}
     stub = SimpleNamespace(conn=conn, taxonomy=TAX, clock=lambda: NOW,
                            sec=SecClient(AGENT, transport=sec_transport([], companies, "3841")))
-    asyncio.run(Collector.refresh_sic(stub, {A: "not_in_toss_sectors"}, {}, NOW))
+    asyncio.run(Collector.refresh_sic(stub, ({}, {A: "not_in_toss_sectors"}, {})))
     assert repo.classifications_at(conn, NOW, NOW)[("stock", "US", "AAA")]["industry"] == "Medical Devices"
     later = NOW + timedelta(days=1)
     stub.clock = lambda: later
     stub.sec = SecClient(AGENT, transport=sec_transport([], None))
-    asyncio.run(Collector.refresh_sic(stub, {A: "not_in_toss_sectors"}, {}, later))
+    asyncio.run(Collector.refresh_sic(stub, ({}, {A: "not_in_toss_sectors"}, {})))
     assert repo.classifications_at(conn, later, later)[("stock", "US", "AAA")]["industry"] == "Medical Devices"
     alerts = conn.execute("SELECT alert_key FROM alerts WHERE resolved_at IS NULL").fetchall()
     assert [r[0] for r in alerts] == ["classification:sec_sic"]
@@ -159,7 +160,7 @@ def test_collector_sic_rows_are_recorded_at_write_time(tmp_path, monkeypatch):
     written = NOW + timedelta(minutes=2)
     stub = SimpleNamespace(conn=conn, taxonomy=TAX, clock=lambda: written,
                            sec=SecClient(AGENT, transport=sec_transport([], companies, "2836")))
-    asyncio.run(Collector.refresh_sic(stub, {A: "not_in_toss_sectors"}, {}, NOW))
+    asyncio.run(Collector.refresh_sic(stub, ({}, {A: "not_in_toss_sectors"}, {})))
     assert ("stock", "US", "AAA") not in repo.classifications_at(conn, written, NOW + timedelta(minutes=1))
     assert repo.classifications_at(conn, written, written)[("stock", "US", "AAA")]["sub_industry"] == "Biotechnology"
 
@@ -173,9 +174,124 @@ def test_failed_sic_refresh_drops_rows_whose_toss_situation_changed(tmp_path, mo
     companies = {"0": {"cik_str": 1, "ticker": "AAA", "title": "x"}}
     stub = SimpleNamespace(conn=conn, taxonomy=TAX, clock=lambda: NOW,
                            sec=SecClient(AGENT, transport=sec_transport([], companies, "2836")))
-    asyncio.run(Collector.refresh_sic(stub, {A: "not_in_toss_sectors"}, {}, NOW))
+    asyncio.run(Collector.refresh_sic(stub, ({}, {A: "not_in_toss_sectors"}, {})))
     later = NOW + timedelta(days=1)
     stub.clock, stub.sec = (lambda: later), SecClient(AGENT, transport=sec_transport([], None))
-    asyncio.run(Collector.refresh_sic(stub, {A: "conflicting_toss_sectors"},
-                                      {A: {"Logic & Processors", "Memory"}}, later))
+    asyncio.run(Collector.refresh_sic(stub, ({}, {A: "conflicting_toss_sectors"},
+                                             {A: {"Logic & Processors", "Memory"}})))
     assert ("stock", "US", "AAA") not in repo.classifications_at(conn, later, later)
+
+
+SECTORS3 = {"1": ("Bio", None), "2": ("Memory", None), "3": ("Logic", None), "4": ("Mystery", None)}
+MAPPING3 = {"Bio": "Biotechnology", "Memory": "Memory", "Logic": "Logic & Processors"}
+
+
+def collector_stub(conn, monkeypatch, members, sec_client, toss_ok=True, held=()):
+    from types import MethodType, SimpleNamespace
+    import portfolio_monitor.collector as collector
+    from portfolio_monitor.adapters.common import ProviderError
+
+    async def sectors(_):
+        if not toss_ok:
+            raise ProviderError("http_503")
+        return SECTORS3, members
+
+    async def listings(_):
+        return {}
+    monkeypatch.setattr(collector, "toss_sectors", sectors)
+    monkeypatch.setattr(collector, "toss_listings", listings)
+    monkeypatch.setattr(collector, "component_keys", lambda *a: set())
+    monkeypatch.setattr(collector, "load_toss_mapping", lambda taxonomy: MAPPING3)
+    monkeypatch.setattr(repo, "latest_position_keys", lambda c, ids, now: set(held))
+    stub = SimpleNamespace(conn=conn, taxonomy=TAX, clock=lambda: NOW, accounts=[], sec=sec_client,
+                           toss_market=object())
+    for name, fn in vars(collector.Collector).items():
+        if callable(fn) and not name.startswith("__"):
+            setattr(stub, name, MethodType(fn, stub))
+    return stub
+
+
+def seed_toss_and_hidden_sic(conn, at):
+    toss = toss_rows(TAX, SECTORS3, {("US", "AAA"): {"1"}}, MAPPING3, [A], at)
+    sync_toss(conn, *toss, at, TAX.version)
+    sic = sic_rows(TAX, {A: "not_in_toss_sectors"}, {}, {A: "2836"}, load_sic_mapping(TAX), at)
+    sync_toss(conn, sic, {}, at, TAX.version, source="sec_sic", enqueue=False)
+
+
+def test_regression_toss_and_sic_updates_are_atomic(tmp_path, monkeypatch):
+    monkeypatch.setenv("PEM_SEC_USER_AGENT", AGENT)
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+    seed_toss_and_hidden_sic(conn, NOW - timedelta(days=1))
+    seen = []
+
+    def handler(request):
+        seen.append(repo.classifications_at(conn, NOW, NOW).get(("stock", "US", "AAA"), {}).get("source"))
+        return httpx.Response(503)
+    stub = collector_stub(conn, monkeypatch, {("US", "AAA"): {"2", "3"}},
+                          SecClient(AGENT, transport=httpx.MockTransport(handler)))
+    asyncio.run(stub.refresh_sectors())
+    assert seen and set(seen) == {"toss"}
+    assert ("stock", "US", "AAA") not in repo.classifications_at(conn, NOW, NOW)
+
+
+def test_regression_missing_user_agent_still_drops_stale_sic(tmp_path, monkeypatch):
+    monkeypatch.delenv("PEM_SEC_USER_AGENT", raising=False)
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+    seed_toss_and_hidden_sic(conn, NOW - timedelta(days=1))
+    stub = collector_stub(conn, monkeypatch, {("US", "AAA"): {"2", "3"}}, None)
+    asyncio.run(stub.refresh_sectors())
+    assert ("stock", "US", "AAA") not in repo.classifications_at(conn, NOW, NOW)
+
+
+def test_regression_same_path_with_new_evidence_is_rewritten(tmp_path):
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+    mapping = load_sic_mapping(TAX)
+    first = sic_rows(TAX, {A: "not_in_toss_sectors"}, {}, {A: "2836"}, mapping, NOW)
+    sync_toss(conn, first, {}, NOW, TAX.version, source="sec_sic", enqueue=False)
+    later = NOW + timedelta(days=1)
+    second = sic_rows(TAX, {A: "conflicting_toss_sectors"}, {A: {"Biotechnology", "Medical Devices"}},
+                      {A: "2836"}, mapping, later)
+    sync_toss(conn, second, {}, later, TAX.version, source="sec_sic", enqueue=False)
+    latest = repo.latest_by_source(conn, "sec_sic")[("stock", "US", "AAA")]
+    assert json.loads(latest["evidence"])["toss_problem"] == "conflicting_toss_sectors"
+
+
+def test_regression_unknown_path_does_not_mask_mapped_conflict(tmp_path, monkeypatch):
+    monkeypatch.setenv("PEM_SEC_USER_AGENT", AGENT)
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+    toss = toss_rows(TAX, SECTORS3, {("US", "AAA"): {"1"}}, MAPPING3, [A], NOW - timedelta(days=1))
+    sync_toss(conn, *toss, NOW - timedelta(days=1), TAX.version)
+    companies = {"0": {"cik_str": 1, "ticker": "AAA", "title": "x"}}
+    stub = collector_stub(conn, monkeypatch, {("US", "AAA"): {"2", "3", "4"}},
+                          SecClient(AGENT, transport=sec_transport([], companies, "2836")))
+    asyncio.run(stub.refresh_sectors())
+    assert ("stock", "US", "AAA") not in repo.classifications_at(conn, NOW, NOW)
+
+
+def test_regression_malformed_cik_for_target_is_a_failure_not_absence(tmp_path, monkeypatch):
+    companies = {"0": {"cik_str": None, "ticker": "AAA", "title": "x"}, "1": {"cik_str": 2, "ticker": "BBB"}}
+    client = SecClient(AGENT, transport=sec_transport([], companies))
+    with pytest.raises(SecError):
+        asyncio.run(client.cik_for("AAA"))
+    assert asyncio.run(client.cik_for("ZZZ")) is None
+
+
+def test_regression_sic_refresh_runs_when_toss_sector_refresh_fails(tmp_path, monkeypatch):
+    monkeypatch.setenv("PEM_SEC_USER_AGENT", AGENT)
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+    companies = {"0": {"cik_str": 1, "ticker": "AAA", "title": "x"}}
+    stub = collector_stub(conn, monkeypatch, {}, SecClient(AGENT, transport=sec_transport([], companies, "2836")),
+                          toss_ok=False, held=[A])
+    asyncio.run(stub.refresh_sectors())
+    assert repo.classifications_at(conn, NOW, NOW)[("stock", "US", "AAA")]["source"] == "sec_sic"
+    stub.toss_market = None
+    conn2 = connect(tmp_path / "u.db")
+    migrate(conn2)
+    stub.conn = conn2
+    asyncio.run(stub.refresh_sectors())
+    assert repo.classifications_at(conn2, NOW, NOW)[("stock", "US", "AAA")]["source"] == "sec_sic"

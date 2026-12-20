@@ -22,7 +22,7 @@ from portfolio_monitor.adapters.common import ProviderError, guarded_fetch
 from portfolio_monitor.adapters.toss import TossAdapter
 from portfolio_monitor.classification.resolver import load_overrides, load_toss_mapping, sync_overrides, sync_toss, \
     toss_rows, toss_targets
-from portfolio_monitor.classification.sic import CONFLICT, load_sic_mapping, sic_rows, sic_still_valid
+from portfolio_monitor.classification.sic import load_sic_mapping, sic_rows, sic_still_valid
 from portfolio_monitor.classification.taxonomy import load_taxonomy
 from portfolio_monitor.etf.rebalance import load_rules, maintain as maintain_rebalance
 from portfolio_monitor.storage.backup import BackupError, publish_replica
@@ -35,7 +35,7 @@ from portfolio_monitor.market.feeds import PublicFeeds, toss_listings, toss_pric
 from portfolio_monitor.models import AccountFetch, FetchStatus, InstrumentKey, iso, minute_floor, parse_iso, utc_now
 from portfolio_monitor.snapshot import compute_snapshot, describe, write_snapshot
 from portfolio_monitor.storage import repo
-from portfolio_monitor.storage.db import connect, migrate
+from portfolio_monitor.storage.db import connect, migrate, write_tx
 
 MAX_ATTEMPTS = 3
 LATE_INTERVAL = timedelta(seconds=10)
@@ -67,6 +67,16 @@ def acquire_lock(path: Path):
 
 def due(account: AccountConfig, minute: datetime) -> bool:
     return int(minute.timestamp() // 60) % (account.poll_seconds // 60) == 0
+
+
+UNTOSSED_REASONS = ("toss_unavailable", "not_in_toss_sectors", "toss_sector_outside_taxonomy")
+
+
+def sec_agent() -> str | None:
+    try:
+        return user_agent()
+    except SecError:
+        return None
 
 
 class Collector:
@@ -173,7 +183,8 @@ class Collector:
             except (ProviderError, httpx.HTTPError, ValueError, KeyError) as exc:
                 repo.raise_alert(self.conn, "market:calendar", "warning",
                                  f"market calendar failed ({getattr(exc, 'code', type(exc).__name__)})", now)
-        if self.toss_market is not None and (self.sectors_at is None or now - self.sectors_at >= SECTOR_INTERVAL) \
+        if (self.toss_market is not None or sec_agent() is not None) \
+                and (self.sectors_at is None or now - self.sectors_at >= SECTOR_INTERVAL) \
                 and (self.sectors_task is None or self.sectors_task.done()):
             self.sectors_at = now
             self.sectors_task = asyncio.create_task(self.refresh_sectors())
@@ -191,65 +202,92 @@ class Collector:
             self.sec_task = asyncio.create_task(self.refresh_sec(now))
 
     async def refresh_sectors(self) -> None:
-        try:
+        toss = None
+        if self.toss_market is not None:
             try:
-                repo.save_isin_map(self.conn, await toss_listings(self.toss_market), self.clock())
-                repo.resolve_alert(self.conn, "listings:toss", self.clock())
+                try:
+                    repo.save_isin_map(self.conn, await toss_listings(self.toss_market), self.clock())
+                    repo.resolve_alert(self.conn, "listings:toss", self.clock())
+                except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError, sqlite3.Error) as exc:
+                    repo.raise_alert(self.conn, "listings:toss", "warning",
+                                     f"Toss listings refresh failed ({getattr(exc, 'code', type(exc).__name__)})",
+                                     self.clock())
+                sectors, members = await toss_sectors(self.toss_market)
+                now = self.clock()
+                mapping = load_toss_mapping(self.taxonomy)
+                classified = {InstrumentKey(k, v, s) for k, v, s in repo.latest_by_source(self.conn, "toss")}
+                targets = sorted(set(self.held(now)) | classified, key=lambda k: (k.kind, k.venue, k.symbol))
+                rows, problems = toss_rows(self.taxonomy, sectors, members, mapping, targets, now)
+                toss = rows, problems, {k: toss_targets(sectors, members, mapping, k)[2] for k in problems}
             except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError, sqlite3.Error) as exc:
-                repo.raise_alert(self.conn, "listings:toss", "warning",
-                                 f"Toss listings refresh failed ({getattr(exc, 'code', type(exc).__name__)})",
+                repo.raise_alert(self.conn, "classification:toss", "warning",
+                                 f"Toss sector classification failed ({getattr(exc, 'code', type(exc).__name__)})",
                                  self.clock())
-            sectors, members = await toss_sectors(self.toss_market)
-            now = self.clock()
-            positions = repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now)
-            held = sorted(positions | component_keys(self.conn, positions, now, now),
-                          key=lambda k: (k.kind, k.venue, k.symbol))
-            mapping = load_toss_mapping(self.taxonomy)
-            classified = {InstrumentKey(k, v, s) for k, v, s in repo.latest_by_source(self.conn, "toss")}
-            targets = sorted(set(held) | classified, key=lambda k: (k.kind, k.venue, k.symbol))
-            rows, problems = toss_rows(self.taxonomy, sectors, members, mapping, targets, now)
-            sync_toss(self.conn, rows, problems, now, self.taxonomy.version)
-            repo.resolve_alert(self.conn, "classification:toss", now)
-            await self.refresh_sic({k: r for k, r in problems.items() if k.kind == "stock" and k.venue == "US"},
-                                   {k: toss_targets(sectors, members, mapping, k)[2] for k, r in problems.items()
-                                    if r == CONFLICT}, now)
-        except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError, sqlite3.Error) as exc:
-            repo.raise_alert(self.conn, "classification:toss", "warning",
-                             f"Toss sector classification failed ({getattr(exc, 'code', type(exc).__name__)})",
-                             self.clock())
+        await self.refresh_sic(toss)
 
-    async def refresh_sic(self, scope: dict, candidates: dict, now: datetime) -> None:
+    def held(self, now: datetime) -> list[InstrumentKey]:
+        positions = repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now)
+        return sorted(positions | component_keys(self.conn, positions, now, now),
+                      key=lambda k: (k.kind, k.venue, k.symbol))
+
+    def untossed_scope(self, now: datetime) -> dict:
+        current = repo.classifications_at(self.conn, now, now)
+        queued = dict(self.conn.execute("""SELECT i.symbol, q.reason FROM reclassification_queue q
+                                           JOIN instruments i USING (instrument_id)
+                                           WHERE i.kind = 'stock' AND i.venue = 'US'""").fetchall())
+        return {k: queued.get(k.symbol, "toss_unavailable") for k in self.held(now)
+                if k.kind == "stock" and k.venue == "US"
+                and current.get((k.kind, k.venue, k.symbol), {}).get("source", "sec_sic") == "sec_sic"
+                and queued.get(k.symbol, "toss_unavailable") in UNTOSSED_REASONS}
+
+    async def refresh_sic(self, toss: tuple | None) -> None:
+        now = self.clock()
+        candidates = toss[2] if toss else {}
+        scope = {k: r for k, r in toss[1].items() if k.kind == "stock" and k.venue == "US"} if toss \
+            else self.untossed_scope(now)
+        agent, codes, failure = sec_agent(), None, None
+        if agent is not None and scope:
+            if self.sec is None:
+                self.sec = SecClient(agent)
+            try:
+                codes = {}
+                for key in sorted(scope, key=lambda k: k.symbol):
+                    cik = await self.sec.cik_for(key.symbol)
+                    code = await self.sec.sic_for(cik) if cik else None
+                    if code:
+                        codes[key] = code
+            except (SecError, ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError) as exc:
+                codes, failure = None, exc
         try:
-            agent = user_agent()
-        except SecError:
-            return
-        if agent is None or not scope:
-            return
-        if self.sec is None:
-            self.sec = SecClient(agent)
-        try:
-            codes = {}
-            for key in sorted(scope, key=lambda k: k.symbol):
-                cik = await self.sec.cik_for(key.symbol)
-                code = await self.sec.sic_for(cik) if cik else None
-                if code:
-                    codes[key] = code
+            mapping = load_sic_mapping(self.taxonomy)
             written = self.clock()
-            rows = sic_rows(self.taxonomy, scope, candidates, codes, load_sic_mapping(self.taxonomy), written)
-            sync_toss(self.conn, rows, {k: "no_sic_classification" for k in scope if k not in rows}, written,
-                      self.taxonomy.version, source="sec_sic", enqueue=False)
-            repo.resolve_alert(self.conn, "classification:sec_sic", written)
-        except (SecError, ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError,
-                sqlite3.Error) as exc:
-            current = repo.latest_by_source(self.conn, "sec_sic")
-            stale = {k: "toss_changed" for k, reason in scope.items()
-                     if (row := current.get((k.kind, k.venue, k.symbol))) and row["asset_class"] != repo.REVOKED
-                     and not sic_still_valid(json.loads(row["evidence"]), reason, candidates.get(k, set()))}
-            if stale:
-                sync_toss(self.conn, {}, stale, self.clock(), self.taxonomy.version, source="sec_sic", enqueue=False)
+            with write_tx(self.conn):
+                if toss is not None:
+                    sync_toss(self.conn, toss[0], toss[1], written, self.taxonomy.version, tx=False)
+                if codes is not None:
+                    rows = sic_rows(self.taxonomy, scope, candidates, codes, mapping, written)
+                    sync_toss(self.conn, rows, {k: "no_sic_classification" for k in scope if k not in rows},
+                              written, self.taxonomy.version, source="sec_sic", enqueue=False, tx=False)
+                elif toss is not None:
+                    current = repo.latest_by_source(self.conn, "sec_sic")
+                    stale = {k: "toss_changed" for k, reason in scope.items()
+                             if (row := current.get((k.kind, k.venue, k.symbol)))
+                             and row["asset_class"] != repo.REVOKED
+                             and not sic_still_valid(json.loads(row["evidence"]), reason, candidates.get(k, set()))}
+                    sync_toss(self.conn, {}, stale, written, self.taxonomy.version, source="sec_sic",
+                              enqueue=False, tx=False)
+        except (ValueError, KeyError, sqlite3.Error) as exc:
+            repo.raise_alert(self.conn, "classification:toss" if toss else "classification:sec_sic", "warning",
+                             f"classification write failed ({type(exc).__name__})", self.clock())
+            return
+        if toss is not None:
+            repo.resolve_alert(self.conn, "classification:toss", written)
+        if failure is not None:
             repo.raise_alert(self.conn, "classification:sec_sic", "warning",
-                             f"SEC SIC classification failed ({getattr(exc, 'code', type(exc).__name__)})",
+                             f"SEC SIC classification failed ({getattr(failure, 'code', type(failure).__name__)})",
                              self.clock())
+        elif codes is not None:
+            repo.resolve_alert(self.conn, "classification:sec_sic", written)
 
     async def refresh_sec(self, now: datetime) -> None:
         try:
