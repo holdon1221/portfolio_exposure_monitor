@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from portfolio_monitor.auth import COOKIE_NAME, SESSION_SECONDS, LoginLimiter, Sessions, verify_password
-from portfolio_monitor.exposure.aggregate import DIMENSIONS
+from portfolio_monitor.exposure.aggregate import CATEGORY, DIMENSIONS, categories
 from portfolio_monitor.etf.rebalance import status_of
 from portfolio_monitor.etf.versions import version_at
 from portfolio_monitor.models import InstrumentKey, iso, minute_floor, parse_iso, utc_now
@@ -39,7 +39,7 @@ LATEST = datetime(2100, 1, 1).astimezone()
 MAX_RANGE = timedelta(days=366)
 ACCOUNT_KEY = r"^(\*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
 TOTAL_FIELDS = ("nav_krw", "usd_krw", "cash", "stablecoins", "long", "short", "net", "gross")
-LEVEL = "^(" + "|".join(DIMENSIONS) + ")$"
+LEVEL = "^(" + "|".join(DIMENSIONS + (CATEGORY,)) + ")$"
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
        "connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; "
        "frame-ancestors 'none'; form-action 'self'")
@@ -249,7 +249,9 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
     def latest(revision: Literal["latest", "timely"] = "latest", conn=Depends(db)) -> dict:
         row = _snapshot_row(conn, revision, None)
         payload = _payload(conn, row["snapshot_id"], "*")
-        return jsonable({**_envelope(row), "totals": {f: row[f] for f in TOTAL_FIELDS},
+        parts = [row["cash"], row["stablecoins"], payload["totals"].get("cash_equivalents")]
+        cash_total = None if any(v is None for v in parts) else sum((Decimal(str(v)) for v in parts), Decimal(0))
+        return jsonable({**_envelope(row), "totals": {f: row[f] for f in TOTAL_FIELDS}, "cash_total": cash_total,
                          "totals_pct": {"gross": payload["totals"]["gross_pct"], "net": payload["totals"]["net_pct"]},
                          "cash_equivalents": payload["totals"].get("cash_equivalents"),
                          "etf_internal": {"cash": payload["totals"].get("etf_cash"),
@@ -289,7 +291,8 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                   measure: Literal["long", "short", "net", "gross"] = "gross", conn=Depends(db)) -> dict:
         row = _snapshot_row(conn, revision, _time(at, "at"))
         payload = _payload(conn, row["snapshot_id"], account)
-        buckets = payload.get("dimensions", {}).get(level, {})
+        dimensions = payload.get("dimensions", {})
+        buckets = categories(dimensions) if level == CATEGORY else dimensions.get(level, {})
         ordered = sorted(buckets.items(), key=lambda kv: abs(Decimal(str(kv[1][measure]))), reverse=True)
         shares, denominators = _shares(payload, buckets)
         return jsonable({**_envelope(row), "usd_krw": row["usd_krw"], "account": account, "level": level,
@@ -310,8 +313,8 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         for row in _bucketed(conn, a, b, step, revision):
             stored = conn.execute("SELECT payload FROM exposure_snapshots WHERE snapshot_id = ? AND account_key = ?",
                                   (row["snapshot_id"], account)).fetchone()
-            bucket = unpack_limited(stored["payload"], budget).get("dimensions", {}).get(level, {}).get(entity) \
-                if stored else None
+            dimensions = unpack_limited(stored["payload"], budget).get("dimensions", {}) if stored else {}
+            bucket = (categories(dimensions) if level == CATEGORY else dimensions.get(level, {})).get(entity)
             points.append({"as_of": row["minute"], "revision": row["revision"], "revision_kind": row["kind"],
                            "quality": row["nav_quality"], "completeness": row["completeness"],
                            "usd_krw": row["usd_krw"], "bucket": bucket})
