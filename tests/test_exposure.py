@@ -647,3 +647,20 @@ def test_regression_aliases_take_precedence_consistently():
         assert result.currencies["USDT|fiat"]["iso"] == "USD"
     finally:
         configure_currencies(*saved)
+
+
+def test_regression_aliases_use_the_canonical_rate_and_long_pairs_keep_both_legs():
+    from portfolio_monitor.models import CURRENCIES, configure_currencies
+    saved = (tuple(CURRENCIES["fiat"]), dict(CURRENCIES["aliases"]))
+    try:
+        configure_currencies(("KRW", "USD"), {"USX": "USD"})
+        result = value_account(fetch([], cash={"USX": D(5)}), Market({}, {"KRW": ONE, "USD": D(1400)}), classify,
+                               compose)
+        assert result.currencies["USX|fiat"]["krw"] == D(7000) and result.nav_krw == D(7000)
+    finally:
+        configure_currencies(*saved)
+    fx = Position("fx:y", K("fx", "BROKER", "USD/USDT"), D(10), "USD", D(1))
+    legs = value_account(fetch([fx], cash={"KRW": D(0)}), Market({}, {"KRW": ONE, "USD": D(1400), "USDT": D(1400)}),
+                         classify, compose)
+    assert [(leg["currency"], leg["currency_kind"]) for leg in legs.fx_legs] == [("USD", "fiat"), ("USDT", None)]
+    assert not legs.currency_complete
