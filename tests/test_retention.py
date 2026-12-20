@@ -272,3 +272,31 @@ def test_late_revisions_rebuild_the_compacted_row_from_snapshots(tmp_path):
     c.close()
     restated = get(0, 5, "5m")
     assert [b["samples"] for b in restated["bars"]] == [2] and restated["excluded_minutes"] == 0
+
+
+def test_a_compacted_bucket_stays_compacted_without_usable_minutes(conn):
+    start = CUT - timedelta(minutes=10)
+    write(conn, start, 100)
+    compact_history(conn, NOW, eligible_minutes(conn, NOW))
+
+    def revise(nav, quality, kind, hours):
+        totals = {"nav_krw": D(nav), "usd_krw": None, "nav_quality": quality,
+                  "completeness": "partial" if quality == "partial" else "complete"}
+        later = start + timedelta(hours=hours)
+        repo.write_portfolio_revision(conn, start, kind, start, later, later, totals, [("run", str(hours))], {"*": {}},
+                                      "v1")
+
+    revise(1, "partial", "late", 1)
+    assert rows(conn) == []
+    revise(100, "exact", "restatement", 2)
+    assert [(r["span_minutes"], r["samples"], r["minutes"]) for r in rows(conn)] == [(5, 1, 1)]
+
+
+def test_rebuild_uses_the_exact_decimal_usability_rule(conn):
+    start = CUT - timedelta(minutes=10)
+    write(conn, start, "1E-400")
+    write(conn, start + timedelta(minutes=1), 100)
+    compact_history(conn, NOW, eligible_minutes(conn, NOW))
+    write(conn, start + timedelta(minutes=2), 90)
+    row = [r for r in rows(conn) if r["span_minutes"] == 5][0]
+    assert (row["samples"], row["minutes"], D(row["low"])) == (3, 0b111, D("1E-400"))

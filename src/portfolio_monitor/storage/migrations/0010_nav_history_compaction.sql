@@ -33,3 +33,7 @@ FROM nav_history;
 DROP TABLE nav_history;
 
 ALTER TABLE nav_history_compacted RENAME TO nav_history;
+
+CREATE TABLE compacted_buckets (bucket TEXT PRIMARY KEY);
+
+INSERT INTO compacted_buckets (bucket) SELECT bucket FROM nav_history WHERE span_minutes = 5;
