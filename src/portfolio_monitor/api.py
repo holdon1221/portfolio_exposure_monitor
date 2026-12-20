@@ -242,6 +242,10 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                             samesite="strict", path="/")
         return response
 
+    @app.get("/v1/session")
+    def session(request: Request) -> dict:
+        return {"authenticated": sessions.valid(request.cookies.get(COOKIE_NAME))}
+
     @app.post("/v1/logout", dependencies=[Depends(same_origin), Depends(user)])
     def logout() -> JSONResponse:
         response = JSONResponse({"ok": True})
