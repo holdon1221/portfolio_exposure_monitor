@@ -4,14 +4,16 @@ import hashlib
 import json
 import re
 import tomllib
-from dataclasses import dataclass
-from datetime import date
+import sqlite3
+from dataclasses import dataclass, replace
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from portfolio_monitor.classification.taxonomy import Taxonomy, TaxonomyError
 from portfolio_monitor.exposure.lookthrough import CASH_EQUIVALENT, EQUITY, FIXED_INCOME, INDEX, Classification
-from portfolio_monitor.models import InstrumentKey
+from portfolio_monitor.models import InstrumentKey, iso, parse_iso
+from portfolio_monitor.storage.db import write_tx
 
 LEVELS = ("sector", "industry_group", "industry", "sub_industry")
 TYPES = ("single_sector", "index", "covered_call", "bond", "cash_equivalent")
@@ -32,6 +34,8 @@ class Product:
     document: str
     document_date: str
     digest: str
+    entry: str
+    recorded_at: datetime | None = None
 
     @property
     def ref(self) -> str:
@@ -130,9 +134,9 @@ def _product(taxonomy: Taxonomy, item: dict, bounds: tuple[Decimal, Decimal, Dec
         if cash_kind not in CASH_KINDS or levels or multiple != 1:
             raise TaxonomyError("cash-equivalent products need a cash_kind and no leverage")
         cls = Classification(CASH_EQUIVALENT, entity=cash_kind)
-    digest = hashlib.sha256(json.dumps([item, [str(b) for b in bounds]], sort_keys=True, default=str).encode())
+    entry = json.dumps([item, [str(b) for b in bounds]], sort_keys=True, default=str)
     return Product(InstrumentKey(kind, venue, symbol), kind_type, multiple, cls, document, document_date,
-                   digest.hexdigest())
+                   hashlib.sha256(entry.encode()).hexdigest(), entry)
 
 
 def load_products(taxonomy: Taxonomy, path: Path) -> dict[InstrumentKey, Product]:
@@ -150,3 +154,52 @@ def load_products(taxonomy: Taxonomy, path: Path) -> dict[InstrumentKey, Product
             raise TaxonomyError(f"duplicate product {product.key}")
         out[product.key] = product
     return out
+
+
+def _key_text(key: InstrumentKey) -> str:
+    return f"{key.kind}:{key.venue}:{key.symbol}"
+
+
+def record_products(conn: sqlite3.Connection, products: dict[InstrumentKey, Product], now: datetime) -> int:
+    written = 0
+    with write_tx(conn):
+        latest = {r[0]: r[1] for r in conn.execute(
+            """SELECT instrument_key, digest FROM product_versions v WHERE version_id = (
+                 SELECT MAX(version_id) FROM product_versions WHERE instrument_key = v.instrument_key)""")}
+        rows = {_key_text(k): (p.digest, p.entry) for k, p in products.items()}
+        rows |= {k: (None, None) for k, digest in latest.items() if digest is not None and k not in rows}
+        for key, (digest, entry) in sorted(rows.items()):
+            if latest.get(key) != digest:
+                conn.execute("INSERT INTO product_versions (instrument_key, recorded_at, digest, entry) "
+                             "VALUES (?, ?, ?, ?)", (key, iso(now), digest, entry))
+                written += 1
+    return written
+
+
+class ProductLookup:
+    def __init__(self, conn: sqlite3.Connection, taxonomy: Taxonomy, knowledge: datetime):
+        self.products: dict[InstrumentKey, Product] = {}
+        self.used: set[str] = set()
+        self.recorded: datetime | None = None
+        self.failed: list[str] = []
+        rows = conn.execute(
+            """SELECT instrument_key, recorded_at, entry FROM product_versions v WHERE version_id = (
+                 SELECT MAX(version_id) FROM product_versions
+                 WHERE instrument_key = v.instrument_key AND recorded_at <= ?)""", (iso(knowledge),)).fetchall()
+        for key, recorded, entry in rows:
+            if entry is None:
+                continue
+            try:
+                item, bounds = json.loads(entry)
+                product = _product(taxonomy, item, tuple(Decimal(b) for b in bounds))
+            except (TaxonomyError, ValueError, TypeError, ArithmeticError):
+                self.failed.append(key)
+                continue
+            self.products[product.key] = replace(product, recorded_at=parse_iso(recorded))
+
+    def __call__(self, key: InstrumentKey) -> Product | None:
+        product = self.products.get(key)
+        if product is not None:
+            self.used.add(product.ref)
+            self.recorded = product.recorded_at if self.recorded is None else max(self.recorded, product.recorded_at)
+        return product
