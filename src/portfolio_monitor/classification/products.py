@@ -39,7 +39,8 @@ class Product:
 
     @property
     def ref(self) -> str:
-        return f"{self.key.kind}:{self.key.venue}:{self.key.symbol}@{self.document_date}#{self.digest[:16]}"
+        recorded = f"@{iso(self.recorded_at)}" if self.recorded_at else ""
+        return f"{self.key.kind}:{self.key.venue}:{self.key.symbol}@{self.document_date}#{self.digest[:16]}{recorded}"
 
 
 def maturity_bucket(years: Decimal, bounds: tuple[Decimal, Decimal, Decimal] = DEFAULT_BOUNDS) -> str:
@@ -60,8 +61,10 @@ def _text(item: dict, name: str) -> str | None:
 
 
 def _decimal(value, name: str, limit: int) -> Decimal:
+    if not isinstance(value, str):
+        raise TaxonomyError(f"product {name} must be a quoted decimal string")
     try:
-        number = Decimal(str(value))
+        number = Decimal(value)
     except (ValueError, InvalidOperation):
         raise TaxonomyError(f"product {name} must be a decimal") from None
     if not number.is_finite() or number.adjusted() > limit:
@@ -125,11 +128,13 @@ def _product(taxonomy: Taxonomy, item: dict, bounds: tuple[Decimal, Decimal, Dec
         cls = Classification(EQUITY, *padded, entity=entity, country=country or region, index=index) if levels \
             else Classification(INDEX, entity=index, country=country or region, index=index)
     elif kind_type == "bond":
-        if years is None or years < 0 or levels or cash_kind or multiple != 1:
-            raise TaxonomyError("bond products need a documented remaining maturity and no leverage")
+        if years is None or years < 0 or levels or cash_kind:
+            raise TaxonomyError("bond products need a documented remaining maturity")
         maturity = maturity_bucket(years, bounds)
-        cls = Classification(CASH_EQUIVALENT, entity="ultra_short_bond") if maturity == "ultra_short" \
-            else Classification(FIXED_INCOME, entity=maturity, country=country or region)
+        if maturity == "ultra_short" and multiple == 1:
+            cls = Classification(CASH_EQUIVALENT, entity="ultra_short_bond")
+        else:
+            cls = Classification(FIXED_INCOME, entity=entity, country=country or region, maturity=maturity)
     else:
         if cash_kind not in CASH_KINDS or levels or multiple != 1:
             raise TaxonomyError("cash-equivalent products need a cash_kind and no leverage")
@@ -165,7 +170,8 @@ def record_products(conn: sqlite3.Connection, products: dict[InstrumentKey, Prod
     with write_tx(conn):
         latest = {r[0]: r[1] for r in conn.execute(
             """SELECT instrument_key, digest FROM product_versions v WHERE version_id = (
-                 SELECT MAX(version_id) FROM product_versions WHERE instrument_key = v.instrument_key)""")}
+                 SELECT version_id FROM product_versions WHERE instrument_key = v.instrument_key
+                 ORDER BY recorded_at DESC, version_id DESC LIMIT 1)""")}
         rows = {_key_text(k): (p.digest, p.entry) for k, p in products.items()}
         rows |= {k: (None, None) for k, digest in latest.items() if digest is not None and k not in rows}
         for key, (digest, entry) in sorted(rows.items()):
@@ -185,8 +191,8 @@ class ProductLookup:
         self.failed: list[str] = []
         rows = conn.execute(
             """SELECT instrument_key, recorded_at, entry FROM product_versions v WHERE version_id = (
-                 SELECT MAX(version_id) FROM product_versions
-                 WHERE instrument_key = v.instrument_key AND recorded_at <= ?)""", (iso(knowledge),)).fetchall()
+                 SELECT version_id FROM product_versions WHERE instrument_key = v.instrument_key AND recorded_at <= ?
+                 ORDER BY recorded_at DESC, version_id DESC LIMIT 1)""", (iso(knowledge),)).fetchall()
         for key, recorded, entry in rows:
             if entry is None:
                 kind, venue, symbol = key.split(":", 2)
