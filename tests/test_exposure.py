@@ -447,3 +447,48 @@ def test_unitemized_balances_are_non_risk_and_not_cash():
     assert agg["totals"]["etf_unitemized"] == D(-126) and agg["totals"]["etf_cash"] == D(0)
     assert agg["totals"]["gross"] == D(1126) and out.residuals == []
     assert "Unitemized balance (ETF-internal)" not in agg["dimensions"]["asset_class"]
+
+
+def currency_market():
+    return Market({X: Quote(D(100), "USD", "live"), BTC: Quote(D(100_000), "USDT", "live")},
+                  {"KRW": ONE, "USD": D(1400), "EUR": D(1500), "JPY": D(9), "USDT": D(1400)})
+
+
+def test_currency_composition_uses_holding_currency_and_sums_to_nav():
+    positions = [Position("x", X, D(10), "USD"), Position("usdt", USDT, D(100), "USDT"),
+                 Position("btc", BTC, D("0.01"), "BTC")]
+    result = value_account(fetch(positions, cash={"KRW": D(1000), "EUR": D(10), "JPY": D(1000)}),
+                           currency_market(), classify, compose)
+    rows = {k: (r["native"], r["krw"]) for k, r in result.currencies.items()}
+    assert rows["USD|security"] == (D(1000), D(1_400_000))
+    assert rows["USDT|stablecoin"] == (D(100), D(140_000)) and result.currencies["USDT|stablecoin"]["peg"] == "USD"
+    assert rows["EUR|fiat"] == (D(10), D(15_000)) and rows["JPY|fiat"] == (D(1000), D(9000))
+    assert rows["BTC|crypto"] == (D("0.01"), D(1_400_000)) and rows["KRW|fiat"] == (D(1000), D(1000))
+    assert sum(r["krw"] for r in result.currencies.values()) == result.nav_krw and result.currency_complete
+
+
+def test_futures_and_leverage_do_not_inflate_currency_totals():
+    result = value_account(fetch([eth_swap("5")], cash={"USDT": D(100)}), market(), classify, compose)
+    assert set(result.currencies) == {"USDT|crypto"} and result.currencies["USDT|crypto"]["native"] == D(100)
+
+
+def test_explicit_fx_position_has_two_legs_and_counts_once_in_gross():
+    long_fx = Position("fx:1", K("fx", "BROKER", "USDJPY"), D(10_000), "USD", D(150))
+    short_fx = Position("fx:2", K("fx", "BROKER", "USD/JPY"), D(-10_000), "USD", D(150))
+    result = value_account(fetch([long_fx, short_fx], cash={"KRW": D(0)}), currency_market(), classify, compose)
+    legs = [(leg["position"], leg["currency"], leg["native"], leg["krw"]) for leg in result.fx_legs]
+    assert legs == [("fx:1", "USD", D(10_000), D(14_000_000)), ("fx:1", "JPY", D(-1_500_000), D(-13_500_000)),
+                    ("fx:2", "USD", D(-10_000), D(-14_000_000)), ("fx:2", "JPY", D(1_500_000), D(13_500_000))]
+    agg = aggregate(result.leaves, D(1_000_000), True, [], result.currencies, result.fx_legs, True)
+    assert agg["totals"]["long"] == D(14_000_000) and agg["totals"]["short"] == D(14_000_000)
+    assert agg["totals"]["gross"] == D(28_000_000) and set(result.currencies) == {"KRW|fiat"}
+
+
+def test_currency_composition_flags_missing_fx_and_unattributed_remainder():
+    missing = value_account(fetch([Position("x", X, D(10), "USD")], cash={"GBP": D(5)}),
+                            Market({X: Quote(D(100), "USD", "live")}, {"USD": D(1400)}), classify, compose)
+    assert not missing.currency_complete and "GBP|fiat" not in missing.currencies
+    reported = value_account(fetch([], cash={"KRW": D(1_000_000)}, equity={"KRW": D(1_050_000)}),
+                             Market({}, {"KRW": ONE}), classify, compose)
+    assert reported.currencies["unattributed|unattributed"]["krw"] == D(50_000)
+    assert sum(r["krw"] for r in reported.currencies.values()) == reported.nav_krw

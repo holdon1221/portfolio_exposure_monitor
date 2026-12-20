@@ -13,6 +13,7 @@ CASH = "Cash"
 ETF_CASH = "Cash (ETF-internal)"
 ETF_UNITEMIZED = "Unitemized balance (ETF-internal)"
 OTHER = "Other"
+FX = "FX"
 UNKNOWN = "Unknown data"
 NON_RISK = frozenset({CASH, ETF_CASH, ETF_UNITEMIZED})
 MAX_DEPTH = 5

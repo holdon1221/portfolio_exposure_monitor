@@ -1,7 +1,8 @@
 "use strict";
 
 const LEVELS = ["asset_class", "sector", "industry_group", "industry", "sub_industry", "entity"];
-const NON_EQUITY = new Set(["Cryptocurrency", "Stablecoins", "Fixed Income", "Commodities", "Other", "Unknown data"]);
+const NON_EQUITY = new Set(["Cryptocurrency", "Stablecoins", "Fixed Income", "Commodities", "Other", "Unknown data",
+  "FX"]);
 const STALE_SNAPSHOT_MS = 3 * 60 * 1000;
 const state = {
   authenticated: false, view: "overview", latest: null, currency: "KRW", timer: null, charts: {},
@@ -137,6 +138,25 @@ async function overview() {
         + (unvalued ? " — 미평가분이 빠져 전체 기준 분류율은 산출 불가" : "")));
   $("overview-meta").replaceChildren("품질 ", badge(latest.quality), " ", badge(latest.completeness),
     ` 기준 ${latest.as_of} · 계산 ${latest.retrieved_at} · rev ${latest.revision} (${latest.revision_kind})`);
+  const rows = Object.values(latest.currencies || {}).sort((a, b) => Math.abs(Number(b.krw)) - Math.abs(Number(a.krw)));
+  const ct = el("table", {}, el("tr", {}, ...["통화", "구분", "원 통화 금액", "원화 환산", "NAV 대비"].map((h) => el("th", {}, h))));
+  for (const r of rows) {
+    ct.append(el("tr", {}, el("td", {}, currencyName(r.currency) + (r.peg ? ` · ${r.peg} 연동` : "")),
+      el("td", {}, CURRENCY_KIND_KO[r.kind] || r.kind), el("td", {}, r.native === null ? "—" : `${r.native}`),
+      el("td", {}, money(r.krw, rate)), el("td", {}, pct(r.pct_nav))));
+  }
+  const blocks = [el("h3", {}, "통화별 자산 구성"), el("p", { class: "muted" },
+    "보유·표시 통화 기준(레버리지 배수와 선물 명목금액 미반영)"
+    + (latest.currency_complete ? "" : " · 일부 항목 누락으로 불완전")), ct];
+  if ((latest.fx_legs || []).length) {
+    const ft = el("table", {}, el("tr", {}, ...["포지션", "통화쌍", "통화", "원 통화 금액", "원화 환산"].map((h) => el("th", {}, h))));
+    for (const l of latest.fx_legs) {
+      ft.append(el("tr", {}, el("td", {}, l.position), el("td", {}, l.pair), el("td", {}, currencyName(l.currency)),
+        el("td", {}, `${l.native}`), el("td", {}, money(l.krw, rate))));
+    }
+    blocks.push(el("h3", {}, "명시적 FX 포지션"), ft);
+  }
+  $("overview-currencies").replaceChildren(...blocks);
   const end = new Date();
   const start = new Date(end.getTime() - 86400000);
   drawNav("nav-chart", await api(`/v1/portfolio/history?from=${start.toISOString()}&to=${end.toISOString()}&resolution=5m`));
