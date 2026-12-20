@@ -124,14 +124,17 @@ def refresh_compacted(conn, start: datetime, now: datetime) -> None:
              "quality": r["nav_quality"], "usd_krw": r["usd_krw"]} for r in conn.execute(
         """SELECT p.minute, p.nav_krw, p.valuation_at, p.nav_quality, p.usd_krw FROM portfolio_snapshots p
            JOIN (SELECT minute, MAX(revision) AS revision FROM portfolio_snapshots WHERE minute >= ? AND minute < ?
-                 GROUP BY minute) latest USING (minute, revision)
-           WHERE p.nav_krw IS NOT NULL AND CAST(p.nav_krw AS REAL) != 0 AND p.nav_quality IN ('exact', 'proxy', 'stale')
-           ORDER BY p.minute""", (iso(start), iso(start + timedelta(minutes=5))))]
+                 GROUP BY minute) latest USING (minute, revision) ORDER BY p.minute""",
+        (iso(start), iso(start + timedelta(minutes=5))))
+        if r["nav_krw"] is not None and Decimal(r["nav_krw"]) != 0 and r["nav_quality"] in HISTORY_QUALITY]
     if not rows:
         conn.execute("DELETE FROM nav_history WHERE span_minutes = 5 AND bucket = ?", (iso(start),))
         return
-    conn.execute(f"UPDATE nav_history SET {', '.join(f'{k} = ?' for k in STORED)} WHERE span_minutes = 5 AND bucket = ?",
-                 (*_stored(five_minute_bars(rows, now)[0]), iso(start)))
+    conn.execute(f"""INSERT INTO nav_history (bucket, span_minutes, {', '.join(STORED)})
+                     VALUES (?, 5, {', '.join('?' * len(STORED))})
+                     ON CONFLICT (bucket, span_minutes) DO UPDATE SET
+                     {', '.join(f'{k} = excluded.{k}' for k in STORED)}""",
+                 (iso(start), *_stored(five_minute_bars(rows, now)[0])))
 
 
 def compact_history(conn, now: datetime, backed_up: list, keep: timedelta = HISTORY_RETENTION) -> dict:
@@ -150,6 +153,7 @@ def compact_history(conn, now: datetime, backed_up: list, keep: timedelta = HIST
             "SELECT bucket FROM nav_history WHERE span_minutes = 5 AND bucket >= ? AND bucket < ?", (first, cutoff))}
         if existing & expected.keys():
             raise ValueError("a 5-minute history row already exists for a bucket with minute rows")
+        conn.executemany("INSERT INTO compacted_buckets (bucket) VALUES (?)", [(start,) for start in expected])
         conn.executemany(f"INSERT INTO nav_history (bucket, span_minutes, {', '.join(STORED)}) "
                          f"VALUES (?, 5, {', '.join('?' * len(STORED))})",
                          [(start, *values) for start, values in expected.items()])
