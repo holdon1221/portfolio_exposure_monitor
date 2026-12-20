@@ -95,7 +95,7 @@ def test_login_cookie_flags_and_logout(client):
     out = client.post("/v1/logout")
     assert out.status_code == 200 and 'pem_session=""' in out.headers["set-cookie"]
     assert client.get("/v1/portfolio/latest").status_code == 401
-    assert client.post("/v1/logout").status_code == 401
+    assert client.post("/v1/logout").status_code == 200
 
 
 def test_rate_limited_login(client):
@@ -379,6 +379,16 @@ def test_category_level_cash_total_and_history(client):
     assert client.get("/v1/exposures", params={"level": "sub_industryx"}).status_code in (400, 422)
 
 
+def test_session_probe_reports_only_login_state(client):
+    assert client.get("/v1/session").json() == {"authenticated": False}
+    login(client)
+    assert client.get("/v1/session").json() == {"authenticated": True}
+    assert client.post("/v1/logout").status_code == 200
+    assert client.get("/v1/session").json() == {"authenticated": False}
+    client.cookies.set(COOKIE_NAME, "forged.token")
+    assert client.get("/v1/session").json() == {"authenticated": False}
+
+
 def test_cash_total_treats_missing_cash_equivalents_in_legacy_snapshots_as_zero(client, tmp_path):
     conn = connect(tmp_path / "m.db")
     payload = {"nav": D(120), "ratios_defined": True, "status": "fresh", "accounts": {},
@@ -392,3 +402,41 @@ def test_cash_total_treats_missing_cash_equivalents_in_legacy_snapshots_as_zero(
     login(client)
     body = client.get("/v1/portfolio/latest").json()
     assert D(body["cash_total"]) == 120 and body["cash_equivalents"] is None
+
+
+def test_ohlc_returns_recorded_collection_gaps(client, tmp_path):
+    conn = connect(tmp_path / "m.db")
+    conn.execute("INSERT INTO collection_gaps VALUES ('2026-12-01T00:01:00.000000Z', '2026-12-01T00:01:00.000000Z', "
+                 "'test', '2026-12-01T00:02:00.000000Z')")
+    conn.close()
+    login(client)
+    body = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:00:00Z", "to": "2026-12-01T01:00:00Z",
+                                                     "interval": "5m"}).json()
+    assert [g["from_minute"][11:16] for g in body["gaps"]] == ["00:01"]
+    later = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:30:00Z", "to": "2026-12-01T01:00:00Z",
+                                                      "interval": "5m"}).json()
+    assert later["gaps"] == []
+
+
+def test_ohlc_returns_every_overlapping_gap(client, tmp_path):
+    conn = connect(tmp_path / "m.db")
+    start = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    conn.executemany("INSERT INTO collection_gaps VALUES (?, ?, 'test', ?)",
+                     [((start + timedelta(minutes=i)).strftime("%Y-%m-%dT%H:%M:%S.000000Z"),) * 3 for i in range(1001)])
+    conn.close()
+    login(client)
+    body = client.get("/v1/portfolio/ohlc", params={"from": "2026-11-30T00:00:00Z", "to": "2026-12-01T00:00:00Z",
+                                                     "interval": "1h"}).json()
+    assert len(body["gaps"]) == 1001
+
+
+def test_logout_marker_ends_the_session_without_the_server_at_logout_time(client):
+    login(client)
+    client.cookies.set("pem_logout", "1", domain="testserver.local")
+    assert client.get("/v1/session").json() == {"authenticated": False}
+    assert client.get("/v1/portfolio/latest").status_code == 401
+    r = login(client)
+    assert "pem_logout" in r.headers.get("set-cookie", "") and "pem_logout" not in client.cookies
+    assert client.get("/v1/portfolio/latest").status_code == 200
+    client.cookies.clear()
+    assert client.post("/v1/logout").status_code == 200
