@@ -378,6 +378,7 @@ function candleWindow(c, data) {
 
 const windowText = (a, b) => `화면 표시 ${utc(new Date(a).toISOString())} ~ ${utc(new Date(b).toISOString())} UTC`;
 let historyZoom = null;
+const selectionKey = () => `${$("range").value}|${$("interval").value}|${state.currency}`;
 
 function currentWindow() {
   const z = chart("history-chart")?.getOption().dataZoom?.[0];
@@ -391,15 +392,15 @@ function drawCandles(id, data, key) {
   const rate = usd ? "1" : null;
   const bars = data.bars.map((b) => (usd ? (b.usd ? { ...b, ...b.usd } : null) : b)).filter((b) => b);
   const value = (v) => convert(v, rate);
+  const from = Date.parse(data.from);
+  const to = Date.parse(data.to);
   const ohlc = bars.map((b) => {
-    const mid = (Date.parse(b.start) + Date.parse(b.end)) / 2;
+    const mid = (Math.max(from, Date.parse(b.start)) + Math.min(to, Date.parse(b.end))) / 2;
     const item = { value: [mid, value(b.open), value(b.close), value(b.low), value(b.high)] };
     if (!b.closed) item.itemStyle = { opacity: 0.5, borderType: "dashed" };
     return item;
   });
   const w = candleWindow(c, data);
-  const from = Date.parse(data.from);
-  const to = Date.parse(data.to);
   const zoomed = w.visible < w.span;
   const anchor = bars.length ? Math.min(to, Date.parse(bars[bars.length - 1].end)) : to;
   let zs = Math.max(from, anchor - w.visible);
@@ -415,7 +416,7 @@ function drawCandles(id, data, key) {
         const b = bars[items[0].dataIndex];
         return [`${utc(b.start)} ~ ${utc(b.end)} UTC${b.closed ? "" : " (진행 중)"}`, `시가 ${money(b.open, rate)}`,
           `고가 ${money(b.high, rate)}`, `저가 ${money(b.low, rate)}`, `종가 ${money(b.close, rate)}`,
-          `관측 ${b.samples}회 · 품질 ${b.quality}`].join("<br>");
+          `관측 ${b.samples}회 (${utc(b.first_at)} ~ ${utc(b.last_at)} UTC) · 품질 ${b.quality}`].join("<br>");
       },
     },
     dataZoom: zoom,
@@ -429,7 +430,7 @@ function drawCandles(id, data, key) {
   c.off("datazoom");
   c.on("datazoom", () => {
     const z = c.getOption().dataZoom[0];
-    if (!z) return;
+    if (!z || key !== selectionKey()) return;
     historyZoom = { key, start: z.startValue, end: z.endValue };
     c.setOption({ series: [{ barWidth: w.width(z.startValue, z.endValue) }] });
     const label = $("history-window");
@@ -444,7 +445,7 @@ async function history() {
   const request = ++historyRequest;
   const days = Number($("range").value);
   const interval = $("interval").value;
-  const key = `${days}|${interval}|${state.currency}`;
+  const key = selectionKey();
   if (historyZoom && historyZoom.key !== key) historyZoom = null;
   const end = new Date();
   const start = new Date(end.getTime() - days * 86400000);
@@ -568,8 +569,9 @@ for (const button of document.querySelectorAll("nav button")) {
 }
 $("level").addEventListener("change", () => { state.period = null; state.parentClass = null; refresh(); });
 $("account").addEventListener("change", () => { state.period = null; refresh(); });
-for (const id of ["measure", "at", "range", "interval"]) $(id).addEventListener("change", refresh);
-$("currency").addEventListener("change", () => { state.currency = $("currency").value; refresh(); });
+for (const id of ["measure", "at"]) $(id).addEventListener("change", refresh);
+for (const id of ["range", "interval"]) $(id).addEventListener("change", () => { historyZoom = null; refresh(); });
+$("currency").addEventListener("change", () => { state.currency = $("currency").value; historyZoom = null; refresh(); });
 document.addEventListener("visibilitychange", () => { schedule(); if (document.visibilityState === "visible") refresh(); });
 window.addEventListener("online", refresh);
 window.addEventListener("offline", () => banners(true));
