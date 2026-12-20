@@ -146,15 +146,38 @@ def load_toss_mapping(taxonomy: Taxonomy, path: Path = DEFAULT_TOSS_MAPPING) -> 
 
 
 
-def toss_targets(sectors: dict, members: dict, mapping: dict, key: InstrumentKey) -> tuple[list, list, set, set]:
+def toss_targets(sectors: dict, members: dict, mapping: dict, key: InstrumentKey) -> tuple[list, list, set]:
     market = VENUE_MARKETS.get(key.venue)
     paths = sorted(p for p in (sector_path(sectors, sid) for sid in members.get((market, key.symbol), ())) if p)
-    if not paths:
-        return paths, [], set(), set()
-    deepest = max(p.count("/") for p in paths)
-    unknown = [p for p in paths if p not in mapping and p.count("/") == deepest]
-    return paths, unknown, {mapping[p] for p in paths if p.count("/") == deepest and mapping.get(p) is not None}, \
-        {mapping[p] for p in paths if mapping.get(p) is not None}
+    unknown, targets = [], set()
+    for path in paths:
+        if any(other.startswith(path + "/") for other in paths):
+            continue
+        node = path
+        while node and mapping.get(node) is None:
+            node = node.rpartition("/")[0]
+        if node:
+            targets.add(mapping[node])
+        elif path not in mapping:
+            unknown.append(path)
+    return paths, unknown, targets
+
+
+def common_rows(taxonomy: Taxonomy, problems: dict, candidates: dict, now: datetime) -> dict:
+    rows = {}
+    for key, reason in problems.items():
+        if reason != "conflicting_toss_sectors" or len(candidates.get(key, ())) < 2:
+            continue
+        paths = [taxonomy.path(t) for t in candidates[key]]
+        prefix = ()
+        for level in range(3):
+            if len({p[level] for p in paths}) != 1:
+                break
+            prefix += (paths[0][level],)
+        if prefix:
+            rows[key] = classification_row(taxonomy, EQUITY, "toss_common", now, Decimal("0.5"), prefix=prefix,
+                                           evidence={"toss_candidates": sorted(candidates[key])})
+    return rows
 
 
 def toss_rows(taxonomy: Taxonomy, sectors: dict, members: dict, mapping: dict, held: list[InstrumentKey],
@@ -163,7 +186,7 @@ def toss_rows(taxonomy: Taxonomy, sectors: dict, members: dict, mapping: dict, h
     for key in held:
         if key.kind != "stock" or VENUE_MARKETS.get(key.venue) is None:
             continue
-        paths, unknown, targets, _ = toss_targets(sectors, members, mapping, key)
+        paths, unknown, targets = toss_targets(sectors, members, mapping, key)
         if not paths:
             problems[key] = "not_in_toss_sectors"
             continue

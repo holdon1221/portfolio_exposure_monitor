@@ -119,7 +119,7 @@ class SecClient:
             self._companies_failed_at = monotonic()
             try:
                 rows = json.loads(await self._get(COMPANIES_PATH)).values()
-                pairs = [(str(r["ticker"]).upper(), r["cik_str"]) for r in rows]
+                pairs = [(str(r["ticker"]).upper(), r.get("cik_str")) for r in rows]
             except (ValueError, KeyError, TypeError, AttributeError):
                 raise SecError("unexpected company map format") from None
             valid = [(t, c) for t, c in pairs if TICKER_RE.fullmatch(t)]
