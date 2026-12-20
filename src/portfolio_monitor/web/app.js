@@ -598,8 +598,13 @@ for (const button of document.querySelectorAll("nav button")) {
 $("level").addEventListener("change", () => { state.period = null; state.parentClass = null; refresh(); });
 $("account").addEventListener("change", () => { state.period = null; refresh(); });
 for (const id of ["measure", "at"]) $(id).addEventListener("change", () => refresh());
-for (const id of ["range", "interval"]) $(id).addEventListener("change", () => { historyZoom = null; refresh(); });
-$("currency").addEventListener("change", () => { state.currency = $("currency").value; historyZoom = null; refresh(); });
+function selectionChanged() {
+  state.currency = $("currency").value;
+  historyZoom = null;
+  cashFlow = null;
+  refresh();
+}
+for (const id of ["range", "interval", "currency"]) $(id).addEventListener("change", selectionChanged);
 document.addEventListener("visibilitychange", () => { schedule(); if (document.visibilityState === "visible") refresh(); });
 window.addEventListener("online", () => refresh());
 window.addEventListener("offline", () => banners(true));
