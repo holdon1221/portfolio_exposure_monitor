@@ -576,7 +576,12 @@ $("currency").addEventListener("change", () => { state.currency = $("currency").
 document.addEventListener("visibilitychange", () => { schedule(); if (document.visibilityState === "visible") refresh(); });
 window.addEventListener("online", refresh);
 window.addEventListener("offline", () => banners(true));
-window.addEventListener("resize", () => Object.values(state.charts).forEach((c) => c.resize()));
+let resizeTimer = null;
+window.addEventListener("resize", () => {
+  Object.values(state.charts).forEach((c) => c.resize());
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(refresh, 300);
+});
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
 state.controller = new AbortController();
 start();
