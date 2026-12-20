@@ -5,7 +5,7 @@ import pytest
 
 from portfolio_monitor.ohlc import build_bars, compact_history, eligible_minutes
 from portfolio_monitor.storage import repo
-from portfolio_monitor.storage.backup import compact_with_backup, create_key, load_key
+from portfolio_monitor.storage.backup import compact_with_backup, create_backup, create_key, load_key
 from portfolio_monitor.storage.db import MIGRATIONS_DIR, connect, migrate, write_tx
 
 NOW = datetime(2026, 12, 20, 0, 7, 30, tzinfo=timezone.utc)
@@ -139,6 +139,39 @@ def test_a_retry_never_overwrites_the_verified_backup(tmp_path):
     create_key(key_path)
     first = compact_with_backup(db, tmp_path / "backups", load_key(key_path), NOW)
     saved = (tmp_path / "backups" / first["backup"]).read_bytes()
+    again = compact_with_backup(db, tmp_path / "backups", load_key(key_path), NOW)
+    assert again["minutes"] == 0 and "backup" not in again
     with pytest.raises(BackupError):
-        compact_with_backup(db, tmp_path / "backups", load_key(key_path), NOW)
+        create_backup(db, tmp_path / "backups", load_key(key_path), NOW)
+    assert list((tmp_path / "backups").iterdir()) == [tmp_path / "backups" / first["backup"]]
     assert (tmp_path / "backups" / first["backup"]).read_bytes() == saved
+
+
+def test_ohlc_uses_compacted_rows_only_inside_the_range_and_counts_what_it_leaves_out(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from portfolio_monitor.api import create_app
+    from portfolio_monitor.auth import hash_password
+    db = tmp_path / "m.db"
+    c = connect(db)
+    migrate(c)
+    start = CUT - timedelta(minutes=10)
+    for i, nav in enumerate((100, 110, 90)):
+        write(c, start + timedelta(minutes=i), nav)
+    compact_history(c, NOW)
+    c.close()
+    client = TestClient(create_app(db, hash_password("pw-for-test"), "k" * 48), base_url="https://testserver",
+                        client=("127.0.0.1", 50000))
+    assert client.post("/v1/login", json={"password": "pw-for-test"}).status_code == 200
+
+    def get(a, b, interval):
+        return client.get("/v1/portfolio/ohlc", params={"from": (start + timedelta(minutes=a)).isoformat(),
+                                                         "to": (start + timedelta(minutes=b)).isoformat(),
+                                                         "interval": interval}).json()
+
+    whole = get(0, 5, "5m")
+    assert [b["samples"] for b in whole["bars"]] == [3] and whole["excluded_minutes"] == 0
+    edge = get(1, 2, "5m")
+    assert edge["bars"] == [] and edge["excluded_minutes"] == 1 and edge["compacted_minutes_omitted"] == 1
+    minute = get(0, 5, "1m")
+    assert minute["bars"] == [] and minute["excluded_minutes"] == 3 and minute["compacted_minutes_omitted"] == 3
