@@ -50,6 +50,8 @@ class Market:
 
     def to_krw(self, amount: Decimal, currency: str | None) -> Decimal | None:
         rate = self.fx.get(currency or "")
+        if rate is None:
+            rate = self.fx.get(fiat_code(currency) or "")
         return None if rate is None else amount * rate
 
 
@@ -140,9 +142,9 @@ def _holding_currency(p: Position, market: Market, classify) -> tuple:
 
 
 def _fx_legs(account: str, p: Position, market: Market, classify) -> tuple[Leaf | None, list[dict]]:
-    pair = p.instrument.symbol.replace("/", "").upper()
-    base, quote = pair[:3], pair[3:]
-    if len(pair) != 6 or p.price is None or p.price <= 0 or not p.extra.get("quantity_reported", True):
+    symbol = p.instrument.symbol.upper()
+    base, quote = symbol.split("/", 1) if symbol.count("/") == 1 else (symbol[:3], symbol[3:])
+    if not base or not quote or "/" not in symbol and len(symbol) != 6 or p.price is None or p.price <= 0 or not p.extra.get("quantity_reported", True):
         return None, []
     base_krw, quote_krw = market.to_krw(p.quantity, base), market.to_krw(-p.quantity * p.price, quote)
     legs = [{"position": p.position_key, "pair": f"{base}/{quote}", "currency": code, "native": native, "krw": krw,
