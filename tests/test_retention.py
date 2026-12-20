@@ -191,3 +191,34 @@ def test_compaction_never_writes_without_a_matching_verified_backup(conn, tmp_pa
     create_key(key_path)
     assert compact_with_backup(empty, tmp_path / "backups", load_key(key_path), NOW) == {"minutes": 0, "buckets": 0}
     assert not (tmp_path / "backups").exists()
+
+
+def test_any_changed_column_after_the_backup_aborts_the_compaction(conn):
+    write(conn, CUT - timedelta(minutes=10), 100)
+    backed_up = eligible_minutes(conn, NOW)
+    conn.execute("UPDATE nav_history SET usd_first_at = first_at")
+    with pytest.raises(ValueError):
+        compact_history(conn, NOW, backed_up)
+    assert [r["span_minutes"] for r in rows(conn)] == [1]
+
+
+def test_upgraded_five_minute_rows_keep_usd_metadata_and_merge(tmp_path):
+    c = connect(tmp_path / "v9.db")
+    for path in sorted(MIGRATIONS_DIR.glob("*.sql"))[:9]:
+        with write_tx(c):
+            for statement in path.read_text().split(";\n"):
+                if statement.strip():
+                    c.execute(statement)
+        c.execute(f"PRAGMA user_version = {int(path.name[:4])}")
+    for bucket in ("2026-09-20T23:00:00.000000Z", "2026-09-20T23:05:00.000000Z"):
+        c.execute("""INSERT INTO nav_history (bucket, span_minutes, open, high, low, close, first_at, last_at, samples,
+                     quality, usd_open, usd_high, usd_low, usd_close, usd_samples)
+                     VALUES (?, 5, '100', '120', '90', '110', ?, ?, 5, 'proxy', '0.1', '0.12', '0.09', '0.11', 5)""",
+                  (bucket, bucket, bucket))
+    c.commit()
+    migrate(c)
+    stored = c.execute("SELECT * FROM nav_history ORDER BY bucket").fetchall()
+    bars, _ = build_bars(stored, "1h", NOW)
+    assert bars[0]["usd"]["samples"] == 10 and bars[0]["usd"]["quality"] == "proxy"
+    assert bars[0]["usd"]["first_at"] == "2026-09-20T23:00:00.000000Z"
+    c.close()
