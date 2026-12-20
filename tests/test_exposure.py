@@ -561,8 +561,17 @@ def test_regression_fx_with_placeholder_quantity_has_no_legs():
 def test_regression_token_attribution_requires_a_token_valuation():
     provider_only = Position("btc", BTC, D("0.01"), None, None, None, extra={"value_krw": "1400000"})
     result = value_account(fetch([provider_only], cash={"KRW": D(0)}), Market({}, {"KRW": ONE}), classify, compose)
-    row = result.currencies["BTC|crypto"]
-    assert row["krw"] == D(1_400_000) and not result.currency_complete
+    assert "BTC|crypto" not in result.currencies
+    assert result.currencies["unknown|security"]["krw"] == D(1_400_000) and not result.currency_complete
+    gbp = Position("btc", BTC, D("0.01"), "GBP", None, D(30), extra={"value_krw": "60000"})
+    result = value_account(fetch([gbp], cash={"KRW": D(0)}), Market({}, {"KRW": ONE}), classify, compose)
+    assert "BTC|crypto" not in result.currencies
+    assert (result.currencies["GBP|security"]["native"], result.currencies["GBP|security"]["krw"]) == (D(30), D(60_000))
+    no_rate = value_account(fetch([Position("btc", BTC, D("0.01"))], cash={"KRW": D(0)}),
+                            Market({BTC: Quote(D(100_000), "USDT", "live")}, {"KRW": ONE}), classify, compose)
+    row = no_rate.currencies["USDT|security"]
+    assert row["native"] == D(1000) and row["krw"] is None
+    assert "BTC|crypto" not in no_rate.currencies and not no_rate.currency_complete
     quoted = value_account(fetch([Position("btc", BTC, D("0.01"))], cash={"KRW": D(0)}), currency_market(), classify,
                            compose)
     assert quoted.currencies["BTC|crypto"]["native"] == D("0.01") and quoted.currency_complete
@@ -573,3 +582,9 @@ def test_regression_cash_and_liabilities_share_one_currency_rule():
                            Market({}, {"KRW": ONE}), classify, compose)
     assert result.currencies["NZD|fiat"]["native"] == D(8) and "NZD|crypto" not in result.currencies
     assert result.currencies["BTC|crypto"]["native"] == D("-0.001")
+
+
+def test_regression_recent_iso_codes_are_fiat():
+    result = value_account(fetch([], cash={"XCG": D(10)}, liabilities={"XCG": D(2)}), Market({}, {"KRW": ONE}),
+                           classify, compose)
+    assert result.currencies["XCG|fiat"]["native"] == D(8)

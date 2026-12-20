@@ -33,7 +33,7 @@ FIAT = frozenset({
     "NAD", "NGN", "NIO", "NOK", "NPR", "NZD", "OMR", "PAB", "PEN", "PGK", "PHP", "PKR", "PLN", "PYG", "QAR", "RON",
     "RSD", "RUB", "RWF", "SAR", "SBD", "SCR", "SDG", "SEK", "SGD", "SHP", "SLE", "SOS", "SRD", "SSP", "STN", "SVC",
     "SYP", "SZL", "THB", "TJS", "TMT", "TND", "TOP", "TRY", "TTD", "TWD", "TZS", "UAH", "UGX", "USD", "UYU", "UZS",
-    "VES", "VND", "VUV", "WST", "XAF", "XCD", "XOF", "XPF", "YER", "ZAR", "ZMW", "ZWG"
+    "VED", "VES", "VND", "VUV", "WST", "XAF", "XCG", "XCD", "XOF", "XPF", "YER", "ZAR", "ZMW", "ZWG"
 })
 
 
@@ -134,11 +134,9 @@ def _code_kind(code: str, classify) -> tuple[str, str | None]:
 def _holding_currency(p: Position, market: Market, classify) -> tuple[Decimal | None, str | None, str, str | None,
                                                                      Decimal | None]:
     value, _, currency, native, basis = _source(_valuations(p, market))
-    if p.instrument.kind == "asset":
+    if p.instrument.kind == "asset" and value is not None and basis == "quantity":
         kind, peg = _code_kind(p.instrument.symbol, classify)
-        if basis == "quantity":
-            return value, p.instrument.symbol, kind, peg, p.quantity
-        return value, p.instrument.symbol, kind, peg, None
+        return value, p.instrument.symbol, kind, peg, p.quantity
     return value, currency, "security", None, native
 
 
