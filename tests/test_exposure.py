@@ -494,3 +494,20 @@ def test_categories_pick_specific_industry_without_double_counting():
     payments = cats[" > ".join(FIN[:3])]
     assert payments["gross"] == D(50) and [e["label"] for e in payments["entities"]] == ["PAY"]
     assert cats[f"{INDEX} > S&P 500"]["short"] == D(250)
+
+
+def test_category_entities_split_shared_labels_and_skip_legacy_buckets():
+    semi = Classification(EQUITY, "Information Technology", "Semiconductors & Equipment", "Semiconductor Devices",
+                          "Memory", entity="DUP")
+    bio = Classification(EQUITY, "Health Care", "Pharmaceuticals & Biotechnology", "Biotechnology", "Biotechnology",
+                         entity="DUP")
+    leaves = [Leaf(ACC, "DUP", semi, D(10), "exact", ("A",)), Leaf(ACC, "DUP", bio, D(20), "exact", ("B",))]
+    dims = aggregate(leaves, D(100), True)["dimensions"]
+    cats = categories(dims)
+    device = "Information Technology > Semiconductors & Equipment > Semiconductor Devices"
+    biotech = "Health Care > Pharmaceuticals & Biotechnology > Biotechnology"
+    assert [(e["label"], e["gross"]) for e in cats[device]["entities"]] == [("DUP", D(10))]
+    assert [(e["label"], e["gross"]) for e in cats[biotech]["entities"]] == [("DUP", D(20))]
+    for bucket in dims["entity"].values():
+        del bucket["paths"]
+    assert all(c["entities"] == [] for c in categories(dims).values())
