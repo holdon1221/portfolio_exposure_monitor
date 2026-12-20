@@ -21,7 +21,7 @@ from portfolio_monitor.adapters import build_adapter, check_distinct_credentials
 from portfolio_monitor.adapters.common import ProviderError, guarded_fetch
 from portfolio_monitor.adapters.toss import TossAdapter
 from portfolio_monitor.classification.resolver import load_overrides, load_toss_mapping, sync_overrides, sync_toss, \
-    toss_rows, toss_targets
+    common_rows, toss_rows, toss_targets
 from portfolio_monitor.classification.sic import load_sic_mapping, sic_rows
 from portfolio_monitor.classification.taxonomy import load_taxonomy
 from portfolio_monitor.etf.rebalance import load_rules, maintain as maintain_rebalance
@@ -218,7 +218,7 @@ class Collector:
                 classified = {InstrumentKey(k, v, s) for k, v, s in repo.latest_by_source(self.conn, "toss")}
                 targets = sorted(set(self.held(now)) | classified, key=lambda k: (k.kind, k.venue, k.symbol))
                 rows, problems = toss_rows(self.taxonomy, sectors, members, mapping, targets, now)
-                toss = rows, problems, {k: toss_targets(sectors, members, mapping, k)[3] for k in problems}
+                toss = rows, problems, {k: toss_targets(sectors, members, mapping, k)[2] for k in problems}
             except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError, sqlite3.Error) as exc:
                 repo.raise_alert(self.conn, "classification:toss", "warning",
                                  f"Toss sector classification failed ({getattr(exc, 'code', type(exc).__name__)})",
@@ -274,6 +274,9 @@ class Collector:
                 if toss is not None:
                     sync_toss(self.conn, toss[0], toss[1], written, self.taxonomy.version, tx=False,
                               evidence={k: {"candidates": sorted(c)} for k, c in toss[2].items()})
+                    common = common_rows(self.taxonomy, toss[1], toss[2], written)
+                    sync_toss(self.conn, common, {k: r for k, r in toss[1].items() if k not in common}, written,
+                              self.taxonomy.version, source="toss_common", enqueue=False, tx=False)
                 stored = repo.latest_by_source(self.conn, "sec_sic")
                 known = dict(codes)
                 for k in failed:

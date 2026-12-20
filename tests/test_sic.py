@@ -179,14 +179,14 @@ def test_failed_sic_refresh_drops_rows_whose_toss_situation_changed(tmp_path, mo
     stub.clock, stub.sec = (lambda: later), SecClient(AGENT, transport=sec_transport([], None))
     asyncio.run(Collector.refresh_sic(stub, ({}, {A: "conflicting_toss_sectors"},
                                              {A: {"Logic & Processors", "Memory"}})))
-    assert ("stock", "US", "AAA") not in repo.classifications_at(conn, later, later)
+    assert repo.classifications_at(conn, later, later)[("stock", "US", "AAA")]["source"] == "toss_common"
 
 
 SECTORS3 = {"1": ("Bio", None), "2": ("Memory", None), "3": ("Logic", None), "4": ("Mystery", None)}
 MAPPING3 = {"Bio": "Biotechnology", "Memory": "Memory", "Logic": "Logic & Processors"}
 
 
-def collector_stub(conn, monkeypatch, members, sec_client, toss_ok=True, held=(), sectors_map=None):
+def collector_stub(conn, monkeypatch, members, sec_client, toss_ok=True, held=(), sectors_map=None, mapping=None):
     from types import MethodType, SimpleNamespace
     import portfolio_monitor.collector as collector
     from portfolio_monitor.adapters.common import ProviderError
@@ -201,7 +201,7 @@ def collector_stub(conn, monkeypatch, members, sec_client, toss_ok=True, held=()
     monkeypatch.setattr(collector, "toss_sectors", sectors)
     monkeypatch.setattr(collector, "toss_listings", listings)
     monkeypatch.setattr(collector, "component_keys", lambda *a: set())
-    monkeypatch.setattr(collector, "load_toss_mapping", lambda taxonomy: MAPPING3)
+    monkeypatch.setattr(collector, "load_toss_mapping", lambda taxonomy: mapping or MAPPING3)
     monkeypatch.setattr(repo, "latest_position_keys", lambda c, ids, now: set(held))
     stub = SimpleNamespace(conn=conn, taxonomy=TAX, clock=lambda: NOW, accounts=[], sec=sec_client,
                            toss_market=object())
@@ -232,7 +232,7 @@ def test_regression_toss_and_sic_updates_are_atomic(tmp_path, monkeypatch):
                           SecClient(AGENT, transport=httpx.MockTransport(handler)))
     asyncio.run(stub.refresh_sectors())
     assert seen and set(seen) == {"toss"}
-    assert ("stock", "US", "AAA") not in repo.classifications_at(conn, NOW, NOW)
+    assert repo.classifications_at(conn, NOW, NOW)[("stock", "US", "AAA")]["source"] == "toss_common"
 
 
 def test_regression_missing_user_agent_still_drops_stale_sic(tmp_path, monkeypatch):
@@ -242,7 +242,7 @@ def test_regression_missing_user_agent_still_drops_stale_sic(tmp_path, monkeypat
     seed_toss_and_hidden_sic(conn, NOW - timedelta(days=1))
     stub = collector_stub(conn, monkeypatch, {("US", "AAA"): {"2", "3"}}, None)
     asyncio.run(stub.refresh_sectors())
-    assert ("stock", "US", "AAA") not in repo.classifications_at(conn, NOW, NOW)
+    assert repo.classifications_at(conn, NOW, NOW)[("stock", "US", "AAA")]["source"] == "toss_common"
 
 
 def test_regression_same_path_with_new_evidence_is_rewritten(tmp_path):
@@ -351,7 +351,7 @@ def test_regression_toss_recovery_during_sec_outage_keeps_valid_sic(tmp_path, mo
 
 @pytest.mark.parametrize("members, sic, expected", [
     ({"1", "3"}, "2836", "Biotechnology"),
-    ({"2", "3"}, "2836", None),
+    ({"2", "3"}, "2836", ("Semiconductor Devices", None)),
     ({"2", "3", "5"}, "3674", ("Semiconductor Devices", None)),
     ({"4"}, "2836", "Biotechnology"),
     (set(), "3841", ("Medical Devices", None)),
@@ -409,3 +409,52 @@ def test_regression_malformed_cik_is_isolated_per_stock(tmp_path, monkeypatch):
     current = repo.classifications_at(conn, NOW, NOW)
     assert current[("stock", "US", "AAA")]["sub_industry"] == "Biotechnology"
     assert current[("stock", "US", "BBB")]["industry"] == "Medical Devices"
+
+
+SECTORS5 = {**SECTORS4, "6": ("Pharma", None), "7": ("Sub", "1"), "9": ("Mid", "2"), "8": ("Leaf", "9")}
+MAPPING5 = {**MAPPING3, "Pharma": "Branded Pharmaceuticals"}
+
+
+def run_rule(tmp_path, monkeypatch, members, sic):
+    monkeypatch.setenv("PEM_SEC_USER_AGENT", AGENT)
+    tmp_path.mkdir(exist_ok=True)
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+    transport = companies_transport(sic) if sic else failing_transport()
+    stub = collector_stub(conn, monkeypatch, {("US", "AAA"): members}, SecClient(AGENT, transport=transport),
+                          held=[A], sectors_map=SECTORS5, mapping=MAPPING5)
+    asyncio.run(stub.refresh_sectors())
+    return conn, effective(conn)
+
+
+def test_regression_rule_walks_up_unmapped_path_and_dedupes_lineage(tmp_path, monkeypatch):
+    conn, row = run_rule(tmp_path, monkeypatch, {"1", "7"}, None)
+    assert (row["source"], row["sub_industry"]) == ("toss", "Biotechnology")
+    conn, row = run_rule(tmp_path / "b", monkeypatch, {"8"}, None)
+    assert (row["source"], row["sub_industry"]) == ("toss", "Memory")
+
+
+def test_regression_rule_keeps_independent_conflict_and_uses_common_level(tmp_path, monkeypatch):
+    conn, row = run_rule(tmp_path, monkeypatch, {"2", "3"}, None)
+    assert row["source"] == "toss_common" and row["industry"] == "Semiconductor Devices"
+    assert row["sub_industry"] is None
+    assert set(json.loads(row["evidence"])["toss_candidates"]) == {"Memory", "Logic & Processors"}
+    conn, row = run_rule(tmp_path / "b", monkeypatch, {"1", "3"}, None)
+    assert row is None
+
+
+def test_regression_rule_sic_resolves_conflict_only_when_it_singles_out_a_candidate(tmp_path, monkeypatch):
+    conn, row = run_rule(tmp_path, monkeypatch, {"1", "6"}, "2836")
+    assert (row["source"], row["sub_industry"]) == ("sec_sic", "Biotechnology")
+    conn, row = run_rule(tmp_path / "b", monkeypatch, {"1", "6"}, "2834")
+    assert row["industry_group"] == "Pharmaceuticals & Biotechnology" and row["industry"] is None
+    conn, row = run_rule(tmp_path / "c", monkeypatch, {"1", "6"}, "3841")
+    assert row["source"] == "toss_common" and row["industry_group"] == "Pharmaceuticals & Biotechnology"
+
+
+def test_regression_missing_cik_field_is_isolated_per_stock(tmp_path, monkeypatch):
+    companies = {"0": {"ticker": "AAA", "title": "x"}, "1": {"cik_str": 2, "ticker": "BBB"}}
+    client = SecClient(AGENT, transport=sec_transport([], companies))
+    with pytest.raises(SecError):
+        asyncio.run(client.cik_for("AAA"))
+    assert asyncio.run(client.cik_for("BBB")) == "0000000002"
