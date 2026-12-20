@@ -301,3 +301,23 @@ def test_share_denominators_require_positive_nav():
     assert d["nav_ratios_defined"] is True and d["share_sum_pct"] is None and d["gross"] == 0
     shares, d = _shares({}, {})
     assert d["nav"] is None and d["gross"] is None and d["nav_ratios_defined"] is False
+
+
+def test_ohlc_skips_partial_minutes_and_validates(client):
+    login(client)
+    r = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:00:00Z", "to": "2026-12-01T00:03:00Z",
+                                                  "interval": "1m"})
+    bars = r.json()["bars"]
+    assert [b["start"][11:16] for b in bars] == ["00:00", "00:02"]
+    r = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:01:00Z", "to": "2026-12-01T00:02:00Z",
+                                                  "interval": "1h"})
+    body = r.json()
+    assert body["from"].startswith("2026-12-01T00:00") and body["to"].startswith("2026-12-01T01:00")
+    bar = body["bars"][0]
+    assert bar["samples"] == 2 and bar["low"] == bar["open"] and D(bar["close"]) - D(bar["open"]) == 2
+    for params in ({"from": "2026-12-01T00:00:00Z", "to": "2026-12-02T00:00:00Z", "interval": "1m"},
+                   {"from": "2025-01-01T00:00:00Z", "to": "2026-12-01T00:00:00Z", "interval": "1h"},
+                   {"from": "2026-12-01T00:00:00Z", "to": "2026-12-01T00:03:00Z", "interval": "2h"}):
+        assert client.get("/v1/portfolio/ohlc", params=params).status_code in (400, 422)
+    assert client.get("/v1/portfolio/ohlc", params={"from": "2017-01-01T00:00:00Z", "to": "2026-12-01T00:00:00Z",
+                                                     "interval": "1y"}).status_code == 200

@@ -25,6 +25,7 @@ from portfolio_monitor.exposure.aggregate import DIMENSIONS
 from portfolio_monitor.etf.rebalance import status_of
 from portfolio_monitor.etf.versions import version_at
 from portfolio_monitor.models import InstrumentKey, iso, minute_floor, parse_iso, utc_now
+from portfolio_monitor.ohlc import INTERVALS, bucket_end, bucket_start, build_bars
 from portfolio_monitor.storage.db import connect
 
 RESOLUTIONS = {"1m": 1, "5m": 5, "15m": 15, "1h": 60, "1d": 1440}
@@ -37,6 +38,8 @@ LOOPBACK = {"127.0.0.1", "::1"}
 EARLIEST = datetime(2000, 1, 1).astimezone()
 LATEST = datetime(2100, 1, 1).astimezone()
 MAX_RANGE = timedelta(days=366)
+MAX_CALENDAR_RANGE = timedelta(days=3660)
+MAX_BARS = 1000
 ACCOUNT_KEY = r"^(\*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
 TOTAL_FIELDS = ("nav_krw", "usd_krw", "cash", "stablecoins", "long", "short", "net", "gross")
 LEVEL = "^(" + "|".join(DIMENSIONS) + ")$"
@@ -281,6 +284,25 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                   else "cash-flow completeness cannot be confirmed for this range")
         return {**envelope, "from": iso(a), "to": iso(b), "resolution": resolution, "revision_mode": revision,
                 "points": points, "gaps": gaps, "cash_flows_complete": flows_complete, "metrics_reason": reason}
+
+    @app.get("/v1/portfolio/ohlc", dependencies=[Depends(user)])
+    def ohlc(start: str = Query(alias="from"), end: str = Query(alias="to"),
+             interval: Literal["1m", "5m", "15m", "1h", "4h", "1d", "1w", "1M", "1y"] = "1h",
+             conn=Depends(db)) -> dict:
+        a, b = _time(start, "from"), _time(end, "to")
+        step = INTERVALS[interval]
+        if b <= a or b - a > (MAX_RANGE if step and step < 1440 else MAX_CALENDAR_RANGE):
+            raise HTTPException(400, "range must be positive and at most 366 days (3660 days for 1d and longer)")
+        a = bucket_start(a, interval)
+        b = bucket_end(bucket_start(b - timedelta(microseconds=1), interval), interval)
+        if step and (b - a) / timedelta(minutes=step) > MAX_BARS:
+            raise HTTPException(400, f"too many bars; use a longer interval (max {MAX_BARS})")
+        rows = conn.execute("SELECT * FROM nav_history WHERE bucket >= ? AND bucket < ? ORDER BY bucket",
+                            (iso(a), iso(b))).fetchall()
+        bars, omitted = build_bars(rows, interval, utc_now())
+        return jsonable({**_common(conn), "from": iso(a), "to": iso(b), "interval": interval,
+                         "last_bar_at": bars[-1]["last_at"] if bars else None, "bars": bars,
+                         "coarser_rows_omitted": omitted})
 
     @app.get("/v1/exposures", dependencies=[Depends(user)])
     def exposures(level: str = Query("sector", pattern=LEVEL), account: str = Query("*", pattern=ACCOUNT_KEY),
