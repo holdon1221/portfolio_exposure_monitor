@@ -483,20 +483,21 @@ async function history() {
     drawn && drawn.zoomed ? el("p", { class: "muted" }, el("span", { id: "history-window" }, currentWindow()),
       " — 봉이 많아 일부 구간만 표시, 아래 슬라이더나 드래그로 전체 기간 이동") : "", metrics);
   const since = new Date(Math.max(start.getTime(), end.getTime() - 365 * 86400000));
-  try {
-    const hist = await api(`/v1/portfolio/history?from=${since.toISOString()}&to=${end.toISOString()}&resolution=1d`);
+  api(`/v1/portfolio/history?from=${since.toISOString()}&to=${end.toISOString()}&resolution=1d`).then((hist) => {
     if (request !== historyRequest) return;
     metrics.textContent = hist.cash_flows_complete ? "현금흐름 조정 수익률/MDD를 계산할 수 있습니다."
       : `현금흐름 조정 수익률/MDD 미표시: ${hist.metrics_reason}`;
-  } catch (error) {
-    if (request === historyRequest && !(error instanceof AuthError)) metrics.textContent = "현금흐름 지표를 불러오지 못했습니다.";
-  }
+  }, (error) => {
+    if (request === historyRequest && !(error instanceof AuthError) && !(error instanceof Superseded)) {
+      metrics.textContent = "현금흐름 지표를 불러오지 못했습니다.";
+    }
+  });
 }
 
 const views = { overview, exposure, accounts, etf, history };
 
 async function refresh(poll = false) {
-  if (!state.authenticated || (poll && state.inflight)) return;
+  if (!state.authenticated || (poll === true && state.inflight)) return;
   const generation = ++state.generation;
   historyRequest += 1;
   state.inflight = true;
@@ -586,11 +587,11 @@ for (const button of document.querySelectorAll("nav button")) {
 }
 $("level").addEventListener("change", () => { state.period = null; state.parentClass = null; refresh(); });
 $("account").addEventListener("change", () => { state.period = null; refresh(); });
-for (const id of ["measure", "at"]) $(id).addEventListener("change", refresh);
+for (const id of ["measure", "at"]) $(id).addEventListener("change", () => refresh());
 for (const id of ["range", "interval"]) $(id).addEventListener("change", () => { historyZoom = null; refresh(); });
 $("currency").addEventListener("change", () => { state.currency = $("currency").value; historyZoom = null; refresh(); });
 document.addEventListener("visibilitychange", () => { schedule(); if (document.visibilityState === "visible") refresh(); });
-window.addEventListener("online", refresh);
+window.addEventListener("online", () => refresh());
 window.addEventListener("offline", () => banners(true));
 let resizeTimer = null;
 window.addEventListener("resize", () => {
