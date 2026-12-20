@@ -64,5 +64,25 @@ def test_vendor_license_present():
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_scripts_parse():
-    for name in ("app.js", "sw.js"):
+    for name in ("app.js", "sw.js", "labels.js"):
         subprocess.run(["node", "--check", str(WEB / name)], check=True)
+
+
+def test_korean_labels_cover_taxonomy_and_load_before_app():
+    taxonomy = json.loads((WEB.parent / "classification/taxonomy.json").read_text())
+    names = set()
+    for sector, groups in taxonomy["sectors"].items():
+        names.add(sector)
+        for group, industries in groups.items():
+            names.add(group)
+            for industry, subs in industries.items():
+                names.update([industry, *subs])
+    labels = (WEB / "labels.js").read_text()
+    keys = set(re.findall(r'^  "([^"]+)":', labels, re.M))
+    assert names <= keys
+    assert {"Unknown data", "Stablecoins", "Cryptocurrency", "Cash", "Other", "unspecified"} <= keys
+    html = (WEB / "index.html").read_text()
+    assert html.index("/labels.js") < html.index("/app.js")
+    assert '"/labels.js"' in re.search(r"const ASSETS = \[(.*?)\];", (WEB / "sw.js").read_text(), re.S).group(1)
+    for forbidden in ("innerHTML", "eval(", "localStorage"):
+        assert forbidden not in labels
