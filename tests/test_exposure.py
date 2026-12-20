@@ -594,3 +594,13 @@ def test_regression_estimated_swap_notional_and_quote_settled_swaps():
     valued = value_account(fetch([usdc]), quoted, classify, compose)
     assert valued.unvalued == [] and sum(leaf.exposure for leaf in valued.leaves if leaf.entity != "cash:KRW") == \
         D(2) * D(4000) * D("0.999") * D(1400)
+
+
+def test_regression_swap_price_keys_follow_the_contract_currencies():
+    from portfolio_monitor.models import AccountFetch as F, FetchStatus as S
+    from portfolio_monitor.snapshot import _price_keys
+    spec = {"ctVal": "1", "ctMult": "1", "ctValCcy": "ETH", "ctType": "linear", "settleCcy": "USDC"}
+    swap = Position("pos:c", K("swap", "OKX", "ETH-USDC-SWAP"), D(2), None, D(4000), extra={"instType": "SWAP",
+                                                                                        "spec": spec})
+    keys = _price_keys([F("a", S.OK, None, None, positions=[swap])])
+    assert {K("asset", "CRYPTO", "USDC"), K("asset", "CRYPTO", "ETH")} <= set(keys)
