@@ -26,7 +26,7 @@ class AuthError extends Error {}
 async function api(path) {
   const response = await fetch(path, { credentials: "same-origin", cache: "no-store", signal: state.controller.signal });
   if (response.status === 401) {
-    endSession();
+    endSession("세션이 만료되었습니다. 다시 로그인하세요.");
     throw new AuthError("login required");
   }
   if (!response.ok) throw new Error(`${path} ${response.status}`);
@@ -65,6 +65,7 @@ function banners(offline) {
   if (offline) box.append(el("div", { class: "banner bad" }, "오프라인 또는 서버 오류: 마지막으로 받은 값이며 최신이 아닙니다."));
   const latest = state.latest;
   if (!latest) return;
+  $("as-of").replaceChildren(`기준 ${utc(latest.as_of)} UTC `, badge(latest.quality));
   const age = Date.now() - Date.parse(latest.as_of);
   if (age > STALE_SNAPSHOT_MS) {
     box.append(el("div", { class: "banner bad" }, `마지막 스냅샷이 ${Math.round(age / 60000)}분 전입니다. 수집기를 확인하세요.`));
@@ -76,34 +77,6 @@ function banners(offline) {
     box.append(el("div", { class: "banner bad" }, `누락/불확정 계좌 ${latest.missing_accounts.length}개 — 0으로 처리하지 않았습니다.`));
   }
   if (latest.stale_sources.length) box.append(el("div", { class: "banner info" }, `오래된 데이터 ${latest.stale_sources.length}건`));
-}
-
-function navSeries(points, gaps) {
-  const rows = [];
-  const gapStarts = new Set(gaps.map((g) => g.from_minute));
-  for (const p of points) {
-    if (gapStarts.has(p.as_of)) rows.push([p.as_of, null]);
-    rows.push([p.as_of, convert(p.nav_krw, p.usd_krw)]);
-  }
-  for (const g of gaps) rows.push([g.from_minute, null]);
-  rows.sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]));
-  return rows;
-}
-
-function drawNav(id, hist) {
-  const c = chart(id);
-  if (!c) return;
-  const areas = hist.gaps.map((g) => [{ xAxis: g.from_minute },
-    { xAxis: new Date(Date.parse(g.to_minute) + 60000).toISOString() }]);
-  c.setOption({
-    tooltip: { trigger: "axis" }, xAxis: { type: "time" }, yAxis: { type: "value", scale: true },
-    series: [
-      { name: "NAV", type: "line", showSymbol: false, connectNulls: false, data: navSeries(hist.points, hist.gaps),
-        markArea: { itemStyle: { color: "rgba(239,68,68,0.25)" }, data: areas } },
-      { name: "부분 NAV", type: "scatter", symbolSize: 4,
-        data: hist.points.filter((p) => p.completeness === "partial").map((p) => [p.as_of, convert(p.nav_krw, p.usd_krw)]) },
-    ],
-  }, true);
 }
 
 function cashDetails(latest, amount, partialNote) {
@@ -126,30 +99,37 @@ async function overview() {
   const rate = t.usd_krw;
   const states = Object.values(latest.accounts || {});
   const fresh = states.filter((s) => s.status === "fresh").length;
-  const card = (label, value, extra = "") => el("div", { class: "card" }, el("div", { class: "label" }, label),
+  const card = (label, value, extra = "", cls = "card") => el("div", { class: cls }, el("div", { class: "label" }, label),
     el("div", { class: "value" }, value), el("div", { class: "muted" }, extra));
   const partialNote = latest.completeness === "partial" ? "부분 값" : "";
   const noData = states.length > 0 && fresh === 0 && t.nav_krw === null;
   const unvalued = latest.coverage.unvalued_positions;
   const amount = (v) => (noData ? "자료 없음" : money(v, rate));
-  const exposureNote = unvalued ? `미평가 포지션 ${unvalued}건 제외 — 실제보다 작을 수 있음` : "";
+  const exposureNote = unvalued ? `미평가 ${unvalued}건 제외` : "";
   $("overview-cards").replaceChildren(
-    card("NAV", money(t.nav_krw, rate), partialNote),
+    card("NAV", money(t.nav_krw, rate), partialNote, "card primary"),
     card("현금", amount(latest.cash_total), cashDetails(latest, amount, partialNote)),
-    card("Long", amount(t.long), exposureNote),
-    card("Short", amount(t.short), exposureNote),
-    card("Gross", amount(t.gross), `${pct(latest.totals_pct.gross)} ${exposureNote}`),
-    card("Net", amount(t.net), `${pct(latest.totals_pct.net)} ${exposureNote}`),
-    card("계좌 커버리지", `${fresh}/${states.length}`, "최신 수집 계좌"),
-    card(unvalued ? "분류 커버리지 (평가분 기준)" : "분류 커버리지", latest.coverage.ratio === null ? "—"
-      : pct(Number(latest.coverage.ratio) * 100),
-      `분모: 평가된 리스크 Gross · 미확인 ${amount(latest.coverage.unknown_abs)} · 미평가 ${unvalued}건`
-        + (unvalued ? " — 미평가분이 빠져 전체 기준 분류율은 산출 불가" : "")));
-  $("overview-meta").replaceChildren("품질 ", badge(latest.quality), " ", badge(latest.completeness),
-    ` 기준 ${latest.as_of} · 계산 ${latest.retrieved_at} · rev ${latest.revision} (${latest.revision_kind})`);
-  const end = new Date();
-  const start = new Date(end.getTime() - 86400000);
-  drawNav("nav-chart", await api(`/v1/portfolio/history?from=${start.toISOString()}&to=${end.toISOString()}&resolution=5m`));
+    card("Gross", amount(t.gross), `${pct(latest.totals_pct.gross)} NAV ${exposureNote}`.trim()),
+    card("Net", amount(t.net), `${pct(latest.totals_pct.net)} NAV ${exposureNote}`.trim()),
+    card("Long / Short", `${amount(t.long)}`, `Short ${amount(t.short)}`),
+    card("계좌", `${fresh}/${states.length}`, "최신 수집"),
+    card("분류 커버리지", latest.coverage.ratio === null ? "—" : pct(Number(latest.coverage.ratio) * 100),
+      `미분류 ${amount(latest.coverage.unknown_abs)}${unvalued ? ` · 미평가 ${unvalued}건 제외` : ""}`));
+  $("overview-meta").textContent = `계산 ${utc(latest.retrieved_at)} UTC · rev ${latest.revision} (${latest.revision_kind})`;
+  await Promise.all([history(), industries()]);
+}
+
+async function industries() {
+  const data = await api(`/v1/exposures?level=category&measure=gross&account=*`);
+  const rate = data.usd_krw;
+  const keys = data.buckets.map((r) => r.key);
+  const top = data.buckets.slice(0, 12);
+  const max = Math.max(...top.map((r) => Math.abs(Number(r.gross))), 1);
+  $("overview-industries").replaceChildren(...top.map((r) => el("li", { title: money(r.gross, rate) },
+    el("span", { class: "name" }, rowName(r, "category", keys), r.sector ? el("small", {}, ko(r.sector)) : ""),
+    el("span", { class: "bar" }, el("i", { class: Number(r.net) < 0 ? "neg" : "", style: `width:${Math.abs(Number(r.gross)) / max * 100}%` })),
+    el("span", { class: "num" }, r.gross_pct === null || r.gross_pct === undefined ? money(r.gross, rate) : pct(r.gross_pct)))));
+  if (!top.length) $("overview-industries").replaceChildren(el("li", { class: "muted" }, "리스크 익스포져 없음"));
 }
 
 async function loadAccountOptions() {
@@ -474,7 +454,7 @@ async function history() {
       : `현금흐름 조정 수익률/MDD 미표시: ${hist.metrics_reason}`));
 }
 
-const views = { overview, exposure, accounts, etf, history };
+const views = { overview, exposure, accounts, etf };
 
 async function refresh() {
   if (!state.authenticated) return;
@@ -506,39 +486,63 @@ function clearData() {
   for (const c of Object.values(state.charts)) c.dispose();
   state.charts = {};
   for (const id of ["overview-cards", "overview-meta", "exposure-table", "exposure-path", "account-list", "positions",
-    "etf-list", "holdings", "history-notes", "banners"]) $(id).replaceChildren();
+    "etf-list", "holdings", "history-notes", "overview-industries", "as-of", "banners"]) $(id).replaceChildren();
   $("exposure-period").hidden = true;
 }
 
-function endSession() {
+function showLogin(message = "") {
+  $("app").hidden = true;
+  $("auth").hidden = false;
+  $("login-error").textContent = message;
+  $("password").focus();
+}
+
+function endSession(message = "") {
   state.authenticated = false;
   if (state.controller) state.controller.abort();
   state.controller = new AbortController();
   clearInterval(state.timer);
   clearData();
-  $("app").hidden = true;
-  $("login").hidden = false;
+  showLogin(message);
 }
 
 async function start() {
   state.authenticated = true;
   state.controller = new AbortController();
-  $("login").hidden = true;
+  $("auth").hidden = true;
   $("app").hidden = false;
   await refresh();
   schedule();
 }
 
+async function boot() {
+  try {
+    const response = await fetch("/v1/session", { credentials: "same-origin", cache: "no-store" });
+    if (response.ok && (await response.json()).authenticated) return start();
+    showLogin();
+  } catch {
+    showLogin("서버에 연결할 수 없습니다.");
+  }
+}
+
 $("login").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const response = await fetch("/v1/login", { method: "POST", credentials: "same-origin",
-    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: $("password").value }) });
-  $("password").value = "";
-  if (response.ok) {
-    $("login-error").textContent = "";
-    start();
-  } else {
-    $("login-error").textContent = response.status === 429 ? "시도 횟수 초과" : "로그인 실패";
+  const button = $("login").querySelector("button");
+  button.disabled = true;
+  try {
+    const response = await fetch("/v1/login", { method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: $("password").value }) });
+    $("password").value = "";
+    if (response.ok) {
+      $("login-error").textContent = "";
+      start();
+    } else {
+      $("login-error").textContent = response.status === 429 ? "시도 횟수 초과" : "로그인 실패";
+    }
+  } catch {
+    $("login-error").textContent = "서버에 연결할 수 없습니다.";
+  } finally {
+    button.disabled = false;
   }
 });
 $("logout").addEventListener("click", async () => {
@@ -549,17 +553,16 @@ $("logout").addEventListener("click", async () => {
   } catch {
     message = "서버 로그아웃 실패: 화면 데이터만 지웠습니다. 다시 시도하세요.";
   }
-  endSession();
-  $("login-error").textContent = message;
+  endSession(message);
 });
-for (const button of document.querySelectorAll("nav button")) {
-  button.addEventListener("click", () => {
-    state.view = button.dataset.view;
-    for (const b of document.querySelectorAll("nav button")) b.classList.toggle("active", b === button);
-    for (const section of document.querySelectorAll(".view")) section.hidden = section.id !== state.view;
-    refresh();
-  });
+function show(view) {
+  state.view = view;
+  for (const b of document.querySelectorAll("nav button")) b.classList.toggle("active", b.dataset.view === view);
+  for (const section of document.querySelectorAll(".view")) section.hidden = section.id !== view;
+  refresh();
 }
+$("to-exposure").addEventListener("click", () => show("exposure"));
+for (const button of document.querySelectorAll("nav button")) button.addEventListener("click", () => show(button.dataset.view));
 $("level").addEventListener("change", () => { state.period = null; state.parentClass = null; refresh(); });
 $("account").addEventListener("change", () => { state.period = null; refresh(); });
 for (const id of ["measure", "at", "range", "interval"]) $(id).addEventListener("change", refresh);
@@ -570,4 +573,4 @@ window.addEventListener("offline", () => banners(true));
 window.addEventListener("resize", () => Object.values(state.charts).forEach((c) => c.resize()));
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
 state.controller = new AbortController();
-start();
+boot();
