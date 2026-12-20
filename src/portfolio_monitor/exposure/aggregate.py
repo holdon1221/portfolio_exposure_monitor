@@ -33,7 +33,8 @@ def _ratio(amount: Decimal, nav: Decimal | None) -> Decimal | None:
     return None if nav is None or nav <= 0 else amount / nav * HUNDRED
 
 
-def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unvalued: list[str] = ()) -> dict:
+def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unvalued: list[str] = (),
+              currencies: dict | None = None, fx_legs: list[dict] = (), currency_complete: bool = False) -> dict:
     ratio_nav = nav if nav_complete else None
     risk = [leaf for leaf in leaves if leaf.classification.asset_class not in NON_RISK]
     long = sum((leaf.exposure for leaf in risk if leaf.exposure > 0), ZERO)
@@ -68,6 +69,10 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
                                and leaf.classification.sector is None), ZERO)
     classified_abs = total_abs - unknown_abs - unclassified_equity
     return {
+        "currencies": {key: {**row, "pct_nav": _ratio(row["krw"], ratio_nav)}
+                       for key, row in sorted((currencies or {}).items())},
+        "currency_complete": currency_complete and nav_complete,
+        "fx_legs": list(fx_legs),
         "nav": nav,
         "ratios_defined": nav_complete,
         "totals": {
