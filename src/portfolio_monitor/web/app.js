@@ -36,11 +36,11 @@ function deadline(ms, parent = null) {
   return { signal: controller.signal, done: () => { clearTimeout(timer); if (parent) parent.removeEventListener("abort", stop); } };
 }
 
-async function timedFetch(path, options, ms, parent = null) {
+async function timedFetch(path, options, ms, parent = null, parse = true) {
   const limit = deadline(ms, parent);
   try {
     const response = await fetch(path, { ...options, signal: limit.signal });
-    return { response, body: response.ok ? await response.json() : null };
+    return { response, body: parse && response.ok ? await response.json() : null };
   } finally {
     limit.done();
   }
@@ -629,7 +629,8 @@ $("login").addEventListener("submit", async (event) => {
   try {
     if (state.logout) await state.logout;
     const { response } = await timedFetch("/v1/login", { method: "POST", credentials: "same-origin",
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: $("password").value }) }, 10000);
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: $("password").value }) }, 10000,
+      null, false);
     $("password").value = "";
     if (response.ok) {
       $("login-error").textContent = "";
@@ -649,7 +650,7 @@ $("login").addEventListener("submit", async (event) => {
 $("logout").addEventListener("click", () => {
   document.cookie = "pem_logout=1; path=/; max-age=43200; Secure; SameSite=Strict";
   endSession();
-  state.logout = timedFetch("/v1/logout", { method: "POST", credentials: "same-origin" }, 5000)
+  state.logout = timedFetch("/v1/logout", { method: "POST", credentials: "same-origin" }, 5000, null, false)
     .catch(() => {}).finally(() => { state.logout = null; });
 });
 function show(view) {
