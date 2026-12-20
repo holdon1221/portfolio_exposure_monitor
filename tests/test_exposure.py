@@ -490,3 +490,11 @@ def test_regression_coin_margin_converts_through_collateral_quote_and_side_survi
 def test_regression_calculation_version_marks_new_rules():
     from portfolio_monitor.snapshot import CALCULATION_VERSION
     assert CALCULATION_VERSION == "calc-2026.2"
+
+
+def test_regression_cross_margin_row_reports_requirement_not_assigned_margin():
+    cross = Position("pos:c", K("swap", "OKX", "ETH-USDT-SWAP"), D(5), "USDT", D(4000),
+                     extra={**eth_swap("5").extra, "mgnMode": "cross", "imr": "30", "lever": "10"})
+    row = value_account(fetch([cross]), market(), classify, compose).derivatives[0]
+    assert row["margin"] is None and row["margin_krw"] is None and row["initial_margin_requirement"] == "30"
+    assert row["position_leverage"] is None and row["notional_krw"] is not None
