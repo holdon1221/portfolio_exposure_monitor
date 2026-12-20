@@ -378,3 +378,34 @@ def test_regression_classification_is_consistent_across_toss_outage_and_recovery
                               toss_ok=run.get("toss_ok", True), held=[A], sectors_map=SECTORS4)
         asyncio.run(stub.refresh_sectors())
         assert result() == expected, run
+
+
+def test_regression_sic_evidence_survives_revocation_during_sec_outage(tmp_path, monkeypatch):
+    monkeypatch.setenv("PEM_SEC_USER_AGENT", AGENT)
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+    runs = [({}, companies_transport("2836"), "Biotechnology"),
+            ({("US", "AAA"): {"2", "3"}}, failing_transport(), None),
+            ({}, failing_transport(), "Biotechnology")]
+    for members, transport, expected in runs:
+        stub = collector_stub(conn, monkeypatch, members, SecClient(AGENT, transport=transport), held=[A])
+        asyncio.run(stub.refresh_sectors())
+        row = effective(conn)
+        assert (row["sub_industry"] if row else None) == expected
+
+
+def test_regression_malformed_cik_is_isolated_per_stock(tmp_path, monkeypatch):
+    monkeypatch.setenv("PEM_SEC_USER_AGENT", AGENT)
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+    good = {"0": {"cik_str": 1, "ticker": "AAA", "title": "x"}, "1": {"cik_str": 2, "ticker": "BBB", "title": "y"}}
+    stub = collector_stub(conn, monkeypatch, {}, SecClient(AGENT, transport=sec_transport([], good, "2836")),
+                          held=[A, B])
+    asyncio.run(stub.refresh_sectors())
+    bad = {"0": {"cik_str": None, "ticker": "AAA", "title": "x"}, "1": {"cik_str": 2, "ticker": "BBB", "title": "y"}}
+    stub = collector_stub(conn, monkeypatch, {}, SecClient(AGENT, transport=sec_transport([], bad, "3841")),
+                          held=[A, B])
+    asyncio.run(stub.refresh_sectors())
+    current = repo.classifications_at(conn, NOW, NOW)
+    assert current[("stock", "US", "AAA")]["sub_industry"] == "Biotechnology"
+    assert current[("stock", "US", "BBB")]["industry"] == "Medical Devices"

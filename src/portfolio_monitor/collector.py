@@ -253,19 +253,20 @@ class Collector:
             scope, candidates = {k: r for k, r in toss[1].items() if k.kind == "stock" and k.venue == "US"}, toss[2]
         else:
             scope, candidates = self.untossed_scope(now)
-        agent, codes, failure = sec_agent(), None, None
+        agent, codes, failed, failure = sec_agent(), {}, set(scope), None
         if agent is not None and scope:
             if self.sec is None:
                 self.sec = SecClient(agent)
-            try:
-                codes = {}
-                for key in sorted(scope, key=lambda k: k.symbol):
+            for key in sorted(scope, key=lambda k: k.symbol):
+                try:
                     cik = await self.sec.cik_for(key.symbol)
                     code = await self.sec.sic_for(cik) if cik else None
-                    if code:
-                        codes[key] = code
-            except (SecError, ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError) as exc:
-                codes, failure = None, exc
+                except (SecError, ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError) as exc:
+                    failure = exc
+                    continue
+                failed.discard(key)
+                if code:
+                    codes[key] = code
         try:
             mapping = load_sic_mapping(self.taxonomy)
             written = self.clock()
@@ -273,16 +274,16 @@ class Collector:
                 if toss is not None:
                     sync_toss(self.conn, toss[0], toss[1], written, self.taxonomy.version, tx=False,
                               evidence={k: {"candidates": sorted(c)} for k, c in toss[2].items()})
-                known = codes
-                if known is None:
-                    stored = repo.latest_by_source(self.conn, "sec_sic")
-                    known = {k: code for k in scope if (row := stored.get((k.kind, k.venue, k.symbol)))
-                             and row["asset_class"] != repo.REVOKED
-                             and (code := json.loads(row["evidence"]).get("sic"))}
+                stored = repo.latest_by_source(self.conn, "sec_sic")
+                known = dict(codes)
+                for k in failed:
+                    row = stored.get((k.kind, k.venue, k.symbol))
+                    if row is not None and (code := json.loads(row["evidence"]).get("sic")):
+                        known[k] = code
                 rows = sic_rows(self.taxonomy, scope, candidates, known, mapping, written)
-                reason = "no_sic_classification" if codes is not None else "sic_disagrees_with_toss"
-                sync_toss(self.conn, rows, {k: reason for k in scope if k not in rows}, written,
-                          self.taxonomy.version, source="sec_sic", enqueue=False, tx=False)
+                sync_toss(self.conn, rows, {k: "sic_disagrees_with_toss" if k in known else "no_sic_classification"
+                                            for k in scope if k not in rows}, written, self.taxonomy.version,
+                          source="sec_sic", enqueue=False, tx=False, evidence={k: {"sic": c} for k, c in known.items()})
         except (ValueError, KeyError, sqlite3.Error) as exc:
             repo.raise_alert(self.conn, "classification:toss" if toss else "classification:sec_sic", "warning",
                              f"classification write failed ({type(exc).__name__})", self.clock())
@@ -293,7 +294,7 @@ class Collector:
             repo.raise_alert(self.conn, "classification:sec_sic", "warning",
                              f"SEC SIC classification failed ({getattr(failure, 'code', type(failure).__name__)})",
                              self.clock())
-        elif codes is not None:
+        elif agent is not None and scope:
             repo.resolve_alert(self.conn, "classification:sec_sic", written)
 
     async def refresh_sec(self, now: datetime) -> None:
