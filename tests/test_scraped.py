@@ -258,3 +258,18 @@ def test_regression_unreported_fund_currency_never_prices_in_krw():
     result = value_account(fetch, Market({}, {"KRW": Decimal(1), "USD": Decimal(1400)}), lambda k: None,
                            lambda k: None)
     assert "unattributed|unattributed" not in result.currencies
+    from portfolio_monitor.exposure.valuation import Quote
+    quoted = value_account(fetch, Market({fund.instrument: Quote(Decimal(1), "KRW", "nav")},
+                                         {"KRW": Decimal(1), "USD": Decimal(1400)}), lambda k: None, lambda k: None)
+    assert "unattributed|unattributed" not in quoted.currencies and quoted.nav_krw == result.nav_krw
+
+
+def test_regression_unlisted_scraped_cash_currency_stays_unknown():
+    holdings = json.loads(json.dumps(HOLDINGS))
+    holdings["holdings"].append({"brokerId": B, "accountNumber": ISA, "category": "cash", "currency": "USDT",
+                                 "evaluationAmountRaw": "140,000", "nativeEvaluationAmountRaw": "100.00",
+                                 "fxRateRaw": "1,400"})
+    accounts = json.loads(json.dumps(ACCOUNTS))
+    accounts["accounts"][0]["totalAssetRaw"] = "9,127,000"
+    fetch = run(make(fake_call(accounts=accounts, holdings=holdings)))
+    assert fetch.status is FetchStatus.OK and fetch.cash.get("USDT") == Decimal("100.00")
