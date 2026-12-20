@@ -533,3 +533,20 @@ def test_regression_currency_merge_uses_the_same_accounts_as_nav():
     assert merged["KRW|fiat"]["krw"] == D(100) and not complete
     agg = aggregate([], D(100), True, [], {"X|fiat": {**row, "krw": None}}, [], False)
     assert agg["currencies"]["X|fiat"]["pct_nav"] is None and agg["currency_complete"] is False
+
+
+def test_regression_currency_follows_the_source_that_produced_the_krw_value():
+    gbp_quote = Position("y", Y, D(2), "USD", D(140))
+    m = Market({Y: Quote(D(100), "GBP", "live")}, {"KRW": ONE, "USD": D(1000)})
+    result = value_account(fetch([gbp_quote], cash={"KRW": D(0)}), m, classify, compose)
+    assert "GBP|security" not in result.currencies
+    row = result.currencies["USD|security"]
+    assert row["native"] == D(280) and row["krw"] == D(280_000)
+
+
+def test_regression_placeholder_quantity_never_sets_native_amount():
+    placeholder = Position("y", Y, D(0), "GBP", None, D(30), extra={"quantity_reported": False, "value_krw": "60000"})
+    m = Market({Y: Quote(D(100), "GBP", "live")}, {"KRW": ONE})
+    result = value_account(fetch([placeholder], cash={"KRW": D(0)}), m, classify, compose)
+    row = result.currencies["GBP|security"]
+    assert (row["native"], row["krw"]) == (D(30), D(60_000))
