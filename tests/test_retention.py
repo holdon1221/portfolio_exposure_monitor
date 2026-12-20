@@ -3,10 +3,10 @@ from decimal import Decimal as D
 
 import pytest
 
-from portfolio_monitor.ohlc import compact_history
+from portfolio_monitor.ohlc import build_bars, compact_history, eligible_minutes
 from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.backup import compact_with_backup, create_key, load_key
-from portfolio_monitor.storage.db import connect, migrate
+from portfolio_monitor.storage.db import MIGRATIONS_DIR, connect, migrate, write_tx
 
 NOW = datetime(2026, 12, 20, 0, 7, 30, tzinfo=timezone.utc)
 CUT = datetime(2026, 9, 21, 0, 5, tzinfo=timezone.utc)
@@ -70,7 +70,7 @@ def test_failed_verification_rolls_back_everything(conn, monkeypatch):
     write(conn, CUT - timedelta(minutes=10), 100)
     before = rows(conn)
     monkeypatch.setattr("portfolio_monitor.ohlc._stored", lambda bar: ("x",) * 6 + (99, "exact", None, None,
-                                                                                    None, None, 0))
+                                                                                    None, None, 0, None, None, None))
     with pytest.raises(ValueError):
         compact_history(conn, NOW)
     assert rows(conn) == before
@@ -87,3 +87,42 @@ def test_compaction_command_backs_up_and_test_restores_first(tmp_path):
     result = compact_with_backup(db, tmp_path / "backups", load_key(key_path), NOW)
     assert result["minutes"] == 1 and (tmp_path / "backups" / result["backup"]).exists()
     assert list((tmp_path / "backups").iterdir()) == [tmp_path / "backups" / result["backup"]]
+
+
+def test_compaction_keeps_usd_observation_times_and_quality(conn):
+    base = CUT - timedelta(minutes=10)
+    write(conn, base, 100, rate=None, quality="stale")
+    write(conn, base + timedelta(minutes=1), 140, rate="1400")
+    before = build_bars(conn.execute("SELECT * FROM nav_history").fetchall(), "1h", NOW)[0][0]
+    compact_history(conn, NOW)
+    after = build_bars(conn.execute("SELECT * FROM nav_history").fetchall(), "1h", NOW)[0][0]
+    assert after == before and after["usd"]["quality"] == "exact" and after["usd"]["first_at"] == after["usd"]["last_at"]
+
+
+def test_minutes_written_after_the_backup_abort_the_compaction(conn):
+    write(conn, CUT - timedelta(minutes=10), 100)
+    backed_up = eligible_minutes(conn, NOW)
+    write(conn, CUT - timedelta(minutes=4), 101)
+    before = rows(conn)
+    with pytest.raises(ValueError):
+        compact_history(conn, NOW, backed_up=backed_up)
+    assert rows(conn) == before
+
+
+def test_upgrade_from_version_eight_keeps_rows_and_allows_compaction(tmp_path):
+    c = connect(tmp_path / "v8.db")
+    for path in sorted(MIGRATIONS_DIR.glob("*.sql"))[:8]:
+        with write_tx(c):
+            for statement in path.read_text().split(";\n"):
+                if statement.strip():
+                    c.execute(statement)
+        c.execute(f"PRAGMA user_version = {int(path.name[:4])}")
+    c.execute("""INSERT INTO nav_history (bucket, span_minutes, open, high, low, close, first_at, last_at, samples,
+                 quality, usd_krw) VALUES ('2026-09-20T23:55:00.000000Z', 1, '100', '100', '100', '100',
+                 '2026-09-20T23:55:00.000000Z', '2026-09-20T23:55:00.000000Z', 1, 'exact', '1000')""")
+    c.commit()
+    migrate(c)
+    assert c.execute("SELECT COUNT(*) FROM nav_history").fetchone()[0] == 1
+    write(c, CUT - timedelta(minutes=9), 110)
+    assert compact_history(c, NOW)["minutes"] == 2
+    c.close()
