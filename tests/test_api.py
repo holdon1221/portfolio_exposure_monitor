@@ -350,3 +350,20 @@ def test_ohlc_reads_one_snapshot(client, monkeypatch, tmp_path):
     after = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:00:00Z", "to": "2026-12-01T01:00:00Z",
                                                       "interval": "1h"}).json()
     assert after["excluded_minutes"] == 2
+
+
+def test_category_level_cash_total_and_history(client):
+    login(client)
+    body = client.get("/v1/exposures", params={"level": "category"}).json()
+    assert body["buckets"]
+    assert sum(D(b["gross"]) for b in body["buckets"]) == D(body["denominators"]["gross"])
+    latest = client.get("/v1/portfolio/latest").json()
+    totals = latest["totals"]
+    assert D(latest["cash_total"]) == D(totals["cash"]) + D(totals["stablecoins"]) + D(latest["cash_equivalents"] or 0)
+    key = body["buckets"][0]["key"]
+    r = client.get("/v1/exposures/history", params={"entity": key, "level": "category",
+                                                     "from": "2026-12-01T00:00:00Z", "to": "2026-12-01T00:03:00Z",
+                                                     "resolution": "1m"})
+    assert r.status_code == 200
+    assert any(p["bucket"] is not None for p in r.json()["points"])
+    assert client.get("/v1/exposures", params={"level": "sub_industryx"}).status_code in (400, 422)
