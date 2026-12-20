@@ -330,23 +330,24 @@ def test_ohlc_skips_partial_minutes_and_validates(client):
 def test_ohlc_reads_one_snapshot(client, monkeypatch, tmp_path):
     import portfolio_monitor.api as api_module
 
-    original = api_module.build_bars
+    original = api_module._common
 
-    def write_then_build(*args):
+    def read_then_write(conn):
+        result = original(conn)
         writer = connect(tmp_path / "m.db")
         writer.execute("""INSERT INTO portfolio_snapshots (minute, revision, kind, valuation_at, knowledge_at, computed_at,
             inputs_sha256, nav_quality, completeness, missing_accounts, stale_sources, calculation_version)
             VALUES ('2026-12-01T00:04:00.000000Z', 0, 'timely', 'x', 'x', 'x', 'x', 'partial', 'partial', '[]', '[]',
             'test')""")
         writer.close()
-        return original(*args)
+        return result
 
     login(client)
-    monkeypatch.setattr(api_module, "build_bars", write_then_build)
+    monkeypatch.setattr(api_module, "_common", read_then_write)
     body = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:00:00Z", "to": "2026-12-01T01:00:00Z",
                                                      "interval": "1h"}).json()
     assert body["excluded_minutes"] == 1
-    monkeypatch.setattr(api_module, "build_bars", original)
+    monkeypatch.setattr(api_module, "_common", original)
     after = client.get("/v1/portfolio/ohlc", params={"from": "2026-12-01T00:00:00Z", "to": "2026-12-01T01:00:00Z",
                                                       "interval": "1h"}).json()
     assert after["excluded_minutes"] == 2
