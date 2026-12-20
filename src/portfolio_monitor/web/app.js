@@ -362,7 +362,7 @@ function drawCandles(id, data) {
       },
     },
     xAxis: { type: "time" }, yAxis: { type: "value", scale: true },
-    series: [{ name: "NAV", type: "candlestick", large: false, encode: { x: 0, y: [1, 2, 3, 4] }, data: ohlc,
+    series: [{ name: "NAV", type: "candlestick", large: false, barMaxWidth: 12, encode: { x: 0, y: [1, 2, 3, 4] }, data: ohlc,
       itemStyle: { color: "#d63b3b", color0: "#2f6fdb", borderColor: "#d63b3b", borderColor0: "#2f6fdb" } }],
   }, true);
 }
@@ -404,6 +404,7 @@ const views = { overview, exposure, accounts, etf, history };
 
 async function refresh() {
   if (!state.authenticated) return;
+  historyRequest += 1;
   try {
     state.latest = await api("/v1/portfolio/latest");
     await views[state.view]();
