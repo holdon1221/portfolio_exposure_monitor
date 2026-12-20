@@ -579,3 +579,18 @@ def test_regression_stored_specs_are_validated_before_use():
                            compose)
     assert result.unvalued == ["pos:old"] and "missing_contract_spec:pos:old" in result.flags
     assert all(leaf.entity == "cash:KRW" for leaf in result.leaves)
+
+
+def test_regression_estimated_swap_notional_and_quote_settled_swaps():
+    swap = eth_swap("5", notional="1")
+    result = value_account(fetch([swap]), market(), classify, compose)
+    agg = aggregate(result.leaves, D(1_000_000), True, result.unvalued, result.derivatives)
+    assert any(f.startswith("notional_mismatch") for f in result.flags)
+    assert agg["effective_leverage"] is not None and agg["effective_leverage_complete"] is False
+    spec = {"ctVal": "1", "ctMult": "1", "ctValCcy": "ETH", "ctType": "linear", "settleCcy": "USDC"}
+    usdc = Position("pos:c", K("swap", "OKX", "ETH-USDC-SWAP"), D(2), "USDC", D(4000),
+                    extra={"instType": "SWAP", "spec": spec})
+    quoted = Market({K("asset", "CRYPTO", "USDC"): Quote(D("0.999"), "USDT", "live")}, {"KRW": ONE, "USDT": D(1400)})
+    valued = value_account(fetch([usdc]), quoted, classify, compose)
+    assert valued.unvalued == [] and sum(leaf.exposure for leaf in valued.leaves if leaf.entity != "cash:KRW") == \
+        D(2) * D(4000) * D("0.999") * D(1400)
