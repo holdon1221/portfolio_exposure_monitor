@@ -240,7 +240,8 @@ def test_currency_settings_default_and_validation(tmp_path):
     assert "NZD" in load_settings(f).fiat_currencies and load_settings(f).currency_aliases == {}
     f.write_text(base + '[currencies]\nfiat = ["KRW", "USD", "CNY"]\naliases = { CNH = "CNY" }\n')
     assert load_settings(f).currency_aliases == {"CNH": "CNY"}
-    for bad in ('[currencies]\nfiat = ["usd"]\n', '[currencies]\nfiat = ["USD"]\naliases = { CNH = "CNY" }\n'):
+    for bad in ('[currencies]\nfiat = ["usd"]\n', '[currencies]\nfiat = ["USD"]\naliases = { CNH = "CNY" }\n',
+                '[currencies]\nfiat = ["USD"]\naliases = { usdt = "USD" }\n'):
         f.write_text(base + bad)
         with pytest.raises(ConfigError):
             load_settings(f)

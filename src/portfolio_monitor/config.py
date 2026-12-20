@@ -128,7 +128,8 @@ def load_settings(path: Path) -> Settings:
     fiat = tuple(currencies.get("fiat", DEFAULT_FIAT))
     aliases = currencies.get("aliases", {})
     if not all(isinstance(c, str) and re.fullmatch(r"[A-Z]{3}", c) for c in fiat) or not isinstance(aliases, dict) \
-            or not all(isinstance(k, str) and isinstance(v, str) and v in fiat for k, v in aliases.items()):
+            or not all(isinstance(k, str) and re.fullmatch(r"[A-Z0-9]{2,10}", k) and isinstance(v, str) and v in fiat
+                       for k, v in aliases.items()):
         raise ConfigError("currencies.fiat must list ISO codes and aliases must map to listed fiat codes")
     configure_currencies(fiat, dict(aliases))
     return Settings(

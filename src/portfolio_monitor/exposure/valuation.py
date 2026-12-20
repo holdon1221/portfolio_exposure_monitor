@@ -74,7 +74,7 @@ def _crypto_key(code: str) -> InstrumentKey:
 
 
 def _valuations(p: Position, market: Market) -> Iterator[tuple]:
-    quantity_known = p.extra.get("quantity_reported", True)
+    quantity_known = p.extra.get("quantity_reported", True) and p.extra.get("currency_reported", True)
     quote = market.prices.get(p.instrument)
     if quote is not None and quantity_known:
         native = p.quantity * quote.price
