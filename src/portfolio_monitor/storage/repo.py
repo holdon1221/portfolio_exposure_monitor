@@ -228,9 +228,9 @@ def write_portfolio_revision(conn: sqlite3.Connection, minute: datetime, kind: s
                        quality, usd_krw) SELECT ?, 1, ?, ?, ?, ?, ?, ?, 1, ?, ?
                    WHERE NOT EXISTS (SELECT 1 FROM nav_history WHERE span_minutes = 5 AND bucket = ?)
                    ON CONFLICT (bucket, span_minutes) DO UPDATE SET open = excluded.open, high = excluded.high,
-                       low = excluded.low, close = excluded.close, quality = excluded.quality,
-                       usd_krw = excluded.usd_krw""",
-                (minute_s, *[str(nav)] * 4, minute_s, minute_s, totals["nav_quality"],
+                       low = excluded.low, close = excluded.close, first_at = excluded.first_at,
+                       last_at = excluded.last_at, quality = excluded.quality, usd_krw = excluded.usd_krw""",
+                (minute_s, *[str(nav)] * 4, valuation_s, valuation_s, totals["nav_quality"],
                  None if rate is None else str(rate), iso(bucket_start(minute, "5m"))))
         else:
             conn.execute("DELETE FROM nav_history WHERE bucket = ? AND span_minutes = 1", (minute_s,))
