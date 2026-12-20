@@ -494,7 +494,7 @@ def test_balancing_rejects_impossible_or_unexplained_residuals():
         parse_nport(over)
 
 
-def test_previously_rejected_filing_is_reparsed(tmp_path):
+def test_previously_rejected_filing_is_reparsed(tmp_path, monkeypatch):
     conn = connect(tmp_path / "s.db")
     migrate(conn)
     registry = {IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
@@ -503,6 +503,10 @@ def test_previously_rejected_filing_is_reparsed(tmp_path):
     assert first["stock:US:IVV"].startswith("failed:")
     fixed = bad.replace(b"<totAssets>1010</totAssets><netAssets>1000</netAssets>",
                         b"<totAssets>1150</totAssets><totLiabs>150</totLiabs><netAssets>1000</netAssets>")
+    same = asyncio.run(collect(conn, SecClient(AGENT, transport=transport([], fixed)), registry, lambda: NOW))
+    assert same["stock:US:IVV"] == "failed: unchanged"
+    import portfolio_monitor.etf.sec as sec
+    monkeypatch.setattr(sec, "PARSER_REVISION", "nport-next")
     again = asyncio.run(collect(conn, SecClient(AGENT, transport=transport([], fixed)), registry, lambda: NOW))
     assert again["stock:US:IVV"] in ("new", "correction")
 
@@ -517,3 +521,141 @@ def test_offsetting_unexplained_totals_reject_and_cash_rows_do_not_count():
     parsed = parse_nport(small)[1]
     non_cash = sum(1 for h in parsed.holdings if h.kind != "cash")
     assert validate(parsed, non_cash)[0] == "complete"
+
+
+def swap_item(rec_rate="N/A", pay_rate="FEDL01", currency="USD", notional="1600", value="5"):
+    deriv = ('<derivativeInfo><swapDeriv derivCat="SWP"><descRefInstrmnt><indexBasketInfo>'
+             '<indexName>Synthetic Health Index</indexName><indexIdentifier>X</indexIdentifier></indexBasketInfo>'
+             f'</descRefInstrmnt><swapFlag>Y</swapFlag><floatingRecDesc curCd="USD" fixedOrFloating="Floating" '
+             f'floatingRtIndex="{rec_rate}"/><floatingPmntDesc curCd="USD" fixedOrFloating="Floating" '
+             f'floatingRtIndex="{pay_rate}"/><notionalAmt>{notional}</notionalAmt><curCd>{currency}</curCd>'
+             f'<unrealizedAppr>{value}</unrealizedAppr></swapDeriv></derivativeInfo>')
+    return item("TRS", "DE", value, "0.5", None, None, None, "N/A", deriv=deriv)
+
+
+def test_index_total_return_swaps_are_parsed_with_direction():
+    for rec, pay, sign in (("N/A", "FEDL01", 1), ("FEDL01", "N/A", -1)):
+        doc = DOC.replace(b"</invstOrSecs>", swap_item(rec, pay).encode() + b"</invstOrSecs>")
+        swap = next(h for h in parse_nport(doc)[1].holdings if h.raw_name.startswith("[index swap] "))
+        assert (swap.kind, swap.notional, swap.market_value) == ("derivative", D(1600) * sign, D(5))
+        assert swap.raw_name.split(" | ")[0][30:] == "Synthetic Health Index"
+    for bad in (swap_item("N/A", "N/A"), swap_item("A", "B"), swap_item(currency="EUR"), swap_item(notional="-5")):
+        doc = DOC.replace(b"</invstOrSecs>", bad.encode() + b"</invstOrSecs>")
+        swap = next(h for h in parse_nport(doc)[1].holdings if "TRS" in (h.raw_name or ""))
+        assert swap.notional is None and swap.raw_name.startswith("[notional not mapped] ")
+
+
+def test_swap_legs_must_match_the_supported_shape_and_stay_separate():
+    fixed_leg = swap_item().replace('fixedOrFloating="Floating" floatingRtIndex="N/A"', 'fixedOrFloating="Fixed"')
+    doc = DOC.replace(b"</invstOrSecs>", fixed_leg.encode() + b"</invstOrSecs>")
+    swap = next(h for h in parse_nport(doc)[1].holdings if "TRS" in (h.raw_name or ""))
+    assert swap.notional is None
+    shared = swap_item().replace("<identifiers></identifiers>", '<identifiers><isin value="US00000000Z9"/></identifiers>')
+    future = item("FUT", "DE", "1", "0.1", "US00000000Z9", None, None, "N/A", deriv=FUTURE)
+    for order in ((shared, future), (future, shared)):
+        rows = parse_nport(DOC.replace(b"</invstOrSecs>", "".join(order).encode() + b"</invstOrSecs>"))[1].holdings
+        legs = sorted(((h.raw_name or "").startswith("[index swap] "), h.notional) for h in rows
+                      if h.component_key.startswith("US00000000Z9"))
+        assert legs == [(False, D(-400)), (True, D(1600))]
+
+
+def test_known_version_lookup_breaks_timestamp_ties_by_id(tmp_path):
+    import portfolio_monitor.etf.sec as sec
+    from portfolio_monitor.etf.sec import document_url
+    from portfolio_monitor.etf.versions import store_version
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+    url = document_url(parse_filing_feed(FEED))
+    parsed = parse_nport(DOC)[1]
+    parsed.origin, parsed.effective_at = "sec", NOW
+    parsed.parser_revision = "old"
+    store_version(conn, IVV, parsed, url, NOW, [], NOW)
+    parsed.parser_revision = sec.PARSER_REVISION
+    store_version(conn, IVV, parsed, url, NOW, [], NOW)
+    seen = []
+    client = SecClient(AGENT, transport=transport(seen))
+    registry = {IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
+    assert asyncio.run(collect(conn, client, registry, lambda: NOW)) == {"stock:US:IVV": "unchanged"}
+    assert not any("primary_doc" in path for path, _ in seen)
+
+
+def test_swap_rates_index_identity_and_merge_by_index():
+    for pay in ("   ", "NONE", "n/a", ""):
+        doc = DOC.replace(b"</invstOrSecs>", swap_item("N/A", pay).encode() + b"</invstOrSecs>")
+        swap = next(h for h in parse_nport(doc)[1].holdings if "TRS" in (h.raw_name or ""))
+        assert swap.notional is None, pay
+    a = swap_item().replace("<identifiers></identifiers>", '<identifiers><isin value="US00000000Q1"/></identifiers>')
+    b = a.replace("Synthetic Health Index", "Other Index").replace('floatingRtIndex="N/A"/><floatingPmntDesc curCd="USD" '
+                                                                    'fixedOrFloating="Floating" floatingRtIndex="FEDL01"',
+                                                                    'floatingRtIndex="FEDL01"/><floatingPmntDesc '
+                                                                    'curCd="USD" fixedOrFloating="Floating" '
+                                                                    'floatingRtIndex="N/A"')
+    rows = parse_nport(DOC.replace(b"</invstOrSecs>", (a + b).encode() + b"</invstOrSecs>"))[1].holdings
+    swaps = sorted((h.raw_name.split(" | ")[0][30:], h.notional) for h in rows
+                   if h.component_key.startswith("US00000000Q1"))
+    assert swaps == [("Other Index", D(-1600)), ("Synthetic Health Index", D(1600))]
+
+
+def test_index_identity_uses_identifier_and_full_name():
+    def doc(*items):
+        return DOC.replace(b"</invstOrSecs>", "".join(items).encode() + b"</invstOrSecs>")
+    base = swap_item().replace("<identifiers></identifiers>", '<identifiers><isin value="US00000000Q1"/></identifiers>')
+    other_id = base.replace("<indexIdentifier>X</indexIdentifier>", "<indexIdentifier>Y</indexIdentifier>")
+    long_a = base.replace("Synthetic Health Index", "L" * 130 + "A")
+    long_b = base.replace("Synthetic Health Index", "L" * 130 + "B")
+    for pair in ((base, other_id), (long_a, long_b)):
+        rows = [h for h in parse_nport(doc(*pair))[1].holdings if h.component_key.startswith("US00000000Q1")]
+        assert len(rows) == 2 and all(h.notional == D(1600) for h in rows)
+        assert len({h.raw_name.split(" | ")[0] for h in rows}) == 2
+    piped = base.replace("Synthetic Health Index", "Alpha | Beta")
+    swap = next(h for h in parse_nport(doc(piped))[1].holdings if h.component_key.startswith("US00000000Q1"))
+    assert swap.raw_name.split(" | ")[0].endswith("Alpha / Beta")
+
+
+def test_repurchase_agreements_are_cash():
+    repo_row = item("Repo", "RA", "50", "5", None, None, None, "Long")
+    doc = DOC.replace(b"<totAssets>1010</totAssets>", b"<totAssets>1060</totAssets>")
+    holdings = parse_nport(doc.replace(b"</invstOrSecs>", repo_row.encode() + b"</invstOrSecs>"))[1].holdings
+    assert next(h for h in holdings if (h.raw_name or "").startswith("Repo")).kind == "cash"
+
+
+def test_regression_later_accession_with_identical_holdings_is_downloaded_once(tmp_path):
+    conn = connect(tmp_path / "s.db")
+    migrate(conn)
+    registry = {IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
+    assert asyncio.run(collect(conn, SecClient(AGENT, transport=transport([])), registry, lambda: NOW)) == \
+        {"stock:US:IVV": "new"}
+    newer = FEED.replace(b"26-100001", b"26-100002").replace(b"26100001", b"26100002") \
+        .replace(b"2026-11-25", b"2026-11-26")
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        if request.url.path == "/files/company_tickers_mf.json":
+            return httpx.Response(200, content=TICKERS)
+        if request.url.path == "/cgi-bin/browse-edgar":
+            return httpx.Response(200, content=newer)
+        if request.url.path == "/Archives/edgar/data/1100663/000175272426100002/primary_doc.xml":
+            return httpx.Response(200, content=DOC)
+        return httpx.Response(404)
+    client = SecClient(AGENT, transport=httpx.MockTransport(handler))
+    for _ in range(3):
+        assert asyncio.run(collect(conn, client, registry, lambda: NOW)) == {"stock:US:IVV": "unchanged"}
+    assert sum(1 for p in seen if p.endswith("primary_doc.xml")) == 1
+
+
+def test_regression_opposite_swaps_on_same_index_keep_long_and_short():
+    a = swap_item().replace("<identifiers></identifiers>", '<identifiers><isin value="US00000000Q1"/></identifiers>')
+    b = a.replace('floatingRtIndex="N/A"/><floatingPmntDesc curCd="USD" fixedOrFloating="Floating" '
+                  'floatingRtIndex="FEDL01"', 'floatingRtIndex="FEDL01"/><floatingPmntDesc curCd="USD" '
+                  'fixedOrFloating="Floating" floatingRtIndex="N/A"')
+    for order in ((a, b), (b, a)):
+        rows = parse_nport(DOC.replace(b"</invstOrSecs>", "".join(order).encode() + b"</invstOrSecs>"))[1].holdings
+        assert sorted(h.notional for h in rows if h.component_key.startswith("US00000000Q1")) == [D(-1600), D(1600)]
+
+
+@pytest.mark.parametrize("rate", ["UNKNOWN", "N.A.", "N.A", "TBD", "OTHER", "NONE", "NULL", "NA"])
+def test_regression_placeholder_financing_rates_stay_unmapped(rate):
+    doc = DOC.replace(b"</invstOrSecs>", swap_item("N/A", rate).encode() + b"</invstOrSecs>")
+    swap = next(h for h in parse_nport(doc)[1].holdings if "TRS" in (h.raw_name or ""))
+    assert swap.notional is None
