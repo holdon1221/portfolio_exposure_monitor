@@ -25,16 +25,36 @@ function el(tag, attrs = {}, ...children) {
 class AuthError extends Error {}
 class Superseded extends Error {}
 
+function deadline(ms, parent = null) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new DOMException("request timed out", "TimeoutError")), ms);
+  const stop = () => controller.abort(parent.reason);
+  if (parent) {
+    if (parent.aborted) stop();
+    else parent.addEventListener("abort", stop, { once: true });
+  }
+  return { signal: controller.signal, done: () => { clearTimeout(timer); if (parent) parent.removeEventListener("abort", stop); } };
+}
+
+async function timedFetch(path, options, ms, parent = null) {
+  const limit = deadline(ms, parent);
+  try {
+    const response = await fetch(path, { ...options, signal: limit.signal });
+    return { response, body: response.ok ? await response.json() : null };
+  } finally {
+    limit.done();
+  }
+}
+
 async function api(path, guarded = true) {
   const generation = state.generation;
-  const response = await fetch(path, { credentials: "same-origin", cache: "no-store",
-    signal: AbortSignal.any([state.controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) });
+  const { response, body } = await timedFetch(path, { credentials: "same-origin", cache: "no-store" }, REQUEST_TIMEOUT_MS,
+    state.controller.signal);
   if (response.status === 401) {
     endSession("세션이 만료되었습니다. 다시 로그인하세요.");
     throw new AuthError("login required");
   }
   if (!response.ok) throw new Error(`${path} ${response.status}`);
-  const body = await response.json();
   if (guarded && generation !== state.generation) throw new Superseded(path);
   return body;
 }
@@ -574,10 +594,9 @@ async function boot(message = "") {
   for (;;) {
     const seen = state.reconnects;
     try {
-      const response = await fetch("/v1/session", { credentials: "same-origin", cache: "no-store",
-        signal: AbortSignal.timeout(8000) });
+      const { response, body } = await timedFetch("/v1/session", { credentials: "same-origin", cache: "no-store" }, 8000);
       if (!response.ok) throw new Error(`session ${response.status}`);
-      const authenticated = (await response.json()).authenticated;
+      const authenticated = body.authenticated;
       if (probe !== state.probe || state.authenticated) return;
       state.probing = false;
       state.startupFailed = false;
@@ -609,8 +628,8 @@ $("login").addEventListener("submit", async (event) => {
   button.disabled = true;
   try {
     if (state.logout) await state.logout;
-    const response = await fetch("/v1/login", { method: "POST", credentials: "same-origin", signal: AbortSignal.timeout(10000),
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: $("password").value }) });
+    const { response } = await timedFetch("/v1/login", { method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: $("password").value }) }, 10000);
     $("password").value = "";
     if (response.ok) {
       $("login-error").textContent = "";
@@ -630,7 +649,7 @@ $("login").addEventListener("submit", async (event) => {
 $("logout").addEventListener("click", () => {
   document.cookie = "pem_logout=1; path=/; max-age=43200; Secure; SameSite=Strict";
   endSession();
-  state.logout = fetch("/v1/logout", { method: "POST", credentials: "same-origin", signal: AbortSignal.timeout(5000) })
+  state.logout = timedFetch("/v1/logout", { method: "POST", credentials: "same-origin" }, 5000)
     .catch(() => {}).finally(() => { state.logout = null; });
 });
 function show(view) {
