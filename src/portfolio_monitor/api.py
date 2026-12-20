@@ -25,7 +25,7 @@ from portfolio_monitor.exposure.aggregate import CATEGORY, DIMENSIONS, categorie
 from portfolio_monitor.etf.rebalance import status_of
 from portfolio_monitor.etf.versions import version_at
 from portfolio_monitor.models import InstrumentKey, iso, minute_floor, parse_iso, utc_now
-from portfolio_monitor.ohlc import INTERVALS, bucket_start, build_bars
+from portfolio_monitor.ohlc import INTERVALS, bucket_start, build_bars, minutes_in
 from portfolio_monitor.storage.db import connect
 
 RESOLUTIONS = {"1m": 1, "5m": 5, "15m": 15, "1h": 60, "1d": 1440}
@@ -324,12 +324,8 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                     inside.append(r)
                 elif ends > a:
                     boundary.append(r)
-            minutes, usable = conn.execute(
-                """SELECT COUNT(*), COALESCE(SUM(p.nav_krw IS NOT NULL AND CAST(p.nav_krw AS REAL) != 0
-                       AND p.nav_quality IN ('exact', 'proxy', 'stale')), 0)
-                   FROM portfolio_snapshots p JOIN (SELECT minute, MAX(revision) AS revision FROM portfolio_snapshots
-                       WHERE minute >= ? AND minute < ? GROUP BY minute) latest USING (minute, revision)""",
-                (iso(a), iso(b))).fetchone()
+            minutes = conn.execute("SELECT COUNT(DISTINCT minute) FROM portfolio_snapshots WHERE minute >= ? "
+                                   "AND minute < ?", (iso(a), iso(b))).fetchone()[0]
             earliest = conn.execute("SELECT MIN(bucket) FROM nav_history").fetchone()[0]
             gaps = [dict(r) for r in conn.execute(
                 """SELECT from_minute, to_minute, reason FROM collection_gaps WHERE to_minute >= ? AND from_minute < ?
@@ -338,9 +334,11 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
             conn.execute("COMMIT")
         bars, omitted = build_bars(inside, interval, utc_now())
         drawn = sum(bar["samples"] for bar in bars)
+        compacted = sum(r["samples"] for r in inside if r["span_minutes"] > (step or r["span_minutes"])) \
+            + sum(minutes_in(r, a, b) for r in boundary)
         return jsonable({**common, "from": iso(a), "to": iso(b), "interval": interval,
                          "last_bar_at": bars[-1]["last_at"] if bars else None, "bars": bars,
-                         "coarser_rows_omitted": omitted + len(boundary), "compacted_minutes_omitted": max(0, usable - drawn),
+                         "coarser_rows_omitted": omitted + len(boundary), "compacted_minutes_omitted": compacted,
                          "earliest": earliest, "gaps": gaps,
                          "excluded_minutes": max(0, minutes - drawn)})
 

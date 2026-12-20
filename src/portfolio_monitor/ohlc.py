@@ -11,7 +11,7 @@ HISTORY_QUALITY = ("exact", "proxy", "stale")
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 HISTORY_RETENTION = timedelta(days=90)
 STORED = ("open", "high", "low", "close", "first_at", "last_at", "samples", "quality", "usd_open", "usd_high",
-          "usd_low", "usd_close", "usd_samples", "usd_first_at", "usd_last_at", "usd_quality")
+          "usd_low", "usd_close", "usd_samples", "usd_first_at", "usd_last_at", "usd_quality", "minutes")
 
 
 def bucket_start(t: datetime, interval: str) -> datetime:
@@ -98,7 +98,7 @@ def _stored(bar: dict) -> tuple:
     return (str(bar["open"]), str(bar["high"]), str(bar["low"]), str(bar["close"]), bar["first_at"], bar["last_at"],
             bar["samples"], bar["quality"], *[None if k not in usd else str(usd[k]) for k in ("open", "high", "low",
                                                                                               "close")],
-            usd.get("samples", 0), usd.get("first_at"), usd.get("last_at"), usd.get("quality"))
+            usd.get("samples", 0), usd.get("first_at"), usd.get("last_at"), usd.get("quality"), bar["minutes"])
 
 
 def eligible_minutes(conn, now: datetime, keep: timedelta = HISTORY_RETENTION) -> list[tuple]:
@@ -116,6 +116,13 @@ def compact_history(conn, now: datetime, backed_up: list, keep: timedelta = HIST
         if not rows:
             return {"cutoff": cutoff, "minutes": 0, "buckets": 0}
         bars, _ = build_bars(rows, "5m", now)
+        masks: dict[str, int] = {}
+        for r in rows:
+            minute = parse_iso(r["bucket"])
+            start = iso(bucket_start(minute, "5m"))
+            masks[start] = masks.get(start, 0) | 1 << minute.minute % 5
+        for bar in bars:
+            bar["minutes"] = masks[bar["start"]]
         expected = {bar["start"]: _stored(bar) for bar in bars}
         first = bars[0]["start"]
         existing = {r[0] for r in conn.execute(
@@ -134,3 +141,11 @@ def compact_history(conn, now: datetime, backed_up: list, keep: timedelta = HIST
         if deleted != len(rows):
             raise ValueError("minute row count changed during compaction")
     return {"cutoff": cutoff, "minutes": len(rows), "buckets": len(bars)}
+
+
+def minutes_in(row, a: datetime, b: datetime) -> int:
+    begins = parse_iso(row["bucket"])
+    offsets = [o for o in range(row["span_minutes"]) if a <= begins + timedelta(minutes=o) < b]
+    if row["minutes"] is None:
+        return min(row["samples"], len(offsets))
+    return sum(1 for o in offsets if row["minutes"] >> o & 1)

@@ -71,7 +71,7 @@ def test_failed_verification_rolls_back_everything(conn, monkeypatch):
     write(conn, CUT - timedelta(minutes=10), 100)
     before = rows(conn)
     monkeypatch.setattr("portfolio_monitor.ohlc._stored", lambda bar: ("x",) * 6 + (99, "exact", None, None,
-                                                                                    None, None, 0, None, None, None))
+                                                                                    None, None, 0, None, None, None, 1))
     with pytest.raises(ValueError):
         compact_history(conn, NOW, eligible_minutes(conn, NOW))
     assert rows(conn) == before
@@ -227,3 +227,36 @@ def test_upgraded_five_minute_rows_keep_usd_metadata_and_merge(tmp_path):
     assert bars[0]["usd"]["samples"] == 10 and bars[0]["usd"]["quality"] == "proxy"
     assert bars[0]["usd"]["first_at"] == "2026-09-20T23:00:00.000000Z"
     c.close()
+
+
+def test_late_revisions_do_not_change_what_a_compacted_row_accounts_for(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from portfolio_monitor.api import create_app
+    from portfolio_monitor.auth import hash_password
+    db = tmp_path / "m.db"
+    c = connect(db)
+    migrate(c)
+    start = CUT - timedelta(minutes=10)
+    write(c, start, 100)
+    write(c, start + timedelta(minutes=2), 105)
+    compact_history(c, NOW, eligible_minutes(c, NOW))
+    assert c.execute("SELECT minutes FROM nav_history").fetchone()[0] == 0b101
+    totals = {"nav_krw": D(1), "usd_krw": None, "nav_quality": "partial", "completeness": "partial"}
+    repo.write_portfolio_revision(c, start, "late", start, start + timedelta(hours=1), start + timedelta(hours=1),
+                                  totals, [("run", "late")], {"*": {}}, "v1")
+    c.close()
+    client = TestClient(create_app(db, hash_password("pw-for-test"), "k" * 48), base_url="https://testserver",
+                        client=("127.0.0.1", 50000))
+    assert client.post("/v1/login", json={"password": "pw-for-test"}).status_code == 200
+
+    def get(a, b, interval):
+        return client.get("/v1/portfolio/ohlc", params={"from": (start + timedelta(minutes=a)).isoformat(),
+                                                         "to": (start + timedelta(minutes=b)).isoformat(),
+                                                         "interval": interval}).json()
+
+    assert [b["samples"] for b in get(0, 5, "5m")["bars"]] == [2]
+    minute = get(0, 5, "1m")
+    assert minute["excluded_minutes"] == 2 and minute["compacted_minutes_omitted"] == 2
+    edge = get(1, 3, "5m")
+    assert edge["excluded_minutes"] == 1 and edge["compacted_minutes_omitted"] == 1
