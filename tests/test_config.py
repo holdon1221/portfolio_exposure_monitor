@@ -244,3 +244,10 @@ def test_currency_settings_default_and_validation(tmp_path):
         f.write_text(base + bad)
         with pytest.raises(ConfigError):
             load_settings(f)
+    from portfolio_monitor.models import CURRENCIES
+    f.write_text(base + '[currencies]\nfiat = ["KRW", "USD", "CNY"]\naliases = { CNH = "CNY" }\n')
+    load_settings(f)
+    assert CURRENCIES["fiat"] == {"KRW", "USD", "CNY"} and CURRENCIES["aliases"] == {"CNH": "CNY"}
+    f.write_text(base)
+    load_settings(f)
+    assert "NZD" in CURRENCIES["fiat"] and CURRENCIES["aliases"] == {}

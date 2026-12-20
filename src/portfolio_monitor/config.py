@@ -12,7 +12,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from portfolio_monitor.models import DEFAULT_FIAT
+from portfolio_monitor.models import DEFAULT_FIAT, configure_currencies
 
 PROVIDERS = {"okx", "toss", "kiwoom", "shinhan", "mirae"}
 BASE_CURRENCIES = {"KRW", "USD"}
@@ -130,6 +130,7 @@ def load_settings(path: Path) -> Settings:
     if not all(isinstance(c, str) and re.fullmatch(r"[A-Z]{3}", c) for c in fiat) or not isinstance(aliases, dict) \
             or not all(isinstance(k, str) and isinstance(v, str) and v in fiat for k, v in aliases.items()):
         raise ConfigError("currencies.fiat must list ISO codes and aliases must map to listed fiat codes")
+    configure_currencies(fiat, dict(aliases))
     return Settings(
         fiat_currencies=fiat,
         currency_aliases=dict(aliases),

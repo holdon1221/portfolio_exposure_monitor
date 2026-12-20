@@ -9,7 +9,7 @@ from portfolio_monitor.adapters import check_distinct_credentials
 from portfolio_monitor.adapters.common import ParseError, ProviderError, guarded_fetch
 from portfolio_monitor.adapters.scraped import ScrapedAdapter, parse_amount
 from portfolio_monitor.config import AccountConfig, ConfigError
-from portfolio_monitor.models import CashQuality, FetchStatus, NavQuality
+from portfolio_monitor.models import CashQuality, FetchStatus, InstrumentKey, NavQuality
 
 ACC = "99999999-9999-4999-8999-999999999999"
 NOW = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
@@ -92,14 +92,14 @@ def test_isa_account_itemized():
     assert by_key["foreign_stock:AAPL:USD"].market_value == Decimal("1705.00")
     assert by_key["foreign_stock:AAPL:USD"].currency == "USD"
     assert by_key["foreign_stock:AAPL:USD"].extra["value_krw"] == Decimal("2387000")
-    assert by_key["fund:K55101BT3740:unknown"].instrument.kind == "fund"
+    assert by_key["fund:K55101BT3740:unknown"].instrument == InstrumentKey("fund", "SCRAPED", "K55101BT3740")
     assert fetch.detail["non_holding_remainder_krw"] == Decimal("0")
     assert fetch.nav_quality is NavQuality.PROXY
 
 
 def test_pension_account_selected_separately():
     fetch = run(make(fake_call(), number=PENSION))
-    assert [p.position_key for p in fetch.positions] == ["fund:K55101BT9999:unknown"]
+    assert [(p.position_key, p.instrument.venue) for p in fetch.positions] == [("fund:K55101BT9999:unknown", "SCRAPED")]
     assert fetch.equity_reported == {"KRW": Decimal("3000000")}
     assert fetch.detail["non_holding_remainder_krw"] == Decimal("0")
 
@@ -253,6 +253,7 @@ def test_regression_unreported_fund_currency_never_prices_in_krw():
     holdings["holdings"][2]["currentPriceRaw"] = "0.00002"
     fetch = run(make(fake_call(accounts=accounts, holdings=holdings)))
     fund = next(p for p in fetch.positions if p.instrument.symbol == "KABCDEFGHIJK")
+    assert fund.instrument.venue == "SCRAPED"
     assert fund.currency is None and fund.price is None and fund.extra["currency_reported"] is False
     result = value_account(fetch, Market({}, {"KRW": Decimal(1), "USD": Decimal(1400)}), lambda k: None,
                            lambda k: None)
