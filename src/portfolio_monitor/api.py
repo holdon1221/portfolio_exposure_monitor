@@ -298,13 +298,18 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         b = bucket_end(bucket_start(b - timedelta(microseconds=1), interval), interval)
         if step and (b - a) / timedelta(minutes=step) > MAX_BARS:
             raise HTTPException(400, f"too many bars; use a longer interval (max {MAX_BARS})")
-        rows = conn.execute("SELECT * FROM nav_history WHERE bucket >= ? AND bucket < ? ORDER BY bucket",
-                            (iso(a), iso(b))).fetchall()
+        conn.execute("BEGIN")
+        try:
+            common = _common(conn)
+            rows = conn.execute("SELECT * FROM nav_history WHERE bucket >= ? AND bucket < ? ORDER BY bucket",
+                                (iso(a), iso(b))).fetchall()
+            minutes = conn.execute("SELECT COUNT(DISTINCT minute) FROM portfolio_snapshots WHERE minute >= ? "
+                                   "AND minute < ?", (iso(a), iso(b))).fetchone()[0]
+            earliest = conn.execute("SELECT MIN(bucket) FROM nav_history").fetchone()[0]
+        finally:
+            conn.execute("COMMIT")
         bars, omitted = build_bars(rows, interval, utc_now())
-        minutes = conn.execute("SELECT COUNT(DISTINCT minute) FROM portfolio_snapshots WHERE minute >= ? AND minute < ?",
-                               (iso(a), iso(b))).fetchone()[0]
-        earliest = conn.execute("SELECT MIN(bucket) FROM nav_history").fetchone()[0]
-        return jsonable({**_common(conn), "from": iso(a), "to": iso(b), "interval": interval,
+        return jsonable({**common, "from": iso(a), "to": iso(b), "interval": interval,
                          "last_bar_at": bars[-1]["last_at"] if bars else None, "bars": bars,
                          "coarser_rows_omitted": omitted, "earliest": earliest,
                          "excluded_minutes": max(0, minutes - sum(r["samples"] for r in rows))})
