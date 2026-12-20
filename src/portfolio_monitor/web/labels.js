@@ -182,7 +182,8 @@ const KO_LABELS = {
   "Real Estate Development & Services": "부동산 개발·서비스",
 };
 
-function ko(name) {
+function ko(name, level) {
+  if (level === "entity") return name;
   if (name === null || name === undefined) return name;
-  return String(name).split(" > ").map((part) => KO_LABELS[part] ?? part).join(" > ");
+  return String(name).split(" > ").map((part) => (Object.hasOwn(KO_LABELS, part) ? KO_LABELS[part] : part)).join(" > ");
 }
