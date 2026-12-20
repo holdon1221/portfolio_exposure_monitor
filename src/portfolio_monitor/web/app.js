@@ -492,7 +492,9 @@ function clearData() {
   for (const c of Object.values(state.charts)) c.dispose();
   state.charts = {};
   for (const id of ["overview-cards", "overview-meta", "exposure-table", "exposure-path", "account-list", "positions",
-    "etf-list", "holdings", "history-notes", "overview-industries", "as-of", "banners"]) $(id).replaceChildren();
+    "etf-list", "holdings", "history-notes", "overview-industries", "as-of", "banners", "exposure-period-title"]) {
+    $(id).replaceChildren();
+  }
   $("exposure-period").hidden = true;
 }
 
@@ -574,7 +576,7 @@ $("account").addEventListener("change", () => { state.period = null; refresh(); 
 for (const id of ["measure", "at", "range", "interval"]) $(id).addEventListener("change", refresh);
 $("currency").addEventListener("change", () => { state.currency = $("currency").value; refresh(); });
 document.addEventListener("visibilitychange", () => { schedule(); if (document.visibilityState === "visible") refresh(); });
-window.addEventListener("online", refresh);
+window.addEventListener("online", () => (state.authenticated ? refresh() : boot()));
 window.addEventListener("offline", () => banners(true));
 window.addEventListener("resize", () => Object.values(state.charts).forEach((c) => c.resize()));
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
