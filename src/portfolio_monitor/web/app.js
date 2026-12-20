@@ -464,9 +464,6 @@ async function history() {
   const data = await api(`/v1/portfolio/ohlc?from=${start.toISOString()}&to=${end.toISOString()}&interval=${interval}`);
   if (request !== historyRequest) return;
   const drawn = drawCandles("history-chart", data, key);
-  const since = new Date(Math.max(start.getTime(), end.getTime() - 365 * 86400000));
-  const hist = await api(`/v1/portfolio/history?from=${since.toISOString()}&to=${end.toISOString()}&resolution=1d`);
-  if (request !== historyRequest) return;
   const open = drawn ? drawn.open : 0;
   const noRate = drawn && drawn.currency === "USD"
     ? data.bars.reduce((n, b) => n + b.samples - (b.usd ? b.usd.samples : 0), 0) : 0;
@@ -477,12 +474,19 @@ async function history() {
   if (data.excluded_minutes) notes.push(`계좌 누락 등으로 전체 NAV를 확인할 수 없는 ${data.excluded_minutes.toLocaleString("ko-KR")}분 제외`);
   if (noRate) notes.push(`환율이 없는 ${noRate.toLocaleString("ko-KR")}분은 USD 봉에서 제외`);
   if (data.coarser_rows_omitted) notes.push(`5분으로 압축된 구간 ${data.coarser_rows_omitted}개는 1분 봉에서 제외`);
+  const metrics = el("p", { class: "muted" }, "현금흐름 조정 수익률/MDD 확인 중");
   $("history-notes").replaceChildren(el("p", { class: "muted" }, notes.join(" · ")),
     drawn && drawn.zoomed ? el("p", { class: "muted" }, el("span", { id: "history-window" }, currentWindow()),
-      " — 봉이 많아 일부 구간만 표시, 아래 슬라이더나 드래그로 전체 기간 이동") : "",
-    el("p", { class: "muted" }, hist.cash_flows_complete
-      ? "현금흐름 조정 수익률/MDD를 계산할 수 있습니다."
-      : `현금흐름 조정 수익률/MDD 미표시: ${hist.metrics_reason}`));
+      " — 봉이 많아 일부 구간만 표시, 아래 슬라이더나 드래그로 전체 기간 이동") : "", metrics);
+  const since = new Date(Math.max(start.getTime(), end.getTime() - 365 * 86400000));
+  try {
+    const hist = await api(`/v1/portfolio/history?from=${since.toISOString()}&to=${end.toISOString()}&resolution=1d`);
+    if (request !== historyRequest) return;
+    metrics.textContent = hist.cash_flows_complete ? "현금흐름 조정 수익률/MDD를 계산할 수 있습니다."
+      : `현금흐름 조정 수익률/MDD 미표시: ${hist.metrics_reason}`;
+  } catch (error) {
+    if (request === historyRequest && !(error instanceof AuthError)) metrics.textContent = "현금흐름 지표를 불러오지 못했습니다.";
+  }
 }
 
 const views = { overview, exposure, accounts, etf, history };
