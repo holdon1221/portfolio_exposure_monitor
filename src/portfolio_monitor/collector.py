@@ -19,6 +19,7 @@ import httpx
 from portfolio_monitor.adapters import build_adapter, check_distinct_credentials
 from portfolio_monitor.adapters.common import ProviderError, guarded_fetch
 from portfolio_monitor.adapters.toss import TossAdapter
+from portfolio_monitor.classification.products import load_products
 from portfolio_monitor.classification.resolver import load_overrides, load_toss_mapping, sync_overrides, sync_toss, \
     toss_rows
 from portfolio_monitor.classification.taxonomy import load_taxonomy
@@ -248,12 +249,29 @@ class Collector:
         else:
             repo.resolve_alert(self.conn, "sec:holdings", now)
 
+    def product_lookup(self):
+        path = self.settings.products
+        if path is None:
+            return None
+        try:
+            stamp = path.stat().st_mtime_ns
+            if stamp != getattr(self, "_products_stamp", None):
+                self._products = load_products(self.taxonomy, path)
+                self._products_stamp = stamp
+                repo.resolve_alert(self.conn, "classification:products", self.clock())
+        except (OSError, ValueError) as exc:
+            repo.raise_alert(self.conn, "classification:products", "warning",
+                             f"product file could not be loaded ({type(exc).__name__})", self.clock())
+        products = getattr(self, "_products", None)
+        return products.get if products is not None else None
+
     def snapshot(self, minute: datetime, kind: str, knowledge: datetime) -> bool:
         s = self.settings.scheduler
         boundary = self.cutoff(minute)
         try:
             snap = compute_snapshot(self.conn, self.accounts, self.book, minute, boundary, knowledge, self.compose,
-                                    timedelta(seconds=s.stale_after_seconds), timedelta(seconds=s.drop_after_seconds))
+                                    timedelta(seconds=s.stale_after_seconds), timedelta(seconds=s.drop_after_seconds),
+                                    self.product_lookup())
             written = write_snapshot(self.conn, snap, kind, boundary, self.clock())
         except ReplayRequired:
             log.warning("quote history trimmed for %s; snapshot skipped", minute)

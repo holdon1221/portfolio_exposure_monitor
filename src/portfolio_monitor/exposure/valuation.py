@@ -50,6 +50,7 @@ class AccountValuation:
     residuals: list[tuple[tuple[str, ...], Decimal]] = field(default_factory=list)
     unvalued: list[str] = field(default_factory=list)
     flags: list[str] = field(default_factory=list)
+    products: set[str] = field(default_factory=set)
 
 
 def _crypto_key(code: str) -> InstrumentKey:
@@ -144,7 +145,8 @@ def _derivative_leaf(account: str, p: Position, market: Market,
 
 
 def value_account(fetch: AccountFetch, market: Market, classify: Callable[[InstrumentKey], Classification | None],
-                  compose: Callable[[InstrumentKey], Composition | None]) -> AccountValuation:
+                  compose: Callable[[InstrumentKey], Composition | None],
+                  products: Callable[[InstrumentKey], object | None] | None = None) -> AccountValuation:
     account = fetch.account_id
     if fetch.status is not FetchStatus.OK:
         return AccountValuation(account, None, "missing")
@@ -180,7 +182,8 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
             result.unvalued.append(p.position_key)
             continue
         expansion = expand(account, p.instrument, value, quality, classify, compose,
-                           shares=p.quantity if p.extra.get("quantity_reported", True) else None)
+                           shares=p.quantity if p.extra.get("quantity_reported", True) else None, products=products)
+        result.products |= expansion.products
         result.leaves.extend(expansion.leaves)
         result.residuals.extend(((p.position_key,) + path, r) for path, r in expansion.residuals)
         result.unvalued.extend(f"{p.position_key}:{item}" for item in expansion.unvalued)
