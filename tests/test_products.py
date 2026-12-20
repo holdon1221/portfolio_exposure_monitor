@@ -27,10 +27,10 @@ FILE = "".join([
                        'industry_group = "Semiconductors & Equipment"\nindex = "US Semiconductors"\ncountry = "US"'),
     product("HC3", 'type = "single_sector"\nmultiple = "3"\nsector = "Health Care"'),
     product("BROAD", 'type = "index"\nmultiple = "-1"\nindex = "US Broad Market"\ncountry = "US"'),
-    product("CC", 'type = "covered_call"\nsector = "Information Technology"\n'
+    product("CC", 'type = "covered_call"\nmultiple = "1"\nsector = "Information Technology"\n'
                   'industry_group = "Semiconductors & Equipment"'),
-    product("BOND", 'type = "bond"\nmaturity = "long"\ncountry = "US"'),
-    product("MMF", 'type = "cash_equivalent"\ncash_kind = "mmf"'),
+    product("BOND", 'type = "bond"\nmultiple = "1"\nmaturity_years = "15"\ncountry = "US"'),
+    product("MMF", 'type = "cash_equivalent"\nmultiple = "1"\ncash_kind = "mmf"'),
 ])
 
 
@@ -103,19 +103,25 @@ def test_maturity_bucket_bounds_are_configurable_and_reject_negative():
 
 
 @pytest.mark.parametrize("bad", [
-    product("A", 'type = "leveraged"\nsector = "Health Care"'),
+    product("A", 'type = "leveraged"\nmultiple = "1"\nsector = "Health Care"'),
     product("A", 'type = "single_sector"\nmultiple = "0"\nsector = "Health Care"'),
     product("A", 'type = "single_sector"\nmultiple = "9"\nsector = "Health Care"'),
-    product("A", 'type = "single_sector"\nindustry = "Pharmaceuticals"'),
-    product("A", 'type = "single_sector"\nsector = "Health"'),
-    product("A", 'type = "index"\nsector = "Health Care"'),
-    product("A", 'type = "bond"\nmaturity = "medium"'),
-    product("A", 'type = "bond"\nmaturity = "long"\nmultiple = "2"'),
-    product("A", 'type = "cash_equivalent"\ncash_kind = "fund"'),
-    product("A", 'type = "single_sector"\nsector = "Health Care"\nnote = "x"'),
-    product("A", 'type = "single_sector"\nsector = "Health Care"').replace(DOC, "http://example.com/x"),
-    product("A", 'type = "single_sector"\nsector = "Health Care"').replace('document_date = "2026-09-28"\n', ""),
-    product("A", 'type = "single_sector"\nsector = "Health Care"') * 2,
+    product("A", 'type = "single_sector"\nmultiple = "1"\nindustry = "Pharmaceuticals"'),
+    product("A", 'type = "single_sector"\nmultiple = "1"\nsector = "Health"'),
+    product("A", 'type = "index"\nmultiple = "1"\nsector = "Health Care"'),
+    product("A", 'type = "bond"\nmultiple = "1"\nmaturity = "long"'),
+    product("A", 'type = "bond"\nmultiple = "2"\nmaturity_years = "15"'),
+    product("A", 'type = "bond"\nmultiple = "1"\nmaturity_years = "-1"'),
+    product("A", 'type = "cash_equivalent"\nmultiple = "1"\ncash_kind = "fund"'),
+    product("A", 'type = "single_sector"\nsector = "Health Care"'),
+    product("A", 'type = "single_sector"\nmultiple = "1e1000000"\nsector = "Health Care"'),
+    product("A", 'type = "single_sector"\nmultiple = "NaN"\nsector = "Health Care"'),
+    "[bond_maturity]\nbounds = [\"3\", \"1\", \"10\"]\n",
+    product("A", 'type = "single_sector"\nmultiple = "1"\nsector = "Health Care"\nnote = "x"'),
+    product("A", 'type = "single_sector"\nmultiple = "1"\nsector = "Health Care"').replace(DOC, "http://example.com/x"),
+    product("A", 'type = "single_sector"\nmultiple = "1"\nsector = "Health Care"').replace(
+        'document_date = "2026-09-28"\n', ""),
+    product("A", 'type = "single_sector"\nmultiple = "1"\nsector = "Health Care"') * 2,
     "[[products]]\n",
 ])
 def test_product_file_validation(tmp_path, bad):
@@ -127,7 +133,7 @@ def test_product_file_validation(tmp_path, bad):
 
 def test_bond_ultra_short_is_cash_equivalent(tmp_path):
     f = tmp_path / "p.toml"
-    f.write_text(product("T", 'type = "bond"\nmaturity = "ultra_short"'))
+    f.write_text(product("T", 'type = "bond"\nmultiple = "1"\nmaturity_years = "0.2"'))
     cls = load_products(TAX, f)[K("stock", "US", "T")].classification
     assert (cls.asset_class, cls.entity) == ("Cash equivalents", "ultra_short_bond")
 
@@ -144,4 +150,66 @@ def test_value_account_uses_product_and_records_provenance(products):
                            {SEMI: held}.get, products.get)
     assert [(leaf.entity, leaf.exposure) for leaf in result.leaves if leaf.entity != "cash:KRW"] == \
         [("stock:US:SEMI2", D(2000))]
-    assert result.products == {"stock:US:SEMI2@2026-09-28"} and result.residuals == []
+    assert [r.split("#")[0] for r in result.products] == ["stock:US:SEMI2@2026-09-28"] and result.residuals == []
+
+
+def test_regression_bond_bucket_comes_from_documented_maturity_and_file_bounds(tmp_path):
+    f = tmp_path / "p.toml"
+    f.write_text('[bond_maturity]\nbounds = ["0.5", "2", "5"]\n'
+                 + product("B", 'type = "bond"\nmultiple = "1"\nmaturity_years = "4"'))
+    assert load_products(TAX, f)[K("stock", "US", "B")].classification.entity == "intermediate"
+
+
+def test_regression_revision_reference_changes_with_any_profile_field(tmp_path):
+    f = tmp_path / "p.toml"
+    f.write_text(product("S", 'type = "single_sector"\nmultiple = "2"\nsector = "Health Care"'))
+    first = load_products(TAX, f)[K("stock", "US", "S")].ref
+    f.write_text(product("S", 'type = "single_sector"\nmultiple = "-2"\nsector = "Health Care"'))
+    assert load_products(TAX, f)[K("stock", "US", "S")].ref != first
+
+
+def test_regression_covered_call_on_broad_index_is_approximated(tmp_path):
+    f = tmp_path / "p.toml"
+    f.write_text(product("C", 'type = "covered_call"\nmultiple = "1"\nindex = "US Broad Market"\ncountry = "US"'))
+    items = load_products(TAX, f)
+    out = expand("acct", K("stock", "US", "C"), D(100), "exact", lambda k: None, lambda k: None, products=items.get)
+    leaf = out.leaves[0]
+    assert (leaf.classification.asset_class, leaf.classification.index, leaf.quality) == \
+        ("Index", "US Broad Market", "approximated")
+
+
+def test_regression_stablecoins_are_outside_risk_but_in_cash_composition():
+    from portfolio_monitor.exposure.lookthrough import Leaf
+    leaves = [Leaf("a", "USDT", Classification("Stablecoins", entity="USDT"), D(500), "exact", ("USDT",)),
+              Leaf("a", "X", Classification("Equity", "Health Care", entity="X"), D(300), "exact", ("X",))]
+    agg = aggregate(leaves, D(800), True)
+    assert agg["totals"]["gross"] == D(300) and agg["totals"]["stablecoins"] == D(500)
+    assert "Stablecoins" not in agg["dimensions"]["asset_class"]
+
+
+def test_regression_product_lookup_ignores_revisions_after_knowledge(products):
+    from datetime import datetime, timedelta, timezone
+    from portfolio_monitor.snapshot import products_at
+    at = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    lookup = products_at({SEMI: products[SEMI]}, {SEMI: at})
+    assert lookup(at)(SEMI) is products[SEMI] and lookup(at - timedelta(seconds=1))(SEMI) is None
+
+
+def test_regression_collector_keeps_last_good_products_on_invalid_reload(tmp_path):
+    from types import SimpleNamespace
+    from portfolio_monitor.collector import Collector
+    from portfolio_monitor.storage.db import connect, migrate
+    from datetime import datetime, timezone
+    f = tmp_path / "p.toml"
+    f.write_text(product("S", 'type = "single_sector"\nmultiple = "2"\nsector = "Health Care"'))
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+    now = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    stub = SimpleNamespace(settings=SimpleNamespace(products=f), taxonomy=TAX, conn=conn, clock=lambda: now)
+    assert Collector.product_lookup(stub)(now)(K("stock", "US", "S")).multiple == 2
+    import os
+    f.write_text(product("S", 'type = "single_sector"\nmultiple = "1e1000000"\nsector = "Health Care"'))
+    os.utime(f, ns=(1, 1))
+    assert Collector.product_lookup(stub)(now)(K("stock", "US", "S")).multiple == 2
+    assert conn.execute("SELECT COUNT(*) FROM alerts WHERE alert_key = 'classification:products' "
+                        "AND resolved_at IS NULL").fetchone()[0] == 1

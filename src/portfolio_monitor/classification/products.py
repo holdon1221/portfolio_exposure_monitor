@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import tomllib
 from dataclasses import dataclass
@@ -13,12 +15,11 @@ from portfolio_monitor.models import InstrumentKey
 
 LEVELS = ("sector", "industry_group", "industry", "sub_industry")
 TYPES = ("single_sector", "index", "covered_call", "bond", "cash_equivalent")
-MATURITIES = ("ultra_short", "short", "intermediate", "long")
 CASH_KINDS = ("mmf", "rp", "ultra_short_bond")
 DEFAULT_BOUNDS = (Decimal("0.25"), Decimal(3), Decimal(10))
 DOCUMENT_RE = re.compile(r"https://[A-Za-z0-9.-]+\.[A-Za-z]{2,}/\S{1,300}")
 CODE_RE = re.compile(r"[A-Z]{2,10}")
-FIELDS = {"kind", "venue", "symbol", "type", "multiple", "index", "country", "region", "maturity", "cash_kind",
+FIELDS = {"kind", "venue", "symbol", "type", "multiple", "index", "country", "region", "maturity_years", "cash_kind",
           "document", "statement", "document_date", *LEVELS}
 
 
@@ -30,10 +31,11 @@ class Product:
     classification: Classification
     document: str
     document_date: str
+    digest: str
 
     @property
     def ref(self) -> str:
-        return f"{self.key.kind}:{self.key.venue}:{self.key.symbol}@{self.document_date}"
+        return f"{self.key.kind}:{self.key.venue}:{self.key.symbol}@{self.document_date}#{self.digest[:16]}"
 
 
 def maturity_bucket(years: Decimal, bounds: tuple[Decimal, Decimal, Decimal] = DEFAULT_BOUNDS) -> str:
@@ -53,7 +55,28 @@ def _text(item: dict, name: str) -> str | None:
     return value.strip() if value else None
 
 
-def _product(taxonomy: Taxonomy, item: dict) -> Product:
+def _decimal(value, name: str, limit: int) -> Decimal:
+    try:
+        number = Decimal(str(value))
+    except (ValueError, InvalidOperation):
+        raise TaxonomyError(f"product {name} must be a decimal") from None
+    if not number.is_finite() or number.adjusted() > limit:
+        raise TaxonomyError(f"product {name} is out of range")
+    return number
+
+
+def _bounds(data: dict) -> tuple[Decimal, Decimal, Decimal]:
+    table = data.get("bond_maturity", {})
+    if not isinstance(table, dict) or set(table) - {"bounds"}:
+        raise TaxonomyError("bond_maturity must only define bounds")
+    raw = table.get("bounds", [str(b) for b in DEFAULT_BOUNDS])
+    bounds = tuple(_decimal(b, "maturity bound", 3) for b in raw) if isinstance(raw, list) else ()
+    if len(bounds) != 3 or not Decimal(0) < bounds[0] < bounds[1] < bounds[2]:
+        raise TaxonomyError("bond maturity bounds must be three increasing positive years")
+    return bounds
+
+
+def _product(taxonomy: Taxonomy, item: dict, bounds: tuple[Decimal, Decimal, Decimal]) -> Product:
     if set(item) - FIELDS:
         raise TaxonomyError(f"unknown product fields {sorted(set(item) - FIELDS)}")
     kind, venue, symbol = (_text(item, k) for k in ("kind", "venue", "symbol"))
@@ -65,10 +88,12 @@ def _product(taxonomy: Taxonomy, item: dict) -> Product:
         raise TaxonomyError("products need an https document and the quoted statement")
     try:
         document_date = date.fromisoformat(str(item.get("document_date"))).isoformat()
-        multiple = Decimal(str(item.get("multiple", "1")))
-    except (ValueError, InvalidOperation):
-        raise TaxonomyError("products need a document_date and a decimal multiple") from None
-    if not multiple.is_finite() or multiple == 0 or abs(multiple) > 5:
+    except ValueError:
+        raise TaxonomyError("products need a document_date") from None
+    if "multiple" not in item:
+        raise TaxonomyError("products need an explicit signed multiple")
+    multiple = _decimal(item["multiple"], "multiple", 0)
+    if multiple == 0 or abs(multiple) > 5:
         raise TaxonomyError("product multiple must be non-zero and at most 5 in absolute value")
     levels = tuple(item[k] for k in LEVELS if k in item)
     if set(item) & set(LEVELS) != set(LEVELS[:len(levels)]) or not all(isinstance(v, str) and v for v in levels):
@@ -80,39 +105,47 @@ def _product(taxonomy: Taxonomy, item: dict) -> Product:
     index, country, region = _text(item, "index"), _text(item, "country"), _text(item, "region")
     if (country and not CODE_RE.fullmatch(country)) or (region and not CODE_RE.fullmatch(region)):
         raise TaxonomyError("country and region must be upper-case codes")
-    maturity, cash_kind = _text(item, "maturity"), _text(item, "cash_kind")
+    years = _decimal(item["maturity_years"], "maturity_years", 3) if "maturity_years" in item else None
+    cash_kind = _text(item, "cash_kind")
     padded = levels + (None,) * (4 - len(levels))
     entity = f"{kind}:{venue}:{symbol}"
-    if kind_type in ("single_sector", "covered_call"):
-        if not levels or maturity or cash_kind:
-            raise TaxonomyError(f"{kind_type} products need taxonomy levels only")
+    if years is not None and kind_type != "bond":
+        raise TaxonomyError("only bond products take maturity_years")
+    if kind_type == "single_sector" or (kind_type == "covered_call" and levels):
+        if not levels or cash_kind:
+            raise TaxonomyError(f"{kind_type} products need taxonomy levels")
         cls = Classification(EQUITY, *padded, entity=entity, country=country or region, index=index)
-    elif kind_type == "index":
-        if not index or maturity or cash_kind:
+    elif kind_type in ("index", "covered_call"):
+        if not index or cash_kind:
             raise TaxonomyError("index products need an index name")
         cls = Classification(EQUITY, *padded, entity=entity, country=country or region, index=index) if levels \
             else Classification(INDEX, entity=index, country=country or region, index=index)
     elif kind_type == "bond":
-        if maturity not in MATURITIES or levels or cash_kind or multiple != 1:
-            raise TaxonomyError("bond products need a maturity bucket and no leverage")
+        if years is None or years < 0 or levels or cash_kind or multiple != 1:
+            raise TaxonomyError("bond products need a documented remaining maturity and no leverage")
+        maturity = maturity_bucket(years, bounds)
         cls = Classification(CASH_EQUIVALENT, entity="ultra_short_bond") if maturity == "ultra_short" \
             else Classification(FIXED_INCOME, entity=maturity, country=country or region)
     else:
-        if cash_kind not in CASH_KINDS or levels or maturity or multiple != 1:
+        if cash_kind not in CASH_KINDS or levels or multiple != 1:
             raise TaxonomyError("cash-equivalent products need a cash_kind and no leverage")
         cls = Classification(CASH_EQUIVALENT, entity=cash_kind)
-    return Product(InstrumentKey(kind, venue, symbol), kind_type, multiple, cls, document, document_date)
+    digest = hashlib.sha256(json.dumps([item, [str(b) for b in bounds]], sort_keys=True, default=str).encode())
+    return Product(InstrumentKey(kind, venue, symbol), kind_type, multiple, cls, document, document_date,
+                   digest.hexdigest())
 
 
 def load_products(taxonomy: Taxonomy, path: Path) -> dict[InstrumentKey, Product]:
     with path.open("rb") as fh:
         data = tomllib.load(fh)
     entries = data.get("product", [])
-    if set(data) - {"product"} or not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
-        raise TaxonomyError("product file must contain only [[product]] tables")
+    if set(data) - {"product", "bond_maturity"} or not isinstance(entries, list) \
+            or not all(isinstance(e, dict) for e in entries):
+        raise TaxonomyError("product file must contain only [[product]] tables and bond_maturity")
+    bounds = _bounds(data)
     out = {}
     for item in entries:
-        product = _product(taxonomy, item)
+        product = _product(taxonomy, item, bounds)
         if product.key in out:
             raise TaxonomyError(f"duplicate product {product.key}")
         out[product.key] = product

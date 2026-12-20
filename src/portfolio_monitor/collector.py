@@ -32,7 +32,7 @@ from portfolio_monitor.market.book import QuoteBook, ReplayRequired
 from portfolio_monitor.market.feeds import PublicFeeds, toss_listings, toss_prices, toss_sectors, toss_sessions, \
     toss_usd_krw
 from portfolio_monitor.models import AccountFetch, FetchStatus, InstrumentKey, iso, minute_floor, parse_iso, utc_now
-from portfolio_monitor.snapshot import compute_snapshot, describe, write_snapshot
+from portfolio_monitor.snapshot import compute_snapshot, describe, products_at, write_snapshot
 from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.db import connect, migrate
 
@@ -256,14 +256,19 @@ class Collector:
         try:
             stamp = path.stat().st_mtime_ns
             if stamp != getattr(self, "_products_stamp", None):
-                self._products = load_products(self.taxonomy, path)
+                loaded = load_products(self.taxonomy, path)
+                old, seen = getattr(self, "_products", {}), getattr(self, "_products_recorded", {})
+                now = self.clock()
+                self._products_recorded = {k: seen[k] if k in old and old[k].digest == p.digest and k in seen else now
+                                           for k, p in loaded.items()}
+                self._products = loaded
                 self._products_stamp = stamp
-                repo.resolve_alert(self.conn, "classification:products", self.clock())
-        except (OSError, ValueError) as exc:
+                repo.resolve_alert(self.conn, "classification:products", now)
+        except (OSError, ValueError, ArithmeticError) as exc:
             repo.raise_alert(self.conn, "classification:products", "warning",
                              f"product file could not be loaded ({type(exc).__name__})", self.clock())
         products = getattr(self, "_products", None)
-        return products.get if products is not None else None
+        return products_at(products, self._products_recorded) if products is not None else None
 
     def snapshot(self, minute: datetime, kind: str, knowledge: datetime) -> bool:
         s = self.settings.scheduler
