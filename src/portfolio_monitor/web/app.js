@@ -6,7 +6,7 @@ const STALE_SNAPSHOT_MS = 3 * 60 * 1000;
 const state = {
   authenticated: false, view: "overview", latest: null, currency: "KRW", timer: null, charts: {},
   controller: null, account: null, etf: null, etfOffset: 0, parentClass: null, open: new Set(), period: null, seq: 0,
-  events: [], probe: 0, startupFailed: false, onlineAt: 0, logout: null, generation: 0, inflight: false,
+  events: [], probe: 0, startupFailed: false, probing: false, reconnects: 0, logout: null, generation: 0, inflight: false,
 };
 const $ = (id) => document.getElementById(id);
 
@@ -548,6 +548,7 @@ function showLogin(message = "") {
 function endSession(message = "") {
   state.authenticated = false;
   state.probe += 1;
+  state.probing = false;
   state.startupFailed = false;
   if (state.controller) state.controller.abort();
   state.controller = new AbortController();
@@ -567,33 +568,38 @@ async function start() {
 
 async function boot() {
   const probe = ++state.probe;
+  state.probing = true;
   for (;;) {
-    const started = Date.now();
+    const seen = state.reconnects;
     try {
-      const response = await fetch("/v1/session", { credentials: "same-origin", cache: "no-store" });
+      const response = await fetch("/v1/session", { credentials: "same-origin", cache: "no-store",
+        signal: AbortSignal.timeout(8000) });
       if (!response.ok) throw new Error(`session ${response.status}`);
       const authenticated = (await response.json()).authenticated;
       if (probe !== state.probe || state.authenticated) return;
+      state.probing = false;
       state.startupFailed = false;
       return authenticated ? start() : showLogin();
     } catch {
       if (probe !== state.probe || state.authenticated) return;
-      if (state.onlineAt <= started) break;
+      if (state.reconnects === seen) break;
     }
   }
+  state.probing = false;
   state.startupFailed = true;
   showLogin("서버에 연결할 수 없습니다.");
 }
 
 function online() {
-  state.onlineAt = Date.now();
+  state.reconnects += 1;
   if (state.authenticated) refresh();
-  else if (state.startupFailed) boot();
+  else if (state.startupFailed || state.probing) boot();
 }
 
 $("login").addEventListener("submit", async (event) => {
   event.preventDefault();
   state.probe += 1;
+  state.probing = false;
   state.startupFailed = false;
   const button = $("login").querySelector("button");
   button.disabled = true;
