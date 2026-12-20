@@ -550,3 +550,26 @@ def test_regression_placeholder_quantity_never_sets_native_amount():
     result = value_account(fetch([placeholder], cash={"KRW": D(0)}), m, classify, compose)
     row = result.currencies["GBP|security"]
     assert (row["native"], row["krw"]) == (D(30), D(60_000))
+
+
+def test_regression_fx_with_placeholder_quantity_has_no_legs():
+    fx = Position("fx:p", K("fx", "BROKER", "USDJPY"), D(0), "USD", D(150), extra={"quantity_reported": False})
+    result = value_account(fetch([fx], cash={"KRW": D(0)}), currency_market(), classify, compose)
+    assert result.fx_legs == [] and result.unvalued == ["fx:p"] and not result.currency_complete
+
+
+def test_regression_token_attribution_requires_a_token_valuation():
+    provider_only = Position("btc", BTC, D("0.01"), None, None, None, extra={"value_krw": "1400000"})
+    result = value_account(fetch([provider_only], cash={"KRW": D(0)}), Market({}, {"KRW": ONE}), classify, compose)
+    row = result.currencies["BTC|crypto"]
+    assert row["krw"] == D(1_400_000) and not result.currency_complete
+    quoted = value_account(fetch([Position("btc", BTC, D("0.01"))], cash={"KRW": D(0)}), currency_market(), classify,
+                           compose)
+    assert quoted.currencies["BTC|crypto"]["native"] == D("0.01") and quoted.currency_complete
+
+
+def test_regression_cash_and_liabilities_share_one_currency_rule():
+    result = value_account(fetch([], cash={"NZD": D(10)}, liabilities={"NZD": D(2), "BTC": D("0.001")}),
+                           Market({}, {"KRW": ONE}), classify, compose)
+    assert result.currencies["NZD|fiat"]["native"] == D(8) and "NZD|crypto" not in result.currencies
+    assert result.currencies["BTC|crypto"]["native"] == D("-0.001")
