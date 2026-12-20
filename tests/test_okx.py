@@ -453,3 +453,32 @@ def test_regression_option_catalog_failures_keep_the_account(failure):
     option = next(p for p in fetch.positions if p.extra.get("instType") == "OPTION")
     assert option.extra["spec"].get("unavailable")
     assert any(p.extra.get("instType") == "SWAP" and p.extra["spec"].get("ctType") for p in fetch.positions)
+
+
+def test_regression_slow_option_catalog_and_malformed_option_spec_keep_the_account(monkeypatch):
+    import portfolio_monitor.adapters.okx as okx_module
+    monkeypatch.setattr(okx_module, "OPTION_SPEC_TIMEOUT", 0.05)
+
+    rec = Recorder({})
+
+    async def handler(request):
+        if request.url.path == "/api/v5/public/instruments" and request.url.params["instType"] == "OPTION":
+            await asyncio.sleep(1)
+        return rec(request)
+    adapter = OkxAdapter(ACC, CREDS, transport=httpx.MockTransport(handler), clock=lambda: NOW, nav_confirmed=True)
+    fetch = run(adapter)
+    assert fetch.status is FetchStatus.OK
+    assert next(p for p in fetch.positions if p.extra.get("instType") == "OPTION").extra["spec"]["unavailable"]
+    bad = json.loads(json.dumps(INSTRUMENTS["OPTION"]))
+    bad["data"][0]["ctValCcy"] = ["BTC"]
+    fetch = run(make(Recorder({"/api/v5/public/instruments": lambda r: httpx.Response(
+        200, json=bad if r.url.params["instType"] == "OPTION" else INSTRUMENTS[r.url.params["instType"]])})))
+    assert next(p for p in fetch.positions if p.extra.get("instType") == "OPTION").extra["spec"]["unavailable"]
+
+
+def test_regression_malformed_swap_catalog_still_fails_the_fetch():
+    bad = json.loads(json.dumps(INSTRUMENTS["SWAP"]))
+    bad["data"].append({"ctVal": "1"})
+    fetch = run(make(Recorder({"/api/v5/public/instruments": lambda r: httpx.Response(
+        200, json=bad if r.url.params["instType"] == "SWAP" else INSTRUMENTS[r.url.params["instType"]])})))
+    assert fetch.status is FetchStatus.PARSE_FAILED

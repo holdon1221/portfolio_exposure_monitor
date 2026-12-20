@@ -537,3 +537,14 @@ def test_regression_derivatives_on_stablecoins_stay_in_risk_also_inside_etfs():
     out = expand("acct", A, D(1000), "exact", lambda k: stable(k) or classify(k), comps.get)
     agg = aggregate(out.leaves, D(1000), True)
     assert agg["totals"]["gross"] == D(1400) and agg["totals"]["stablecoins"] == 0
+
+
+def test_regression_derivative_on_a_cash_holding_fund_is_not_cash():
+    fund = K("stock", "US", "CASHFUND")
+    comps = {A: Composition("issuer_full", (Component(X, "security", D("0.9"), ONE),
+                                            Component(fund, "derivative", D("0.1"), ONE, mtm_weight=D("0.1"))),
+                            fund_return=ONE),
+             fund: Composition("issuer_full", (Component(K("cash", "T", "USD"), "cash", ONE, ONE),), fund_return=ONE)}
+    out = expand("acct", A, D(1000), "exact", classify, comps.get)
+    agg = aggregate(out.leaves, D(1000), True)
+    assert agg["totals"]["gross"] == D(1000) and agg["totals"]["etf_cash"] == 0
