@@ -334,15 +334,15 @@ def test_valuation_falls_back_when_quantity_or_fx_missing():
     assert result.leaves[0].exposure == D(200)
 
 
-def test_cash_excluded_stablecoins_included():
+def test_cash_and_stablecoins_are_outside_risk_exposure():
     usdt = Position("trading:USDT", USDT, D(1000), "USDT")
     result = value_account(fetch([usdt], cash={"KRW": D(5_000_000)}), Market({}, {"KRW": ONE, "USDT": D(1500)}),
                            classify, compose)
     agg = aggregate(result.leaves, result.nav_krw, True)
     assert result.nav_krw == D(6_500_000)
-    assert agg["totals"]["gross"] == D(1_500_000) and agg["totals"]["stablecoins"] == D(1_500_000)
+    assert agg["totals"]["gross"] == 0 and agg["totals"]["stablecoins"] == D(1_500_000)
     assert agg["totals"]["cash"] == D(5_000_000)
-    assert agg["dimensions"]["asset_class"] == {"Stablecoins": agg["dimensions"]["asset_class"]["Stablecoins"]}
+    assert agg["dimensions"]["asset_class"] == {}
 
 
 def test_unpriced_position_is_unvalued_and_nav_unknown():
@@ -616,7 +616,7 @@ def test_regression_currency_metadata_on_every_row_and_leg_and_version_bump():
     assert (row["currency_kind"], row["iso"]) == (None, None) and not result.currency_complete
     legs = {leg["currency"]: leg for leg in result.fx_legs}
     assert legs["CNH"]["currency_kind"] is None and legs["XDR"]["currency_kind"] is None
-    assert CALCULATION_VERSION == "calc-2026.2"
+    assert CALCULATION_VERSION == "calc-2026.3"
 
 
 def test_regression_unknown_and_untyped_currencies_are_incomplete_not_guessed():
