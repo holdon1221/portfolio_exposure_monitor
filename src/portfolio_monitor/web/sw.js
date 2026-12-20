@@ -1,6 +1,6 @@
 const PREFIX = "pem-static-";
-const CACHE = `${PREFIX}v2`;
-const ASSETS = ["/", "/index.html", "/app.js", "/app.css", "/manifest.webmanifest", "/icon.svg",
+const CACHE = `${PREFIX}v3`;
+const ASSETS = ["/", "/index.html", "/labels.js", "/app.js", "/app.css", "/manifest.webmanifest", "/icon.svg",
   "/vendor/echarts.min.js"];
 
 self.addEventListener("install", (event) => {
