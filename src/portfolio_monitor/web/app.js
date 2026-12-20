@@ -566,7 +566,7 @@ async function start() {
   schedule();
 }
 
-async function boot() {
+async function boot(message = "") {
   const probe = ++state.probe;
   state.probing = true;
   for (;;) {
@@ -579,7 +579,7 @@ async function boot() {
       if (probe !== state.probe || state.authenticated) return;
       state.probing = false;
       state.startupFailed = false;
-      return authenticated ? start() : showLogin();
+      return authenticated ? start() : showLogin(message);
     } catch {
       if (probe !== state.probe || state.authenticated) return;
       if (state.reconnects === seen) break;
@@ -598,6 +598,8 @@ function online() {
 
 $("login").addEventListener("submit", async (event) => {
   event.preventDefault();
+  const recovering = state.startupFailed || state.probing;
+  const seen = state.reconnects;
   state.probe += 1;
   state.probing = false;
   state.startupFailed = false;
@@ -613,9 +615,12 @@ $("login").addEventListener("submit", async (event) => {
       start();
     } else {
       $("login-error").textContent = response.status === 429 ? "시도 횟수 초과" : "로그인 실패";
+      if (recovering) boot($("login-error").textContent);
     }
   } catch {
     $("login-error").textContent = "서버에 연결할 수 없습니다.";
+    state.startupFailed = true;
+    if (state.reconnects !== seen) boot();
   } finally {
     button.disabled = false;
   }
