@@ -154,8 +154,10 @@ def _holding_currency(p: Position, market: Market, classify) -> tuple:
     reported = p.currency if isinstance(p.currency, str) and p.currency else None
     canonical = fiat_code(reported) or reported if reported is not None else None
     if p.instrument.kind != "asset" and canonical is not None and canonical != (fiat_code(currency) or currency):
-        currency, native = canonical, None
-    return value, currency, "security", None, native, currency_kind(currency, classify, False)
+        rate = market.fx.get(canonical)
+        currency, native = canonical, value / rate if value is not None and rate else None
+    _, peg, ckind = _code_kind(currency, classify, p.instrument.kind == "asset") if currency else (None, None, None)
+    return value, currency, "security", peg, native, ckind
 
 
 def _fx_legs(account: str, p: Position, market: Market, classify) -> tuple[Leaf | None, list[dict]]:
