@@ -237,16 +237,22 @@ class ScrapedAdapter:
         if not CURRENCY_RE.fullmatch(currency):
             raise ParseError("unexpected_item")
         native_raw, fx_raw = holding.get("nativeEvaluationAmountRaw"), holding.get("fxRateRaw")
-        fx = parse_amount(fx_raw, "fxRateRaw", krw_units()) if fx_raw not in (None, "") else None
-        if krw and fx not in (None, Decimal(1)):
+        try:
+            native = parse_amount(native_raw, "nativeEvaluationAmountRaw", _units(currency)) \
+                if native_raw not in (None, "") else None
+        except ParseError:
             return None, False
-        if native_raw in (None, ""):
-            return (value_krw, True) if krw else (None, False)
-        native = parse_amount(native_raw, "nativeEvaluationAmountRaw", _units(currency))
-        if (native == 0) != (value_krw == 0) or native * value_krw < 0:
+        if native is None and not krw:
             return None, False
+        if native is not None and ((native == 0) != (value_krw == 0) or native * value_krw < 0
+                                   or krw and native != value_krw):
+            return None, False
+        try:
+            fx = parse_amount(fx_raw, "fxRateRaw", krw_units()) if fx_raw not in (None, "") else None
+        except ParseError:
+            return native, False
         if krw:
-            return (native, True) if native == value_krw else (None, False)
+            return (value_krw, True) if fx in (None, Decimal(1)) else (None, False)
         if fx is None:
             return native, False
         if fx <= 0 or fx == 1 or abs(native * fx - value_krw) > max(TOLERANCE, abs(value_krw) * REL_TOLERANCE):
