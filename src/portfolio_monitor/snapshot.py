@@ -54,8 +54,6 @@ def merge_currencies(valuations: dict, states: dict) -> tuple[dict, bool]:
             for field_name in ("krw", "native"):
                 merged[field_name] = None if row[field_name] is None or merged[field_name] is None \
                     else merged[field_name] + row[field_name]
-            if excluded:
-                merged["krw"] = None
     complete = included == set(states) and all(valuations[a].currency_complete for a in included)
     return currencies, complete
 

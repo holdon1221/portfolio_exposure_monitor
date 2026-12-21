@@ -98,8 +98,6 @@ class Classifier:
         if ruled is not None:
             return ruled
         row = self.rows.get((key.kind, key.venue, key.symbol))
-        if row is None and key.kind == "fund" and key.venue == "SCRAPED":
-            row = self.rows.get(("fund", "KR", key.symbol))
         if row is None:
             return None
         self.used.add(str(row["classification_id"]))
