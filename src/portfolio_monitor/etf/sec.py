@@ -26,7 +26,7 @@ USER_AGENT_ENV = "PEM_SEC_USER_AGENT"
 WWW = "https://www.sec.gov"
 TICKERS_PATH = "/files/company_tickers_mf.json"
 COMPANIES_PATH = "/files/company_tickers.json"
-SIC_RE = re.compile(r"\d{4}")
+SIC_RE = re.compile(r"[0-9]{4}")
 CIK_RE = re.compile(r"\d{10}")
 BROWSE_PATH = "/cgi-bin/browse-edgar"
 ARCHIVE_RE = re.compile(r"/Archives/edgar/data/\d{1,10}/\d{18}/primary_doc\.xml")
@@ -118,24 +118,34 @@ class SecClient:
                 raise SecError("company map recently unavailable")
             self._companies_failed_at = monotonic()
             try:
-                rows = json.loads(await self._get(COMPANIES_PATH)).values()
-                pairs = [(str(r["ticker"]).upper(), r.get("cik_str")) for r in rows]
-            except (ValueError, KeyError, TypeError, AttributeError):
+                data = json.loads(await self._get(COMPANIES_PATH))
+            except ValueError:
                 raise SecError("unexpected company map format") from None
-            valid = [(t, c) for t, c in pairs if TICKER_RE.fullmatch(t)]
-            mapping = {t: f"{c:010d}" for t, c in valid if isinstance(c, int) and not isinstance(c, bool)
-                       and 0 < c < 10 ** 10}
+            if not isinstance(data, dict):
+                raise SecError("unexpected company map format")
+            mapping, malformed = {}, set()
+            for row in data.values():
+                raw = row.get("ticker") if isinstance(row, dict) else None
+                if not isinstance(raw, str) or not TICKER_RE.fullmatch(raw.upper()):
+                    continue
+                symbol = raw.upper().replace(".", "-")
+                cik = row.get("cik_str")
+                if type(cik) is not int or not 0 < cik < 10 ** 10:
+                    malformed.add(symbol)
+                    continue
+                normalized = f"{cik:010d}"
+                if mapping.setdefault(symbol, normalized) != normalized:
+                    malformed.add(symbol)
             if not mapping:
                 raise SecError("company map has no valid entries")
             self._companies = mapping
-            self._malformed = {t for t, _ in valid} - set(mapping)
+            self._malformed = malformed
             self._companies_at = monotonic()
             self._companies_failed_at = -FAILURE_BACKOFF
-        symbols = (ticker.upper(), ticker.upper().replace(".", "-"))
-        found = next((self._companies[s] for s in symbols if s in self._companies), None)
-        if found is None and any(s in self._malformed for s in symbols):
-            raise SecError("malformed company map entry")
-        return found
+        symbol = ticker.upper().replace(".", "-")
+        if symbol in self._malformed:
+            raise SecError("malformed or ambiguous company map entry")
+        return self._companies.get(symbol)
 
     async def sic_for(self, cik: str) -> str | None:
         if not CIK_RE.fullmatch(cik):

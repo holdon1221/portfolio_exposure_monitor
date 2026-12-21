@@ -47,7 +47,11 @@ def _statements(script: str):
 
 def migrate(conn: sqlite3.Connection) -> int:
     current = conn.execute("PRAGMA user_version").fetchone()[0]
-    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
+    paths = sorted(MIGRATIONS_DIR.glob("*.sql"))
+    numbers = [int(path.name.split("_", 1)[0]) for path in paths]
+    if len(numbers) != len(set(numbers)):
+        raise RuntimeError("duplicate migration numbers")
+    for path in paths:
         number = int(path.name.split("_", 1)[0])
         if number <= current:
             continue

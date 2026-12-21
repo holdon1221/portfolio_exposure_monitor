@@ -6,6 +6,7 @@ import json
 import sqlite3
 import uuid
 import zlib
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 
@@ -23,6 +24,7 @@ from portfolio_monitor.models import (
     minute_floor,
     parse_iso,
 )
+from portfolio_monitor.ohlc import HISTORY_QUALITY, bucket_start, refresh_compacted
 from portfolio_monitor.storage.db import write_tx
 
 SNAPSHOT_KINDS = {"timely", "late", "restatement"}
@@ -219,6 +221,22 @@ def write_portfolio_revision(conn: sqlite3.Connection, minute: datetime, kind: s
             "INSERT INTO exposure_snapshots (snapshot_id, account_key, payload) VALUES (?, ?, ?)",
             [(snapshot_id, key, pack(payload)) for key, payload in exposures.items()],
         )
+        nav = totals.get("nav_krw")
+        compacted = bucket_start(minute_floor(minute), "5m")
+        if conn.execute("SELECT 1 FROM nav_history WHERE span_minutes = 5 AND bucket = ?", (iso(compacted),)).fetchone():
+            refresh_compacted(conn, compacted, computed_at)
+        elif nav is not None and nav != 0 and totals["nav_quality"] in HISTORY_QUALITY:
+            rate = totals.get("usd_krw")
+            conn.execute(
+                """INSERT INTO nav_history (bucket, span_minutes, open, high, low, close, first_at, last_at, samples,
+                       quality, usd_krw) VALUES (?, 1, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                   ON CONFLICT (bucket, span_minutes) DO UPDATE SET open = excluded.open, high = excluded.high,
+                       low = excluded.low, close = excluded.close, first_at = excluded.first_at,
+                       last_at = excluded.last_at, quality = excluded.quality, usd_krw = excluded.usd_krw""",
+                (minute_s, *[str(nav)] * 4, valuation_s, valuation_s, totals["nav_quality"],
+                 None if rate is None else str(rate)))
+        else:
+            conn.execute("DELETE FROM nav_history WHERE bucket = ? AND span_minutes = 1", (minute_s,))
     return snapshot_id, revision
 
 
@@ -365,13 +383,29 @@ def load_fetch(conn: sqlite3.Connection, run_id: str) -> AccountFetch:
             """SELECT p.*, i.kind, i.venue, i.symbol FROM position_snapshots p JOIN instruments i USING (instrument_id)
                WHERE p.run_id = ? ORDER BY p.position_key""", (run_id,))
     ]
+    row = conn.execute("SELECT provider FROM accounts WHERE account_id = ?", (run["account_id"],)).fetchone()
+    provider = row["provider"] if row is not None else None
+    detail, cash = json.loads(snap["detail"]), decimal_map(snap["cash"])
+    if provider == "okx" and "crypto_exchange" not in detail:
+        detail["crypto_exchange"] = True
+    cash_quality = CashQuality(snap["cash_quality"])
+    if provider in ("shinhan", "mirae"):
+        positions = [replace(p, extra={**p.extra, "currency_reported": False})
+                     if p.currency == "KRW" and p.instrument.venue != "XKRX" and "currency_reported" not in p.extra
+                     else p for p in positions]
+        if "cash_currency_reported" not in detail and "KRW" in cash:
+            unconverted = detail.setdefault("unconverted_cash", {})
+            unconverted["unknown"] = str(Decimal(unconverted.get("unknown", "0")) + cash.pop("KRW"))
+            detail["cash_currency_reported"] = False
+            if not cash:
+                cash_quality = CashQuality.MISSING
     return AccountFetch(
         account_id=run["account_id"], status=FetchStatus(run["status"]), requested_at=parse_iso(run["requested_at"]),
         received_at=parse_iso(run["received_at"]), source_at=parse_iso(run["source_at"]) if run["source_at"] else None,
-        cash=decimal_map(snap["cash"]), cash_quality=CashQuality(snap["cash_quality"]),
+        cash=cash, cash_quality=cash_quality,
         unsettled=decimal_map(snap["unsettled"]), liabilities=decimal_map(snap["liabilities"]),
         equity_reported=decimal_map(snap["equity_reported"]), nav_quality=NavQuality(snap["nav_quality"]),
-        positions=positions, detail=json.loads(snap["detail"]),
+        positions=positions, detail=detail,
     )
 
 

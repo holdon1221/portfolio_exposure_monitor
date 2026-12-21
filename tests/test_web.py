@@ -54,7 +54,7 @@ def test_app_uses_no_storage_or_innerhtml():
     js = (WEB / "app.js").read_text()
     for forbidden in ("localStorage", "sessionStorage", "indexedDB", "innerHTML", "eval(", "new Function"):
         assert forbidden not in js
-    assert 'cache: "no-store"' in js and "setInterval(refresh, 10000)" in js
+    assert 'cache: "no-store"' in js and "setInterval(() => refresh(true), 10000)" in js
 
 
 def test_vendor_license_present():
@@ -64,5 +64,58 @@ def test_vendor_license_present():
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_scripts_parse():
-    for name in ("app.js", "sw.js"):
+    for name in ("app.js", "sw.js", "labels.js"):
         subprocess.run(["node", "--check", str(WEB / name)], check=True)
+
+
+def test_korean_labels_cover_taxonomy_and_load_before_app():
+    taxonomy = json.loads((WEB.parent / "classification/taxonomy.json").read_text())
+    names = set()
+    for sector, groups in taxonomy["sectors"].items():
+        names.add(sector)
+        for group, industries in groups.items():
+            names.add(group)
+            for industry, subs in industries.items():
+                names.update([industry, *subs])
+    labels = (WEB / "labels.js").read_text()
+    keys = set(re.findall(r'^  "([^"]+)":', labels, re.M))
+    assert names <= keys
+    assert {"Unknown data", "Stablecoins", "Cryptocurrency", "Cash", "Other", "unspecified"} <= keys
+    html = (WEB / "index.html").read_text()
+    assert html.index("/labels.js") < html.index("/app.js")
+    assert '"/labels.js"' in re.search(r"const ASSETS = \[(.*?)\];", (WEB / "sw.js").read_text(), re.S).group(1)
+    for forbidden in ("innerHTML", "eval(", "localStorage"):
+        assert forbidden not in labels
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_korean_labels_skip_entities_and_inherited_names():
+    script = (WEB / "labels.js").read_text() + """
+const out = [ko("Health Care > unspecified"), ko("Cash", "entity"), ko("Example > Equity", "entity"),
+             ko("constructor"), ko("toString > Health Care"), ko(null)];
+console.log(JSON.stringify(out));"""
+    result = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+    assert json.loads(result.stdout) == ["헬스케어 > 세부 미확인", "Cash", "Example > Equity", "constructor",
+                                         "toString > 헬스케어", None]
+    js = (WEB / "app.js").read_text()
+    assert "ko(r.label, level)" in js and "ko(p.key, p.level)" in js
+
+
+def test_cash_and_leverage_cards_flag_partial_values():
+    js = (WEB / "app.js").read_text()
+    assert 'card("현금", amount(latest.cash_total), cashDetails(latest, amount, partialNote))' in js
+    assert "effective_leverage_complete" in js
+    assert '(latest.derivatives || []).some((d) => d.type === "SWAP")' in js
+
+
+def test_currency_tables_label_the_selected_display_currency():
+    js = (WEB / "app.js").read_text()
+    assert 'state.currency === "USD" ? "USD 환산" : "원화 환산"' in js and "원화 환산\"]" not in js
+
+
+def test_unknown_currencies_are_labelled_in_korean():
+    script = (WEB / "labels.js").read_text() + """
+console.log(JSON.stringify([currencyName("unknown"), currencyName("XCG", false), currencyName("USD"),
+                            CURRENCY_KIND_KO.unknown]));"""
+    result = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+    assert json.loads(result.stdout) == ["통화 미확인", "XCG · 미확인 통화", "미국 달러 (USD)", "통화 미확인"]

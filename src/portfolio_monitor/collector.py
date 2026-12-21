@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import fcntl
+import hashlib
 import json
 import logging
 import random
@@ -20,6 +21,7 @@ import httpx
 from portfolio_monitor.adapters import build_adapter, check_distinct_credentials
 from portfolio_monitor.adapters.common import ProviderError, guarded_fetch
 from portfolio_monitor.adapters.toss import TossAdapter
+from portfolio_monitor.classification.products import ProductLookup, load_products_text, record_products
 from portfolio_monitor.classification.resolver import load_overrides, load_toss_mapping, sync_overrides, sync_toss, \
     common_rows, toss_rows, toss_targets
 from portfolio_monitor.classification.sic import load_sic_mapping, sic_rows
@@ -94,7 +96,6 @@ class Collector:
         self.rebalance_at: datetime | None = None
         self.sectors_at: datetime | None = None
         self.sectors_task: asyncio.Task | None = None
-        self.taxonomy = load_taxonomy()
         self.sec_at: datetime | None = None
         self.replica_at: datetime | None = None
         self.publish_task: asyncio.Task | None = None
@@ -236,7 +237,8 @@ class Collector:
         scope, candidates = {}, {}
         for k in self.held(now):
             ident = (k.kind, k.venue, k.symbol)
-            if k.kind != "stock" or k.venue != "US" or current.get(ident, {}).get("source", "sec_sic") != "sec_sic":
+            source = current.get(ident, {}).get("source")
+            if k.kind != "stock" or k.venue != "US" or source not in (None, "sec_sic", "toss_common"):
                 continue
             state = json.loads(tossed[ident]["evidence"]) if ident in tossed else {}
             if ident in tossed and tossed[ident]["asset_class"] != repo.REVOKED:
@@ -253,7 +255,7 @@ class Collector:
             scope, candidates = {k: r for k, r in toss[1].items() if k.kind == "stock" and k.venue == "US"}, toss[2]
         else:
             scope, candidates = self.untossed_scope(now)
-        agent, codes, failed, failure = sec_agent(), {}, set(scope), None
+        agent, codes, unavailable, failure = sec_agent(), {}, set(scope), None
         if agent is not None and scope:
             if self.sec is None:
                 self.sec = SecClient(agent)
@@ -264,8 +266,8 @@ class Collector:
                 except (SecError, ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError) as exc:
                     failure = exc
                     continue
-                failed.discard(key)
                 if code:
+                    unavailable.discard(key)
                     codes[key] = code
         try:
             mapping = load_sic_mapping(self.taxonomy)
@@ -275,16 +277,18 @@ class Collector:
                     sync_toss(self.conn, toss[0], toss[1], written, self.taxonomy.version, tx=False,
                               evidence={k: {"candidates": sorted(c)} for k, c in toss[2].items()})
                     common = common_rows(self.taxonomy, toss[1], toss[2], written)
-                    sync_toss(self.conn, common, {k: r for k, r in toss[1].items() if k not in common}, written,
+                    resolved = {key: "toss_classified" for key in toss[0]}
+                    closed = {k: r for k, r in (toss[1] | resolved).items() if k not in common}
+                    sync_toss(self.conn, common, closed, written,
                               self.taxonomy.version, source="toss_common", enqueue=False, tx=False)
                 stored = repo.latest_by_source(self.conn, "sec_sic")
                 known = dict(codes)
-                for k in failed:
+                for k in unavailable:
                     row = stored.get((k.kind, k.venue, k.symbol))
                     if row is not None and (code := json.loads(row["evidence"]).get("sic")):
                         known[k] = code
                 rows = sic_rows(self.taxonomy, scope, candidates, known, mapping, written)
-                sync_toss(self.conn, rows, {k: "sic_disagrees_with_toss" if k in known else "no_sic_classification"
+                sync_toss(self.conn, rows, {k: "sic_does_not_resolve_toss" if k in known else "no_sic_classification"
                                             for k in scope if k not in rows}, written, self.taxonomy.version,
                           source="sec_sic", enqueue=False, tx=False, evidence={k: {"sic": c} for k, c in known.items()})
         except (ValueError, KeyError, sqlite3.Error) as exc:
@@ -335,12 +339,27 @@ class Collector:
         else:
             repo.resolve_alert(self.conn, "sec:holdings", now)
 
+    def product_lookup(self):
+        path = self.settings.products
+        try:
+            data = path.read_bytes() if path is not None else None
+            stamp = hashlib.sha256(data).hexdigest() if data is not None else None
+            if data is not None and stamp != getattr(self, "_products_stamp", None):
+                record_products(self.conn, load_products_text(self.taxonomy, data.decode()), self.clock())
+                self._products_stamp = stamp
+                repo.resolve_alert(self.conn, "classification:products", self.clock())
+        except (OSError, ValueError, ArithmeticError, sqlite3.Error) as exc:
+            repo.raise_alert(self.conn, "classification:products", "warning",
+                             f"product file could not be loaded ({type(exc).__name__})", self.clock())
+        return lambda knowledge: ProductLookup(self.conn, knowledge)
+
     def snapshot(self, minute: datetime, kind: str, knowledge: datetime) -> bool:
         s = self.settings.scheduler
         boundary = self.cutoff(minute)
         try:
             snap = compute_snapshot(self.conn, self.accounts, self.book, minute, boundary, knowledge, self.compose,
-                                    timedelta(seconds=s.stale_after_seconds), timedelta(seconds=s.drop_after_seconds))
+                                    timedelta(seconds=s.stale_after_seconds), timedelta(seconds=s.drop_after_seconds),
+                                    self.product_lookup())
             written = write_snapshot(self.conn, snap, kind, boundary, self.clock())
         except ReplayRequired:
             log.warning("quote history trimmed for %s; snapshot skipped", minute)
