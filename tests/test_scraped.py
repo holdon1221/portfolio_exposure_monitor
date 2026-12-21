@@ -203,7 +203,8 @@ def test_foreign_cash_uses_native_amount_or_flags():
     assert fetch.nav_quality is NavQuality.PROXY
     del holdings["holdings"][-1]["fxRateRaw"]
     fetch = run(make(fake_call(accounts=accounts, holdings=holdings)))
-    assert "USD" not in fetch.cash and fetch.nav_quality is NavQuality.INDETERMINATE
+    assert fetch.cash == {"USD": Decimal("100.00")} and fetch.cash_quality is CashQuality.MISSING
+    assert fetch.nav_quality is NavQuality.INDETERMINATE
 
 
 def test_native_amount_mistaken_for_krw_is_flagged():
@@ -293,8 +294,9 @@ def test_regression_overlapping_alias_units_parse_whole_suffixes():
                 h["currentPriceRaw"], h["nativeEvaluationAmountRaw"] = "170.50 USD", "1,705.00 USD"
         aliased = run(make(fake_call(holdings=holdings)))
         assert aliased.status is base.status
-        assert {p.position_key: (p.currency, p.price, p.market_value) for p in aliased.positions} == \
-            {p.position_key: (p.currency, p.price, p.market_value) for p in base.positions}
+        assert {p.position_key: (p.price, p.market_value) for p in aliased.positions} == \
+            {p.position_key: (p.price, p.market_value) for p in base.positions}
+        assert {p.currency for p in aliased.positions} == {"XKRW", "SD", None}
         configure_currencies(saved[0], {"USD2": "USD"})
         digits = json.loads(json.dumps(plain))
         for h in digits["holdings"]:
@@ -303,8 +305,8 @@ def test_regression_overlapping_alias_units_parse_whole_suffixes():
                 h["currentPriceRaw"], h["nativeEvaluationAmountRaw"] = "170.50 USD2", "1,705.00 USD2"
         numbered = run(make(fake_call(holdings=digits)))
         assert numbered.status is base.status
-        assert {p.position_key: (p.currency, p.price) for p in numbered.positions} == \
-            {p.position_key: (p.currency, p.price) for p in base.positions}
+        assert {p.position_key: p.price for p in numbered.positions} == {p.position_key: p.price for p in base.positions}
+        assert {p.currency for p in numbered.positions} == {"KRW", "USD2", None}
     finally:
         configure_currencies(*saved)
 
@@ -328,9 +330,10 @@ def test_regression_scraped_rows_apply_configured_aliases():
                         h[field] = f"{h[field]} USX"
         aliased = run(make(fake_call(holdings=holdings)))
         assert aliased.status is base.status
-        assert {p.position_key: (p.currency, p.price, p.market_value) for p in aliased.positions} == \
-            {p.position_key: (p.currency, p.price, p.market_value) for p in base.positions}
-        assert base.cash == aliased.cash and base.cash
+        assert {p.position_key: (p.price, p.market_value) for p in aliased.positions} == \
+            {p.position_key: (p.price, p.market_value) for p in base.positions}
+        assert {p.currency for p in aliased.positions} == {"KRW", "USX", None}
+        assert aliased.cash == {"WON": base.cash["KRW"]}
         assert aliased.nav_quality == base.nav_quality and aliased.cash_quality == base.cash_quality
         assert {p.instrument for p in aliased.positions} >= {p.instrument for p in base.positions
                                                              if p.extra.get("currency_reported")}
@@ -424,12 +427,15 @@ def test_regression_broker_krw_cash_reconciles_and_reported_native_survives():
     assert no_usd.currencies["USD|security"]["native"] == aapl.market_value
 
 
-def test_scraped_cash_and_fund_use_the_same_current_rate_with_broker_equity():
+@pytest.mark.parametrize("broker_rate", [True, False])
+def test_scraped_cash_and_fund_preserve_broker_values_and_use_current_fx(broker_rate):
     from portfolio_monitor.classification.resolver import Classifier
-    from portfolio_monitor.exposure.valuation import Market, value_account
+    from portfolio_monitor.exposure.valuation import Market, Quote, value_account
 
     adapter = make(fake_call())
-    values = {"currency": "USD", "evaluationAmountRaw": "140000", "nativeEvaluationAmountRaw": "100", "fxRateRaw": "1400"}
+    values = {"currency": "USD", "evaluationAmountRaw": "140000", "nativeEvaluationAmountRaw": "100 USD"}
+    if broker_rate:
+        values["fxRateRaw"] = "1400"
     fetch = adapter._build({"totalAssetRaw": "280000"}, [
         {"category": "cash", **values},
         {"category": "fund", "productCode": "SYNTHFUND", "quantityRaw": "1", **values},
@@ -441,7 +447,18 @@ def test_scraped_cash_and_fund_use_the_same_current_rate_with_broker_equity():
         "USD|security": (Decimal(100), Decimal(150000)),
         "unattributed|unattributed": (None, Decimal(-20000)),
     }
-    assert result.nav_krw == Decimal(280000) and result.nav_quality == "proxy"
+    assert result.nav_krw == Decimal(280000)
+    if broker_rate:
+        assert result.nav_quality == "proxy" and result.currency_complete
+    else:
+        assert result.nav_quality == "indeterminate" and not result.currency_complete
+        assert fetch.cash_quality is CashQuality.MISSING
+    prices = {fetch.positions[0].instrument: Quote(Decimal(120), "GBP", "live")}
+    fallback = value_account(fetch, Market(prices, {"KRW": Decimal(1)}), Classifier({}), lambda k: None)
+    assert {key: (row["native"], row["krw"]) for key, row in fallback.currencies.items()} == {
+        "USD|fiat": (Decimal(100), Decimal(140000)),
+        "USD|security": (Decimal(100), Decimal(140000)),
+    }
 
 
 @pytest.mark.parametrize("provider", ["shinhan", "mirae"])

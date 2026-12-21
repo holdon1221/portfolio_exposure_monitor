@@ -65,23 +65,23 @@ def krw_units() -> tuple[str, ...]:
     return KRW_UNITS + tuple(alias for alias, iso in CURRENCIES["aliases"].items() if iso == "KRW")
 
 
-def _units(holding: dict, currency: str) -> tuple[str, ...]:
-    if currency == "KRW":
+def _units(currency: str) -> tuple[str, ...]:
+    canonical = fiat_code(currency) or currency
+    if canonical == "KRW":
         return krw_units()
-    return tuple(dict.fromkeys((str(holding.get("currency") or currency).strip().upper(), currency)))
+    return (currency, canonical) if currency != canonical else (currency,)
 
 
 def _instrument(holding: dict) -> tuple[InstrumentKey, str]:
     category = holding.get("category")
     code = str(holding.get("productCode") or "").strip().upper()
     currency = str(holding.get("currency") or "").strip().upper() or "KRW"
-    currency = fiat_code(currency) or currency
     if not CURRENCY_RE.fullmatch(currency):
         raise ParseError("unexpected_item")
     match = KR_CODE_RE.fullmatch(code)
     if category == "domestic_stock" and match:
         return InstrumentKey("stock", "XKRX", match.group(1)), currency
-    if category == "foreign_stock" and currency == "USD" and US_CODE_RE.fullmatch(code):
+    if category == "foreign_stock" and (fiat_code(currency) or currency) == "USD" and US_CODE_RE.fullmatch(code):
         return InstrumentKey("stock", "US", code), currency
     if category in ("fund", "retirement", "financial_product") and FUND_CODE_RE.fullmatch(code):
         return InstrumentKey("fund", "SCRAPED", code), currency
@@ -140,6 +140,7 @@ class ScrapedAdapter:
         cash_krw: dict[str, Decimal] = {}
         positions: list[Position] = []
         cash_reported = True
+        cash_reconciled = False
         itemized = Decimal(0)
         raw_items = []
         for holding in items:
@@ -150,11 +151,11 @@ class ScrapedAdapter:
             itemized += value
             reported = str(holding.get("currency") or "").strip().upper()
             currency = reported or "KRW"
-            currency = fiat_code(currency) or currency
-            native = value if currency == "KRW" else self._native(holding, value, currency, _units(holding, currency))
+            canonical = fiat_code(currency) or currency
+            native, reconciled = (value, True) if canonical == "KRW" else self._native(holding, value, currency)
             fx_fields = any(holding.get(f) not in (None, "") for f in ("nativeEvaluationAmountRaw", "fxRateRaw"))
             ambiguous = not reported and fx_fields
-            if native is None or ambiguous:
+            if not reconciled or ambiguous:
                 foreign_ok = False
             if category == "cash" and not reported:
                 cash_reported = False
@@ -165,6 +166,7 @@ class ScrapedAdapter:
                 if native is not None and not ambiguous:
                     cash[currency] = cash.get(currency, Decimal(0)) + native
                     cash_krw[currency] = cash_krw.get(currency, Decimal(0)) + value
+                    cash_reconciled |= reconciled
                 elif not ambiguous:
                     unconverted[currency] = unconverted.get(currency, Decimal(0)) + value
                 raw_items.append({"category": category, "currency": currency, "value_krw": str(value)})
@@ -177,10 +179,10 @@ class ScrapedAdapter:
             known = bool(reported) or instrument.venue == "XKRX"
             if not known:
                 currency, native = None, None
-            price_units = _units(holding, currency) if currency else ()
+            price_units = _units(currency) if currency else ()
             price = (parse_amount(holding["currentPriceRaw"], "currentPriceRaw", price_units)
                      if known and holding.get("currentPriceRaw") not in (None, "") else None)
-            key = f"{category}:{instrument.symbol}:{currency or 'unknown'}"
+            key = f"{category}:{instrument.symbol}:{canonical if known else 'unknown'}"
             positions.append(Position(
                 position_key=key,
                 instrument=instrument,
@@ -211,7 +213,7 @@ class ScrapedAdapter:
             requested_at=requested_at,
             received_at=received_at,
             cash=cash,
-            cash_quality=CashQuality.PROXY if cash else CashQuality.MISSING,
+            cash_quality=CashQuality.PROXY if cash_reconciled else CashQuality.MISSING,
             equity_reported={"KRW": total},
             nav_quality=NavQuality.PROXY if ok and self.nav_confirmed else NavQuality.INDETERMINATE,
             positions=positions,
@@ -230,18 +232,21 @@ class ScrapedAdapter:
         )
 
     @staticmethod
-    def _native(holding: dict, value_krw: Decimal, currency: str, units: tuple[str, ...]) -> Decimal | None:
+    def _native(holding: dict, value_krw: Decimal, currency: str) -> tuple[Decimal | None, bool]:
         if not CURRENCY_RE.fullmatch(currency):
             raise ParseError("unexpected_item")
         native_raw, fx_raw = holding.get("nativeEvaluationAmountRaw"), holding.get("fxRateRaw")
-        if native_raw in (None, "") or fx_raw in (None, ""):
-            return None
-        native = parse_amount(native_raw, "nativeEvaluationAmountRaw", units)
+        if native_raw in (None, ""):
+            return None, False
+        native = parse_amount(native_raw, "nativeEvaluationAmountRaw", _units(currency))
+        if (native == 0) != (value_krw == 0) or native * value_krw < 0:
+            return None, False
+        if fx_raw in (None, ""):
+            return native, False
         fx = parse_amount(fx_raw, "fxRateRaw", krw_units())
-        if fx <= 0 or fx == 1 or (native == 0) != (value_krw == 0) or native * value_krw < 0 \
-                or abs(native * fx - value_krw) > max(TOLERANCE, abs(value_krw) * REL_TOLERANCE):
-            return None
-        return native
+        if fx <= 0 or fx == 1 or abs(native * fx - value_krw) > max(TOLERANCE, abs(value_krw) * REL_TOLERANCE):
+            return None, False
+        return native, True
 
     async def aclose(self) -> None:
         return None
