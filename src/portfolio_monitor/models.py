@@ -36,6 +36,11 @@ class InstrumentKey:
     venue: str
     symbol: str
 
+    def legacy_scraped_fund(self) -> InstrumentKey | None:
+        if self.kind == "fund" and self.venue == "SCRAPED":
+            return InstrumentKey("fund", "KR", self.symbol)
+        return None
+
 
 @dataclass(frozen=True)
 class Position:

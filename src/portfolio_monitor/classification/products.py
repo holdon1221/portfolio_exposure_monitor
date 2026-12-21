@@ -223,6 +223,9 @@ class ProductLookup:
 
     def __call__(self, key: InstrumentKey) -> Product | None:
         product = self.products.get(key)
+        if product is None and key not in self.removed and (legacy := key.legacy_scraped_fund()) is not None:
+            key = legacy
+            product = self.products.get(key)
         if product is not None:
             self._note(product.ref, product.recorded_at)
         elif key in self.removed:

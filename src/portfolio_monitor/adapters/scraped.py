@@ -67,14 +67,14 @@ def krw_units() -> tuple[str, ...]:
 
 def _units(holding: dict, currency: str) -> tuple[str, ...]:
     if currency == "KRW":
-        return tuple(dict.fromkeys(krw_units() + (str(holding.get("currency") or "KRW").strip().upper(),)))
+        return krw_units()
     return tuple(dict.fromkeys((str(holding.get("currency") or currency).strip().upper(), currency)))
 
 
 def _instrument(holding: dict) -> tuple[InstrumentKey, str]:
     category = holding.get("category")
     code = str(holding.get("productCode") or "").strip().upper()
-    currency = str(holding.get("currency") or "KRW").strip().upper()
+    currency = str(holding.get("currency") or "").strip().upper() or "KRW"
     currency = fiat_code(currency) or currency
     if not CURRENCY_RE.fullmatch(currency):
         raise ParseError("unexpected_item")
@@ -84,7 +84,7 @@ def _instrument(holding: dict) -> tuple[InstrumentKey, str]:
     if category == "foreign_stock" and currency == "USD" and US_CODE_RE.fullmatch(code):
         return InstrumentKey("stock", "US", code), currency
     if category in ("fund", "retirement", "financial_product") and FUND_CODE_RE.fullmatch(code):
-        return InstrumentKey("fund", "KR", code), currency
+        return InstrumentKey("fund", "SCRAPED", code), currency
     name = str(holding.get("productName") or "")
     if not code and not name:
         raise ParseError("unidentified_item")
@@ -140,7 +140,6 @@ class ScrapedAdapter:
         cash_krw: dict[str, Decimal] = {}
         positions: list[Position] = []
         cash_reported = True
-        unreported_cash = Decimal(0)
         itemized = Decimal(0)
         raw_items = []
         for holding in items:
@@ -149,16 +148,17 @@ class ScrapedAdapter:
                 raise ParseError("unexpected_item")
             value = parse_amount(holding.get("evaluationAmountRaw"), "evaluationAmountRaw", krw_units())
             itemized += value
-            currency = str(holding.get("currency") or "KRW").strip().upper()
+            reported = str(holding.get("currency") or "").strip().upper()
+            currency = reported or "KRW"
             currency = fiat_code(currency) or currency
             native = value if currency == "KRW" else self._native(holding, value, currency, _units(holding, currency))
             fx_fields = any(holding.get(f) not in (None, "") for f in ("nativeEvaluationAmountRaw", "fxRateRaw"))
-            ambiguous = not holding.get("currency") and fx_fields
+            ambiguous = not reported and fx_fields
             if native is None or ambiguous:
                 foreign_ok = False
-            if category == "cash" and not holding.get("currency"):
+            if category == "cash" and not reported:
                 cash_reported = False
-                unreported_cash += value
+                unconverted["unknown"] = unconverted.get("unknown", Decimal(0)) + value
                 raw_items.append({"category": category, "currency": None, "value_krw": str(value)})
                 continue
             if category == "cash":
@@ -174,7 +174,7 @@ class ScrapedAdapter:
                         if holding.get("quantityRaw") not in (None, "") else None)
             if quantity is None and category not in ("cma", "financial_product", "unknown"):
                 raise ParseError("missing_quantity")
-            known = bool(holding.get("currency")) or instrument.venue == "XKRX"
+            known = bool(reported) or instrument.venue == "XKRX"
             if not known:
                 currency, native = None, None
             price_units = _units(holding, currency) if currency else ()
@@ -194,13 +194,6 @@ class ScrapedAdapter:
             ))
             raw_items.append({"category": category, "key": key, "quantity": None if quantity is None else str(quantity),
                               "value_krw": str(value), "value_native": None if native is None else str(native)})
-        if not cash_reported:
-            positions.append(Position(position_key="cash:unreported", instrument=InstrumentKey("cash", "SCRAPED",
-                                                                                               "unreported"),
-                                      quantity=Decimal(0), extra={"category": "cash", "quantity_reported": False,
-                                                                  "value_krw": unreported_cash,
-                                                                  "currency_reported": False,
-                                                                  "resolution": "resolved"}))
         keys = [p.position_key for p in positions]
         if len(keys) != len(set(keys)):
             raise ParseError("duplicate_item")
@@ -208,8 +201,7 @@ class ScrapedAdapter:
         checks = {
             "itemized_matches_total": abs(remainder) <= max(TOLERANCE, abs(total) * REL_TOLERANCE),
             "foreign_values_in_krw": foreign_ok,
-            "all_quantities_reported": all(p.extra["quantity_reported"] for p in positions
-                                           if p.extra["category"] != "cash"),
+            "all_quantities_reported": all(p.extra["quantity_reported"] for p in positions),
             "all_instruments_resolved": all(p.extra["resolution"] == "resolved" for p in positions),
         }
         ok = all(checks.values())

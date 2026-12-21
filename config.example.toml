@@ -10,6 +10,12 @@ stale_after_seconds = 180
 drop_after_seconds = 86400
 late_window_seconds = 300
 
+[currencies]
+fiat = ["KRW", "USD", "EUR", "JPY", "GBP", "CHF", "CNY", "HKD", "AUD", "CAD", "SGD", "NZD", "BRL", "TRY", "AED",
+        "PLN", "ZAR", "MXN", "ARS", "IDR", "VND", "PHP", "THB", "INR", "CZK", "RON", "HUF", "SEK", "NOK", "DKK",
+        "UAH"]
+aliases = {}
+
 [[accounts]]
 id = "00000000-0000-4000-8000-000000000001"
 provider = "okx"
