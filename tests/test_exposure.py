@@ -559,7 +559,7 @@ def test_regression_token_attribution_requires_a_token_valuation():
     result = value_account(fetch([gbp], cash={"KRW": D(0)}), Market({}, {"KRW": ONE}), classify, compose)
     assert "BTC|crypto" not in result.currencies
     assert (result.currencies["GBP|security"]["native"], result.currencies["GBP|security"]["krw"]) == (D(30), D(60_000))
-    no_rate = value_account(fetch([Position("btc", BTC, D("0.01"))], cash={"KRW": D(0)}),
+    no_rate = value_account(fetch([Position("btc", BTC, D("0.01"), "BTC")], cash={"KRW": D(0)}),
                             Market({BTC: Quote(D(100_000), "USDT", "live")}, {"KRW": ONE}), classify, compose)
     row = no_rate.currencies["USDT|security"]
     assert row["native"] == D(1000) and row["krw"] is None
