@@ -98,6 +98,8 @@ class Classifier:
         if ruled is not None:
             return ruled
         row = self.rows.get((key.kind, key.venue, key.symbol))
+        if row is None and (legacy := key.legacy_scraped_fund()) is not None:
+            row = self.rows.get((legacy.kind, legacy.venue, legacy.symbol))
         if row is None:
             return None
         self.used.add(str(row["classification_id"]))

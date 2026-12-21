@@ -26,6 +26,8 @@ MAX_NOTIONAL_KRW = Decimal(10) ** 18
 REMAINDER_TOLERANCE = Decimal("1000")
 PROVIDER_REL_TOLERANCE = Decimal("0.0005")
 REVALUED_REL_TOLERANCE = Decimal("0.005")
+
+
 def currency_kind(code: str | None, classify, typed: bool) -> str | None:
     if not code or code in ("unknown", "unattributed"):
         return None
@@ -49,10 +51,15 @@ class Market:
     prices: dict[InstrumentKey, Quote]
     fx: dict[str, Decimal]
 
+    def fx_rate(self, currency: str | None) -> Decimal | None:
+        for code in (currency, fiat_code(currency)):
+            rate = self.fx.get(code) if code else None
+            if rate is not None and rate.is_finite() and rate > 0:
+                return rate
+        return None
+
     def to_krw(self, amount: Decimal, currency: str | None) -> Decimal | None:
-        rate = self.fx.get(currency or "")
-        if rate is None:
-            rate = self.fx.get(fiat_code(currency) or "")
+        rate = self.fx_rate(currency)
         return None if rate is None else amount * rate
 
 
@@ -93,11 +100,11 @@ def _valuations(p: Position, market: Market) -> Iterator[tuple]:
 
 
 def _provider_values(p: Position, market: Market) -> Iterator[tuple]:
+    known = p.market_value is not None and p.currency and p.extra.get("currency_reported", True)
     if p.extra.get("value_krw") is not None:
-        known = p.market_value is not None and p.currency
         yield (Decimal(p.extra["value_krw"]), "estimated", p.currency if known else None,
                p.market_value if known else None, "provider")
-    if p.market_value is not None and p.currency:
+    if known:
         yield market.to_krw(p.market_value, p.currency), "estimated", p.currency, p.market_value, "provider"
 
 
@@ -153,9 +160,9 @@ def _holding_currency(p: Position, market: Market, classify) -> tuple:
         return value, p.instrument.symbol, kind, peg, p.quantity if p.extra.get("quantity_reported", True) else None, ckind
     reported = p.currency if isinstance(p.currency, str) and p.currency else None
     canonical = fiat_code(reported) or reported if reported is not None else None
-    if p.instrument.kind != "asset" and canonical is not None and canonical != (fiat_code(currency) or currency):
-        rate = market.fx.get(reported) or market.fx.get(canonical)
-        currency, native = canonical, value / rate if value is not None and rate else p.market_value
+    if value is not None and p.instrument.kind != "asset" and canonical and canonical != (fiat_code(currency) or currency):
+        rate = market.fx_rate(reported)
+        currency, native = canonical, value / rate if rate is not None else p.market_value
     ckind = currency_kind(currency, classify, p.instrument.kind == "asset")
     if ckind == "crypto":
         ckind = None
@@ -274,7 +281,7 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
     if fetch.status is not FetchStatus.OK:
         return AccountValuation(account, None, "missing")
     reported_cash = {c: Decimal(str(v)) for c, v in (fetch.detail.get("cash_krw") or {}).items()}
-    cash_values = [market.to_krw(a, c) if market.to_krw(a, c) is not None else reported_cash.get(c)
+    cash_values = [value if (value := market.to_krw(a, c)) is not None else reported_cash.get(c)
                    for c, a in fetch.cash.items()]
     debt_values = [None if (v := market.to_krw(a, c)) is None else -v for c, a in fetch.liabilities.items()]
     nav_positions = [p for p in fetch.positions if _in_nav(p)]

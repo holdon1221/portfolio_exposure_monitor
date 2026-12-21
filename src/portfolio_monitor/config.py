@@ -126,15 +126,18 @@ def load_settings(path: Path) -> Settings:
                     or os.path.dirname(live_db) == os.path.realpath(replica)):
         raise ConfigError("service.replica_dir must not alias service.data_dir or its database")
     currencies = raw.get("currencies", {})
-    fiat = tuple(currencies.get("fiat", DEFAULT_FIAT))
+    if not isinstance(currencies, dict):
+        raise ConfigError("currencies must be a table")
+    fiat = currencies.get("fiat", DEFAULT_FIAT)
     aliases = currencies.get("aliases", {})
-    if not all(isinstance(c, str) and re.fullmatch(r"[A-Z]{3}", c) for c in fiat) or not isinstance(aliases, dict) \
+    if not isinstance(fiat, (list, tuple)) or not all(isinstance(c, str) and re.fullmatch(r"[A-Z]{3}", c) for c in fiat) \
+            or not isinstance(aliases, dict) \
             or not all(isinstance(k, str) and re.fullmatch(r"[A-Z0-9]{2,10}", k) and isinstance(v, str) and v in fiat
                        for k, v in aliases.items()):
         raise ConfigError("currencies.fiat must list ISO codes and aliases must map to listed fiat codes")
-    configure_currencies(fiat, dict(aliases))
+    configure_currencies(tuple(fiat), aliases)
     return Settings(
-        fiat_currencies=fiat,
+        fiat_currencies=tuple(fiat),
         currency_aliases=dict(aliases),
         data_dir=Path(service["data_dir"]),
         secrets_file=Path(service["secrets_file"]),
