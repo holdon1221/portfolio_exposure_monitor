@@ -693,6 +693,11 @@ def test_regression_missing_cross_check_rate_keeps_swap_quality():
     result = value_account(fetch([swap], equity={"KRW": D(14_000_000)}), Market({}, {"KRW": ONE, "USDT": D(1400)}),
                            classify, compose)
     assert "notional_unchecked:pos:u" in result.flags
+    huge = Position("pos:h", K("swap", "OKX", "ETH-USDT-SWAP"), D(2), "USDT", D(4000),
+                    extra={"instType": "SWAP", "spec": spec, "notionalUsd": "1e1000000"})
+    checked = value_account(fetch([huge]), Market({}, {"KRW": ONE, "USDT": D(1400), "USD": D("1E-999999")}),
+                            classify, compose)
+    assert "notional_unchecked:pos:h" in checked.flags and checked.unvalued == []
     swap_leaves = [leaf for leaf in result.leaves if leaf.path == ("ETH-USDT-SWAP",)]
     assert [leaf.quality for leaf in swap_leaves] == ["exact"]
     agg = aggregate(swap_leaves, D(14_000_000), True, result.unvalued, result.derivatives)

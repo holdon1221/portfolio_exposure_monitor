@@ -136,9 +136,14 @@ def _derivative_leaf(account: str, p: Position, market: Market,
         reported = None
         flags.append(f"notional_unparsed:{p.position_key}")
     if reported is not None and reported != 0:
-        if usd_rate is None:
+        try:
+            mismatch = None if usd_rate is None else \
+                abs(abs(exposure / usd_rate) - abs(Decimal(reported))) > abs(Decimal(reported)) * NOTIONAL_TOLERANCE
+        except ArithmeticError:
+            mismatch = None
+        if mismatch is None:
             flags.append(f"notional_unchecked:{p.position_key}")
-        elif abs(abs(exposure / usd_rate) - abs(Decimal(reported))) > abs(Decimal(reported)) * NOTIONAL_TOLERANCE:
+        elif mismatch:
             quality = "estimated"
             flags.append(f"notional_mismatch:{p.position_key}")
     return classified_leaf(account, underlying, _risk_class(classify, underlying), exposure, quality,
