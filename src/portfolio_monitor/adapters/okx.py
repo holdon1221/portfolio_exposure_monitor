@@ -84,6 +84,10 @@ def _imr(value) -> tuple[Decimal | None, bool]:
         return None, True
 
 
+def _code(value) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
 class OkxAdapter:
     provider = "okx"
 
@@ -314,7 +318,7 @@ class OkxAdapter:
             position_key=f"pos:{p['posId']}",
             instrument=InstrumentKey(inst_type.lower(), "OKX", p["instId"]),
             quantity=qty,
-            currency=(p.get("posCcy") or p.get("ccy")) if margin_leg else p.get("ccy"),
+            currency=_code(p.get("posCcy")) or _code(p.get("ccy")) if margin_leg else _code(p.get("ccy")),
             price=opt_num(p.get("markPx"), "markPx"),
             notional=opt_num(p.get("notionalUsd"), "notionalUsd"),
             margin=opt_num(p.get("margin"), "margin") if p.get("mgnMode") == "isolated" else None,
