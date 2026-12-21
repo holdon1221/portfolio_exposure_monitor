@@ -286,7 +286,8 @@ def version_at(conn: sqlite3.Connection, etf: InstrumentKey, boundary: datetime,
                  AND c.completeness != 'failed' AND c.recorded_at <= ?)""",
         (etf.kind, etf.venue, etf.symbol, iso(boundary), iso(knowledge), iso(knowledge))).fetchall()
     if not rows:
-        return None
+        legacy = etf.legacy_scraped_fund()
+        return version_at(conn, legacy, boundary, knowledge) if legacy is not None else None
     best_rank = min(SOURCE_RANK[r["source_kind"]] for r in rows)
     return max((r for r in rows if SOURCE_RANK[r["source_kind"]] == best_rank),
                key=lambda r: (r["effective_at"], r["recorded_at"], r["version_id"]))

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -34,6 +35,11 @@ class InstrumentKey:
     kind: str
     venue: str
     symbol: str
+
+    def legacy_scraped_fund(self) -> InstrumentKey | None:
+        if self.kind == "fund" and self.venue == "SCRAPED":
+            return InstrumentKey("fund", "KR", self.symbol)
+        return None
 
 
 @dataclass(frozen=True)
@@ -122,3 +128,26 @@ def decimal_map(value: str | None) -> dict[str, Decimal] | None:
     if value is None:
         return None
     return {k: Decimal(v) for k, v in json.loads(value).items()}
+
+
+DEFAULT_FIAT = ("KRW", "USD", "EUR", "JPY", "GBP", "CHF", "CNY", "HKD", "AUD", "CAD", "SGD", "NZD", "BRL", "TRY", "AED",
+                "PLN", "ZAR", "MXN", "ARS", "IDR", "VND", "PHP", "THB", "INR", "CZK", "RON", "HUF", "SEK", "NOK", "DKK",
+                "UAH")
+CURRENCIES: dict = {"fiat": frozenset(DEFAULT_FIAT), "aliases": {}}
+
+
+def configure_currencies(fiat: tuple[str, ...], aliases: dict[str, str]) -> None:
+    CURRENCIES["fiat"] = frozenset(fiat)
+    CURRENCIES["aliases"] = dict(aliases)
+
+
+def currency_config_digest() -> str:
+    config = [sorted(CURRENCIES["fiat"]), sorted(CURRENCIES["aliases"].items())]
+    return hashlib.sha256(json.dumps(config).encode()).hexdigest()
+
+
+def fiat_code(code: str | None) -> str | None:
+    if not code:
+        return None
+    iso = CURRENCIES["aliases"].get(code, code)
+    return iso if iso in CURRENCIES["fiat"] else None

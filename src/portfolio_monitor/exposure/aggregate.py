@@ -46,7 +46,8 @@ def _ratio(amount: Decimal, nav: Decimal | None) -> Decimal | None:
 
 
 def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unvalued: list[str] = (),
-              derivatives: list[dict] = (), nav_exact: bool = True, accounts_complete: bool = True) -> dict:
+              derivatives: list[dict] = (), nav_exact: bool = True, accounts_complete: bool = True,
+              currencies: dict | None = None, fx_legs: list[dict] = (), currency_complete: bool = False) -> dict:
     ratio_nav = nav if nav_complete else None
     risk = [leaf for leaf in leaves if leaf.classification.asset_class not in NON_RISK]
     long = sum((leaf.exposure for leaf in risk if leaf.exposure > 0), ZERO)
@@ -89,6 +90,11 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
     futures = [d for d in derivatives if d.get("type") == "SWAP"]
     futures_valued = all(d.get("notional_krw") is not None for d in futures)
     return {
+        "currencies": {key: {**row, "pct_nav": None if row["krw"] is None or row.get("excluded")
+                             or row.get("krw_partial") else _ratio(row["krw"], ratio_nav)}
+                       for key, row in sorted((currencies or {}).items())},
+        "currency_complete": currency_complete and nav_complete,
+        "fx_legs": list(fx_legs),
         "method": METHOD,
         "nav": nav,
         "effective_leverage": (long + short) / ratio_nav if ratio_nav is not None and ratio_nav > 0 else None,

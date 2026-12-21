@@ -10,13 +10,12 @@ from pathlib import Path
 from portfolio_monitor.classification.taxonomy import Taxonomy, TaxonomyError
 from portfolio_monitor.exposure.lookthrough import CASH, CRYPTO, EQUITY, OTHER, STABLECOINS, Classification
 from portfolio_monitor.market.feeds import sector_path
-from portfolio_monitor.models import InstrumentKey, iso, parse_iso
+from portfolio_monitor.models import InstrumentKey, fiat_code, iso, parse_iso
 from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.db import write_tx
 
 STABLECOIN_CODES = frozenset({"USDT", "USDC", "DAI", "FDUSD", "TUSD", "USDE", "PYUSD", "USDP", "USDD", "USD1",
                               "RLUSD", "USDG"})
-FIAT_CODES = frozenset({"KRW", "USD", "EUR", "JPY", "GBP", "CNY", "HKD", "SGD", "AUD", "CAD", "CHF"})
 ASSET_CLASSES = frozenset({EQUITY, OTHER, "Fixed Income", "Commodities"})
 DEFAULT_OVERRIDES = Path(__file__).with_name("overrides.toml")
 DEFAULT_TOSS_MAPPING = Path(__file__).with_name("toss_sectors.toml")
@@ -24,12 +23,14 @@ VENUE_MARKETS = {"XKRX": "KR", "US": "US"}
 
 
 def rule_classification(key: InstrumentKey) -> Classification | None:
+    if key.kind == "cash":
+        return Classification(CASH, entity=f"cash:{key.symbol}")
     if key.kind == "asset" and key.venue == "CRYPTO":
         code = key.symbol.upper()
+        if fiat_code(code):
+            return Classification(CASH, entity=f"cash:{code}")
         if code in STABLECOIN_CODES:
             return Classification(STABLECOINS, entity=code)
-        if code in FIAT_CODES:
-            return Classification(CASH, entity=f"cash:{code}")
         return Classification(CRYPTO, entity=code)
     return None
 
@@ -97,6 +98,8 @@ class Classifier:
         if ruled is not None:
             return ruled
         row = self.rows.get((key.kind, key.venue, key.symbol))
+        if row is None and (legacy := key.legacy_scraped_fund()) is not None:
+            row = self.rows.get((legacy.kind, legacy.venue, legacy.symbol))
         if row is None:
             return None
         self.used.add(str(row["classification_id"]))

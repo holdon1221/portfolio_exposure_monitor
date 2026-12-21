@@ -102,6 +102,21 @@ def test_domestic_and_us_holdings_with_paging():
     assert fetch.nav_quality is NavQuality.EXACT
 
 
+def test_currency_values_fall_back_to_reconciled_krw_and_use_current_fx():
+    from portfolio_monitor.classification.resolver import Classifier
+    from portfolio_monitor.exposure.valuation import Market, Quote, value_account
+
+    fetch = run(make(Fake()))
+    aapl = next(p.instrument for p in fetch.positions if p.currency == "USD")
+    prices = {aapl: Quote(Decimal(130), "GBP", "live")}
+    for rate, cash_krw, stock_krw in [({}, 140000, 2387000), ({"USD": Decimal(1500)}, 150000, 2557500)]:
+        result = value_account(fetch, Market(prices, {"KRW": Decimal(1), **rate}), Classifier({}), lambda k: None)
+        cash, stock = (result.currencies[k] for k in ("USD|fiat", "USD|security"))
+        assert (cash["native"], cash["krw"]) == (Decimal(100), Decimal(cash_krw))
+        assert (stock["native"], stock["krw"]) == (Decimal(1705), Decimal(stock_krw))
+        assert result.nav_krw == Decimal(1000000 + cash_krw + stock_krw)
+
+
 def test_nav_indeterminate_until_confirmed():
     assert run(make(Fake(), confirmed=False)).nav_quality is NavQuality.INDETERMINATE
 
@@ -303,6 +318,59 @@ def test_us_cash_rows_validated(rows):
     fake = Fake()
     fake.overrides["ust21120"] = lambda r: httpx.Response(200, json=dict(UST21120, result_list=rows))
     assert run(make(fake)).status is FetchStatus.PARSE_FAILED
+
+
+def test_regression_krw_alias_rows_are_not_counted_twice():
+    from portfolio_monitor.models import CURRENCIES, configure_currencies
+    saved = (tuple(CURRENCIES["fiat"]), dict(CURRENCIES["aliases"]))
+    try:
+        base = run(make(Fake()))
+        configure_currencies(saved[0], {"WON": "KRW"})
+        fake = Fake()
+        rows = list(UST21120["result_list"]) + [{"crnc_code": "WON", "fx_entr": "100000", "crnc_rt": "1"}]
+        fake.overrides["ust21120"] = lambda r: httpx.Response(200, json=dict(UST21120, result_list=rows))
+        fetch = run(make(fake))
+        assert fetch.status is FetchStatus.OK and "WON" not in fetch.cash and fetch.cash == base.cash
+        assert fetch.nav_quality is base.nav_quality
+    finally:
+        configure_currencies(*saved)
+
+
+def test_regression_holding_currency_aliases_resolve_before_validation():
+    from portfolio_monitor.models import CURRENCIES, configure_currencies
+    from portfolio_monitor.classification.resolver import Classifier
+    from portfolio_monitor.exposure.valuation import Market, value_account
+
+    saved = (tuple(CURRENCIES["fiat"]), dict(CURRENCIES["aliases"]))
+    try:
+        configure_currencies(saved[0], {"CNH": "CNY", "USD2": "USD"})
+        fake = Fake()
+        rows = json.loads(json.dumps(UST21070))
+        for row in rows["result_list"]:
+            row["crnc_code"] = "USD2"
+        fake.overrides["ust21070"] = lambda r: httpx.Response(200, json=rows)
+        fetch = run(make(fake))
+        assert fetch.status is FetchStatus.OK
+        assert {p.currency for p in fetch.positions if p.instrument.venue == "US"} == {"USD2"}
+
+        fake = Fake()
+        positions = dict(UST21070, tot_evlt_amt_krw="20000", result_list=[
+            dict(UST21070["result_list"][0], crnc_code="CNH", now_pric="10", evlt_amt="100",
+                 evlt_amt_krw="20000", exch_rate="200"),
+        ])
+        deposits = dict(UST21120, aset_evlt_amt="140000", result_list=[
+            {"crnc_code": "CNH", "fx_entr": "100", "crnc_rt": "200"},
+        ])
+        fake.overrides["ust21070"] = lambda r: httpx.Response(200, json=positions)
+        fake.overrides["ust21120"] = lambda r: httpx.Response(200, json=deposits)
+        fetch = run(make(fake))
+        valuation = value_account(fetch, Market({}, {"KRW": Decimal(1), "CNH": Decimal(210), "CNY": Decimal(200)}),
+                                  Classifier({}), lambda k: None)
+        assert valuation.nav_krw == Decimal(1042000)
+        for key in ("CNH|security", "CNH|fiat"):
+            assert valuation.currencies[key]["iso"] == "CNY" and valuation.currencies[key]["krw"] == Decimal(21000)
+    finally:
+        configure_currencies(*saved)
 
 
 def test_http_429_is_rate_limited_and_retry_codes_documented():
