@@ -635,6 +635,20 @@ def test_regression_overflowing_contract_values_margin_currency_and_futures_comp
     assert agg["futures_complete"] is True and agg["futures_gross"] == abs(rows["pos:c"]["notional_krw"])
 
 
+def test_regression_out_of_range_contracts_never_reach_aggregation():
+    usd = Market({}, {"KRW": ONE, "USD": D(1500)})
+    huge = {"ctVal": "3E+999996", "ctMult": "1", "ctValCcy": "USD", "ctType": "inverse", "settleCcy": "BTC"}
+    wide = {"ctVal": "1E+12", "ctMult": "1", "ctValCcy": "USD", "ctType": "inverse", "settleCcy": "BTC"}
+    positions = [Position("pos:h", K("swap", "OKX", "BTC-USD-SWAP"), D(1), "BTC", D(100_000),
+                          extra={"instType": "SWAP", "spec": huge}),
+                 Position("pos:w", K("swap", "OKX", "BTC-USD-SWAP2"), D("1E+10"), "BTC", D(100_000),
+                          extra={"instType": "SWAP", "spec": wide})]
+    result = value_account(fetch(positions), usd, classify, compose)
+    assert {"pos:h", "pos:w"} <= set(result.unvalued)
+    agg = aggregate(result.leaves, D(10), True, result.unvalued, result.derivatives)
+    assert agg["futures_gross"] is None and agg["totals"]["gross"] == 0
+
+
 def test_regression_swap_price_keys_follow_the_contract_currencies():
     from portfolio_monitor.models import AccountFetch as F, FetchStatus as S
     from portfolio_monitor.snapshot import _price_keys

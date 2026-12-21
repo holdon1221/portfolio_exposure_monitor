@@ -20,6 +20,7 @@ from portfolio_monitor.models import AccountFetch, FetchStatus, InstrumentKey, P
 
 DERIVATIVES = frozenset({"swap", "futures", "option", "unsupported"})
 NOTIONAL_TOLERANCE = Decimal("0.005")
+MAX_NOTIONAL_KRW = Decimal(10) ** 18
 REMAINDER_TOLERANCE = Decimal("1000")
 PROVIDER_REL_TOLERANCE = Decimal("0.0005")
 REVALUED_REL_TOLERANCE = Decimal("0.005")
@@ -121,6 +122,8 @@ def _derivative_leaf(account: str, p: Position, market: Market,
         else:
             exposure, quality = _collateral_krw(size, spec["ctValCcy"], market)
     except ArithmeticError:
+        return None, [f"invalid_contract_value:{p.position_key}"]
+    if exposure is not None and abs(exposure) > MAX_NOTIONAL_KRW:
         return None, [f"invalid_contract_value:{p.position_key}"]
     if exposure is None:
         return None, [f"missing_fx:{p.position_key}"]
