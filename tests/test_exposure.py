@@ -1032,3 +1032,8 @@ def test_regression_currency_subtotals_keep_known_parts():
     row = result.currencies["GBP|fiat"]
     assert (row["native"], row["krw"], row["native_partial"], row["krw_partial"]) == (D(5), D(20000), True, True)
     assert not result.currency_complete
+    agg = aggregate([], D(200000), True, [], currencies=result.currencies, fx_legs=[], currency_complete=False)
+    assert agg["currencies"]["GBP|fiat"]["pct_nav"] is None
+    _add_currency(result, "unattributed", "unattributed", None, D(1000))
+    rest = result.currencies["unattributed|unattributed"]
+    assert rest["native"] is None and rest["native_partial"] is False and rest["krw"] == D(1000)
