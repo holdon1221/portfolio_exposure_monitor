@@ -6,7 +6,7 @@ from decimal import Decimal
 import httpx
 import pytest
 
-from portfolio_monitor.classification.resolver import sync_toss, toss_rows
+from portfolio_monitor.classification.resolver import common_rows, sync_toss, toss_rows
 from portfolio_monitor.classification.sic import load_sic_mapping, sic_rows
 from portfolio_monitor.classification.taxonomy import TaxonomyError, load_taxonomy
 from portfolio_monitor.etf.sec import SecClient, SecError, parse_company_sic
@@ -63,12 +63,13 @@ def test_sic_rows_fill_gaps_and_break_toss_conflicts_only_with_agreement():
                   E: {"Logic & Processors", "Enterprise Applications"}}
     codes = {A: "2834", B: "2836", C: "3674", E: "3841", K("stock", "US", "FFF"): "9999"}
     rows = sic_rows(TAX, problems, candidates, codes, mapping, NOW)
-    assert set(rows) == {A, B, C}
+    assert set(rows) == {A, B}
     assert (rows[A]["sector"], rows[A]["industry_group"], rows[A]["industry"], rows[A]["sub_industry"]) == \
         ("Health Care", "Pharmaceuticals & Biotechnology", None, None)
     assert rows[B]["sub_industry"] == "Biotechnology" and rows[B]["evidence"]["toss_candidates"]
-    assert rows[C]["industry"] == "Semiconductor Devices" and rows[C]["sub_industry"] is None
     assert all(r["source"] == "sec_sic" for r in rows.values())
+    common = common_rows(TAX, problems, candidates, NOW)
+    assert common[C]["industry"] == "Semiconductor Devices" and common[C]["sub_industry"] is None
 
 
 def test_sic_rows_rank_below_toss_and_take_over_when_toss_revokes(tmp_path):
@@ -269,7 +270,8 @@ def test_regression_unknown_path_does_not_mask_mapped_conflict(tmp_path, monkeyp
     stub = collector_stub(conn, monkeypatch, {("US", "AAA"): {"2", "3", "4"}},
                           SecClient(AGENT, transport=sec_transport([], companies, "2836")))
     asyncio.run(stub.refresh_sectors())
-    assert ("stock", "US", "AAA") not in repo.classifications_at(conn, NOW, NOW)
+    assert effective(conn)["source"] == "toss_common"
+    assert effective(conn)["industry"] == "Semiconductor Devices"
 
 
 def test_regression_malformed_cik_for_target_is_a_failure_not_absence(tmp_path, monkeypatch):
@@ -333,7 +335,8 @@ def test_regression_deeper_unknown_path_keeps_shallower_mapped_candidates(tmp_pa
     stub = collector_stub(conn, monkeypatch, {("US", "AAA"): {"2", "3", "5"}},
                           SecClient(AGENT, transport=companies_transport("2836")), held=[A], sectors_map=SECTORS4)
     asyncio.run(stub.refresh_sectors())
-    assert effective(conn) is None
+    assert effective(conn)["source"] == "toss_common"
+    assert effective(conn)["industry"] == "Semiconductor Devices"
 
 
 def test_regression_toss_recovery_during_sec_outage_keeps_valid_sic(tmp_path, monkeypatch):
@@ -447,6 +450,7 @@ def test_regression_rule_sic_resolves_conflict_only_when_it_singles_out_a_candid
     conn, row = run_rule(tmp_path, monkeypatch, {"1", "6"}, "2836")
     assert (row["source"], row["sub_industry"]) == ("sec_sic", "Biotechnology")
     conn, row = run_rule(tmp_path / "b", monkeypatch, {"1", "6"}, "2834")
+    assert row["source"] == "toss_common"
     assert row["industry_group"] == "Pharmaceuticals & Biotechnology" and row["industry"] is None
     conn, row = run_rule(tmp_path / "c", monkeypatch, {"1", "6"}, "3841")
     assert row["source"] == "toss_common" and row["industry_group"] == "Pharmaceuticals & Biotechnology"
@@ -458,3 +462,50 @@ def test_regression_missing_cik_field_is_isolated_per_stock(tmp_path, monkeypatc
     with pytest.raises(SecError):
         asyncio.run(client.cik_for("AAA"))
     assert asyncio.run(client.cik_for("BBB")) == "0000000002"
+
+
+def test_common_classification_remains_in_sic_scope_and_is_revoked_when_toss_recovers(tmp_path, monkeypatch):
+    conn, row = run_rule(tmp_path, monkeypatch, {"1", "6"}, "2834")
+    assert row["source"] == "toss_common"
+    outage = collector_stub(conn, monkeypatch, {}, SecClient(AGENT, transport=companies_transport("2836")),
+                            toss_ok=False, held=[A], sectors_map=SECTORS5, mapping=MAPPING5)
+    asyncio.run(outage.refresh_sectors())
+    assert (effective(conn)["source"], effective(conn)["sub_industry"]) == ("sec_sic", "Biotechnology")
+    recovered = collector_stub(conn, monkeypatch, {("US", "AAA"): {"6"}},
+                               SecClient(AGENT, transport=failing_transport()), held=[A],
+                               sectors_map=SECTORS5, mapping=MAPPING5)
+    asyncio.run(recovered.refresh_sectors())
+    assert (effective(conn)["source"], effective(conn)["sub_industry"]) == ("toss", "Branded Pharmaceuticals")
+    common = repo.latest_by_source(conn, "toss_common")[("stock", "US", "AAA")]
+    assert common["asset_class"] == repo.REVOKED
+
+
+def test_ambiguous_share_class_identity_does_not_replace_existing_evidence_or_block_others(tmp_path, monkeypatch):
+    monkeypatch.setenv("PEM_SEC_USER_AGENT", AGENT)
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+    good = {"0": {"cik_str": 1, "ticker": "AAA-B"}, "1": {"cik_str": 2, "ticker": "BBB"}}
+    share = K("stock", "US", "AAA.B")
+    stub = collector_stub(conn, monkeypatch, {}, SecClient(AGENT, transport=sec_transport([], good, "2836")),
+                          held=[share, B])
+    asyncio.run(stub.refresh_sectors())
+    ambiguous = {**good, "2": {"cik_str": 3, "ticker": "AAA.B"}, "3": None}
+    stub.sec = SecClient(AGENT, transport=sec_transport([], ambiguous, "3841"))
+    asyncio.run(stub.refresh_sectors())
+    current = repo.classifications_at(conn, NOW, NOW)
+    assert current[("stock", "US", "AAA.B")]["sub_industry"] == "Biotechnology"
+    assert current[("stock", "US", "BBB")]["industry"] == "Medical Devices"
+
+
+def test_missing_sic_evidence_preserves_the_last_code_until_a_new_code_is_observed(tmp_path, monkeypatch):
+    conn, row = run_rule(tmp_path, monkeypatch, set(), "2836")
+    assert row["sub_industry"] == "Biotechnology"
+    for transport in (companies_transport(None), sec_transport([], {"0": {"ticker": "BBB", "cik_str": 2}})):
+        stub = collector_stub(conn, monkeypatch, {}, SecClient(AGENT, transport=transport), held=[A])
+        asyncio.run(stub.refresh_sectors())
+        assert effective(conn)["sub_industry"] == "Biotechnology"
+    stub.sec = SecClient(AGENT, transport=companies_transport("9999"))
+    asyncio.run(stub.refresh_sectors())
+    assert effective(conn) is None
+    row = repo.latest_by_source(conn, "sec_sic")[("stock", "US", "AAA")]
+    assert json.loads(row["evidence"])["sic"] == "9999"

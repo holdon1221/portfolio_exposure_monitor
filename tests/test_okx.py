@@ -3,6 +3,7 @@ import base64
 import hashlib
 import hmac
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -93,8 +94,12 @@ def make(recorder, clock=lambda: NOW, confirmed=True):
     return adapter
 
 
-def run(adapter):
-    return asyncio.run(guarded_fetch(ACC, 10, adapter.fetch, now=lambda: NOW))
+def run(adapter, now=lambda: NOW):
+    async def warm_then_fetch():
+        adapter._refresh_specs()
+        await asyncio.gather(adapter._spec_task, return_exceptions=True)
+        return await guarded_fetch(ACC, 10, adapter.fetch, now=now)
+    return asyncio.run(warm_then_fetch())
 
 
 def test_signature_matches_okx_scheme():
@@ -156,7 +161,8 @@ def test_position_signs_in_net_and_hedge_mode():
     assert by_key["pos:2"].quantity == Decimal("5")
     assert by_key["pos:3"].quantity == Decimal("-2")
     assert by_key["pos:2"].instrument.symbol == by_key["pos:3"].instrument.symbol
-    assert by_key["pos:2"].margin == Decimal("20") and by_key["pos:1"].margin == Decimal("30")
+    assert by_key["pos:2"].margin == Decimal("20") and by_key["pos:1"].margin is None
+    assert by_key["pos:1"].extra["imr"] == Decimal("30")
 
 
 def test_contract_specs_attached():
@@ -166,17 +172,11 @@ def test_contract_specs_attached():
     assert by_key["pos:1"].extra["spec"]["ctValCcy"] == "BTC"
     assert by_key["pos:4"].extra["spec"]["ctType"] == "inverse"
     assert by_key["pos:4"].extra["spec"]["ctVal"] == "100"
-    assert by_key["pos:5"].extra["spec"]["ctMult"] == "0.01"
-    assert by_key["pos:5"].extra["deltaBS"] == "0.004"
+    option = by_key["unsupported:4:option:BTC-USD-261225-120000-C"]
+    assert option.extra == {"instType": "OPTION", "unsupported": True, "quantity_reported": True, "posId": "5"}
+    assert option.quantity == Decimal(1)
     assert by_key["pos:6"].extra["balance_reflected"] is True
     assert by_key["pos:1"].extra["balance_reflected"] is False
-
-
-def test_option_specs_requested_by_family():
-    rec = Recorder()
-    run(make(rec))
-    option = [r for r in rec.requests if r.url.params.get("instType") == "OPTION"]
-    assert option and option[0].url.params["instFamily"] == "BTC-USD"
 
 
 def test_specs_are_cached_between_fetches():
@@ -184,7 +184,7 @@ def test_specs_are_cached_between_fetches():
     adapter = make(rec)
     run(adapter)
     run(adapter)
-    assert sum(r.url.path == "/api/v5/public/instruments" for r in rec.requests) == 2
+    assert sum(r.url.path == "/api/v5/public/instruments" for r in rec.requests) == 1
 
 
 def test_raw_payloads_are_redacted():
@@ -241,9 +241,11 @@ def test_details_must_be_a_list():
 def test_empty_spec_response_is_not_cached():
     rec = Recorder({"/api/v5/public/instruments": lambda r: httpx.Response(200, json=ok([]))})
     adapter = make(rec)
-    assert run(adapter).status is FetchStatus.PARSE_FAILED
+    fetch = run(adapter)
+    assert fetch.status is FetchStatus.OK
+    assert next(p for p in fetch.positions if p.position_key == "pos:1").extra["spec"]["unavailable"]
     del rec.overrides["/api/v5/public/instruments"]
-    assert run(adapter).status is FetchStatus.OK
+    assert next(p for p in run(adapter).positions if p.position_key == "pos:1").extra["spec"]["ctType"] == "linear"
 
 
 @pytest.mark.parametrize("response,status,code", [
@@ -327,11 +329,11 @@ def test_non_finite_numbers_are_parse_failures():
     assert fetch.status is FetchStatus.PARSE_FAILED and fetch.equity_reported is None
 
 
-def test_missing_contract_spec_fails_whole_fetch():
+def test_missing_contract_spec_keeps_the_account():
     rec = Recorder({"/api/v5/public/instruments": lambda r: httpx.Response(200, json=ok([]))})
     fetch = run(make(rec))
-    assert fetch.status is FetchStatus.PARSE_FAILED and fetch.error_code == "missing_contract_spec"
-    assert fetch.positions == []
+    assert fetch.status is FetchStatus.OK
+    assert all(p.extra["spec"].get("unavailable") for p in fetch.positions if p.extra.get("instType") == "SWAP")
 
 
 def test_spec_cache_is_replaced_after_ttl():
@@ -344,9 +346,40 @@ def test_spec_cache_is_replaced_after_ttl():
     rec.overrides["/api/v5/public/instruments"] = lambda r: httpx.Response(
         200, json=changed if r.url.params["instType"] == "SWAP" else INSTRUMENTS[r.url.params["instType"]])
     clock["now"] = NOW + timedelta(hours=25)
-    fetch = asyncio.run(guarded_fetch(ACC, 10, adapter.fetch, now=lambda: clock["now"]))
+    fetch = run(adapter, now=lambda: clock["now"])
     by_key = {p.position_key: p for p in fetch.positions}
     assert by_key["pos:1"].extra["spec"]["ctVal"] == "0.001"
+
+
+def test_expired_specs_are_not_used_when_the_refresh_returns_nothing():
+    clock = {"now": NOW}
+    rec = Recorder()
+    adapter = make(rec, clock=lambda: clock["now"])
+    run(adapter)
+    rec.overrides["/api/v5/public/instruments"] = lambda r: httpx.Response(200, json=ok([]))
+    clock["now"] = NOW + timedelta(hours=25)
+    fetch = run(adapter, now=lambda: clock["now"])
+    assert fetch.status is FetchStatus.OK
+    assert next(p for p in fetch.positions if p.position_key == "pos:1").extra["spec"]["unavailable"]
+
+
+def test_a_newly_listed_swap_triggers_a_bounded_catalog_refresh():
+    clock = {"now": NOW}
+    rec = Recorder()
+    without = json.loads(json.dumps(INSTRUMENTS["SWAP"]))
+    without["data"] = [i for i in without["data"] if i["instId"] != "BTC-USDT-SWAP"]
+    rec.overrides["/api/v5/public/instruments"] = lambda r: httpx.Response(
+        200, json=without if r.url.params["instType"] == "SWAP" else INSTRUMENTS[r.url.params["instType"]])
+    adapter = make(rec, clock=lambda: clock["now"])
+    assert next(p for p in run(adapter).positions if p.position_key == "pos:1").extra["spec"]["unavailable"]
+    del rec.overrides["/api/v5/public/instruments"]
+    clock["now"] = NOW + timedelta(hours=1)
+    fetch = run(adapter, now=lambda: clock["now"])
+    assert next(p for p in fetch.positions if p.position_key == "pos:1").extra["spec"]["ctType"] == "linear"
+    calls = sum(1 for r in rec.requests if r.url.path == "/api/v5/public/instruments")
+    clock["now"] += timedelta(minutes=1)
+    run(adapter, now=lambda: clock["now"])
+    assert sum(1 for r in rec.requests if r.url.path == "/api/v5/public/instruments") == calls
 
 
 def test_margin_leg_keeps_position_and_liability_currency():
@@ -406,3 +439,175 @@ def test_numeric_raw_fields_drop_identifier_shaped_strings():
     assert raw.payload["data"][0]["frozenBal"] == "12.5"
     assert raw.payload["data"][0]["bal"] == "[dropped]"
     assert raw.payload["data"][0]["ccy"] == "USDC"
+
+
+def test_regression_balances_use_the_shared_fiat_list():
+    balances = {"code": "0", "data": [{"ccy": "CNY", "bal": "10", "availBal": "10", "frozenBal": "0"},
+                                      {"ccy": "NZD", "bal": "5", "availBal": "5", "frozenBal": "0"},
+                                      {"ccy": "BRL", "bal": "7", "availBal": "7", "frozenBal": "0"}]}
+    fetch = run(make(Recorder({"/api/v5/asset/balances": lambda r: httpx.Response(200, json=balances)})))
+    assert fetch.cash.get("CNY") == Decimal("10") and fetch.cash.get("NZD") == Decimal("5")
+    assert fetch.cash.get("BRL") == Decimal("7")
+    assert not any(p.instrument.symbol in ("CNY", "NZD", "BRL") for p in fetch.positions)
+
+
+def test_regression_stored_okx_fetches_without_the_marker_replay_as_crypto_exchange(tmp_path):
+    from portfolio_monitor.storage import repo
+    from portfolio_monitor.storage.db import connect, migrate
+    fetch = run(make(Recorder()))
+    fetch.detail.pop("crypto_exchange")
+    conn = connect(tmp_path / "m.db")
+    migrate(conn)
+    repo.register_account(conn, AccountConfig(id=ACC, provider="okx", type="exchange", label="O", secret="okx"), NOW)
+    loaded = repo.load_fetch(conn, repo.record_fetch(conn, fetch, NOW, 0, NOW))
+    assert loaded.detail["crypto_exchange"] is True
+    conn.close()
+
+
+def test_regression_cross_margin_keeps_requirement_separate_from_assigned_margin():
+    fetch = run(make(Recorder({})))
+    cross = next(p for p in fetch.positions if p.position_key == "pos:4")
+    isolated = next(p for p in fetch.positions if p.position_key == "pos:2")
+    assert cross.margin is None and cross.extra["imr"] == Decimal("7")
+    assert isolated.margin == Decimal("20")
+
+
+def test_regression_only_swaps_need_specs_and_bad_specs_stay_per_position():
+    seen = []
+
+    def instruments(r):
+        kind = r.url.params["instType"]
+        seen.append(kind)
+        if kind == "SWAP":
+            bad = json.loads(json.dumps(INSTRUMENTS["SWAP"]))
+            bad["data"].append({"instId": 5})
+            bad["data"][0]["ctVal"] = "NaN"
+            return httpx.Response(200, json=bad)
+        return httpx.Response(200, json=INSTRUMENTS[kind])
+    fetch = run(make(Recorder({"/api/v5/public/instruments": instruments})))
+    assert fetch.status is FetchStatus.OK and set(seen) == {"SWAP"} and seen.count("SWAP") == 1
+    by_type = {}
+    for p in fetch.positions:
+        by_type.setdefault(p.extra.get("instType"), []).append(p)
+    assert by_type["OPTION"][0].extra["unsupported"] is True
+    swaps = {p.instrument.symbol: p.extra["spec"] for p in by_type["SWAP"]}
+    assert any(s.get("unavailable") for s in swaps.values()) and any(s.get("ctType") for s in swaps.values())
+
+
+@pytest.mark.parametrize("imr, expected, invalid", [("7", Decimal("7"), False), ("", None, False),
+                                                    ({"x": 1}, None, True), ("abc", None, True)])
+def test_regression_imr_is_parsed_without_failing_the_fetch(imr, expected, invalid):
+    positions = json.loads(json.dumps(FIXTURES["/api/v5/account/positions"]))
+    positions["data"][3]["imr"] = imr
+    fetch = run(make(Recorder({"/api/v5/account/positions": lambda r: httpx.Response(200, json=positions)})))
+    assert fetch.status is FetchStatus.OK
+    cross = next(p for p in fetch.positions if p.position_key == "pos:4")
+    assert cross.margin is None and cross.extra["imr"] == expected and cross.extra.get("imr_invalid", False) is invalid
+
+
+def test_regression_non_string_position_currency_is_dropped_before_persistence(tmp_path):
+    from portfolio_monitor.storage import repo
+    from portfolio_monitor.storage.db import connect, migrate
+    positions = json.loads(json.dumps(FIXTURES["/api/v5/account/positions"]))
+    positions["data"][0]["ccy"] = {"x": 1}
+    fetch = run(make(Recorder({"/api/v5/account/positions": lambda r: httpx.Response(200, json=positions)})))
+    assert fetch.status is FetchStatus.OK
+    assert next(p for p in fetch.positions if p.position_key == "pos:1").currency is None
+    conn = connect(tmp_path / "m.db")
+    migrate(conn)
+    repo.register_account(conn, AccountConfig(id=ACC, provider="okx", type="exchange", label="O", secret="okx"), NOW)
+    run_id = repo.record_fetch(conn, fetch, NOW, 0, NOW)
+    loaded = repo.load_fetch(conn, run_id)
+    assert next(p for p in loaded.positions if p.position_key == "pos:1").currency is None
+    conn.close()
+
+
+def test_regression_unsupported_rows_keep_reported_quantity_or_mark_it_missing(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from portfolio_monitor.api import create_app
+    from portfolio_monitor.auth import hash_password
+    from portfolio_monitor.storage import repo
+    from portfolio_monitor.storage.db import connect, migrate
+    positions = json.loads(json.dumps(FIXTURES["/api/v5/account/positions"]))
+    option = next(p for p in positions["data"] if p["instType"] == "OPTION")
+    option["pos"] = "abc"
+    fetch = run(make(Recorder({"/api/v5/account/positions": lambda r: httpx.Response(200, json=positions)})))
+    row = next(p for p in fetch.positions if p.extra.get("unsupported"))
+    assert fetch.status is FetchStatus.OK and row.quantity == 0 and row.extra["quantity_reported"] is False
+    precise = "123456789012345678901234567890.123456789"
+    for side, pos, expected in (("long", "1e1000000", Decimal("1e1000000")),
+                                ("short", precise, Decimal(precise).copy_negate())):
+        option["posSide"], option["pos"] = side, pos
+        big = run(make(Recorder({"/api/v5/account/positions": lambda r: httpx.Response(200, json=positions)})))
+        assert big.status is FetchStatus.OK
+        assert next(p for p in big.positions if p.extra.get("unsupported")).quantity == expected
+    db = tmp_path / "m.db"
+    conn = connect(db)
+    migrate(conn)
+    repo.register_account(conn, AccountConfig(id=ACC, provider="okx", type="exchange", label="O", secret="okx"), NOW)
+    repo.record_fetch(conn, fetch, NOW, 0, NOW)
+    conn.close()
+    client = TestClient(create_app(db, hash_password("pw-for-test"), "k" * 48), base_url="https://testserver",
+                        client=("127.0.0.1", 50000))
+    assert client.post("/v1/login", json={"password": "pw-for-test"}).status_code == 200
+    listed = client.get(f"/v1/accounts/{ACC}/positions").json()["positions"]
+    assert next(p for p in listed if p["position_key"] == row.position_key)["quantity"] is None
+    assert next(p for p in listed if p["position_key"] == "pos:1")["quantity"] is not None
+
+
+def test_regression_swap_spec_edge_cases_stay_per_position():
+    def instruments(r):
+        bad = json.loads(json.dumps(INSTRUMENTS["SWAP"]))
+        bad["data"][0]["settleCcy"] = ""
+        bad["data"].append(None)
+        return httpx.Response(200, json=bad)
+    fetch = run(make(Recorder({"/api/v5/public/instruments": instruments})))
+    assert fetch.status is FetchStatus.OK
+    specs = {p.instrument.symbol: p.extra["spec"] for p in fetch.positions if p.extra.get("instType") == "SWAP"}
+    assert any(s.get("unavailable") for s in specs.values()) and any(s.get("ctType") for s in specs.values())
+
+
+def test_regression_unsupported_option_fields_and_slow_catalog_never_fail_the_account(monkeypatch):
+    import portfolio_monitor.adapters.okx as okx_module
+    positions = json.loads(json.dumps(FIXTURES["/api/v5/account/positions"]))
+    positions["data"][4]["markPx"] = "NaN"
+    fetch = run(make(Recorder({"/api/v5/account/positions": lambda r: httpx.Response(200, json=positions)})))
+    assert fetch.status is FetchStatus.OK
+    rec = Recorder({})
+
+    async def handler(request):
+        if request.url.path == "/api/v5/public/instruments":
+            await asyncio.sleep(3)
+        return rec(request)
+    adapter = OkxAdapter(ACC, CREDS, transport=httpx.MockTransport(handler), clock=lambda: NOW, nav_confirmed=True)
+    fetch = asyncio.run(guarded_fetch(ACC, 2, adapter.fetch, now=lambda: NOW))
+    assert fetch.status is FetchStatus.OK
+    assert all(p.extra["spec"].get("unavailable") for p in fetch.positions if p.extra.get("instType") == "SWAP")
+
+
+def test_regression_malformed_unsupported_rows_never_reach_position_parsing():
+    rows = [{"instType": "OPTION", "instId": "X-OPT", "posId": "9", "pos": "NaN", "posSide": "sideways",
+             "ccy": {"bad": 1}},
+            {"instType": "FUTURES", "posId": "10", "pos": "x"},
+            {"instType": "OPTION", "instId": "X-OPT", "posId": "11", "pos": "1"},
+            {"instType": {}, "posId": "12"}, {"instType": None, "posId": "13"}]
+
+    def positions(r):
+        body = json.loads(json.dumps(FIXTURES["/api/v5/account/positions"]))
+        body["data"] += rows
+        return httpx.Response(200, json=body)
+    fetch = run(make(Recorder({"/api/v5/account/positions": positions})))
+    keys = {p.position_key for p in fetch.positions}
+    assert fetch.status is FetchStatus.OK and {"pos:1", "pos:4"} <= keys and len(keys) == len(fetch.positions)
+    assert sum(k.endswith(":option:X-OPT") for k in keys) == 2 and any(":futures:row" in k for k in keys)
+    assert sum(":unsupported:row" in k for k in keys) == 2
+    from portfolio_monitor.exposure.valuation import Market, value_account
+    odd = [p for p in fetch.positions if p.position_key.startswith("unsupported:")]
+    market = Market({}, {"KRW": Decimal(1), "USD": Decimal(1400)})
+    plain = value_account(replace(fetch, positions=[p for p in fetch.positions if p not in odd]), market,
+                          lambda k: None, lambda k: None)
+    full = value_account(fetch, market, lambda k: None, lambda k: None)
+    assert (full.nav_krw, full.nav_quality, full.flags.count("remainder_unknown")) == \
+        (plain.nav_krw, plain.nav_quality, plain.flags.count("remainder_unknown"))
+    assert set(full.unvalued) - set(plain.unvalued) == {p.position_key for p in odd}

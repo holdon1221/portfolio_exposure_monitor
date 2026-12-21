@@ -13,7 +13,7 @@ from portfolio_monitor.models import InstrumentKey
 
 DEFAULT_SIC_MAPPING = Path(__file__).with_name("sic_sectors.toml")
 LEVELS = ("sector", "industry_group", "industry", "sub_industry")
-CODE_RE = re.compile(r"\d{4}")
+CODE_RE = re.compile(r"[0-9]{4}")
 
 
 def load_sic_mapping(taxonomy: Taxonomy, path: Path = DEFAULT_SIC_MAPPING) -> dict[str, tuple[str, ...]]:
@@ -54,15 +54,13 @@ def sic_rows(taxonomy: Taxonomy, problems: dict[InstrumentKey, str], candidates:
         if levels is None:
             continue
         evidence = {"sic": code, "toss_problem": reason}
-        if candidates.get(key):
-            options = sorted(t for t in candidates.get(key, ()) if taxonomy.path(t)[:len(levels)] == levels)
-            if not options:
+        if toss := candidates.get(key):
+            options = [t for t in toss if taxonomy.path(t)[:len(levels)] == levels]
+            if len(options) != 1:
                 continue
-            evidence["toss_candidates"] = sorted(candidates[key])
-            if len(options) == 1:
-                rows[key] = classification_row(taxonomy, EQUITY, "sec_sic", now, Decimal("0.7"), options[0],
-                                               evidence=evidence)
-                continue
-        rows[key] = _row(taxonomy, levels, now, evidence)
+            evidence["toss_candidates"] = sorted(toss)
+            rows[key] = classification_row(taxonomy, EQUITY, "sec_sic", now, Decimal("0.7"), options[0],
+                                           evidence=evidence)
+        else:
+            rows[key] = _row(taxonomy, levels, now, evidence)
     return rows
-

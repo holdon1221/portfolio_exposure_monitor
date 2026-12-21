@@ -230,3 +230,25 @@ def test_import_env_rejects_dot_components_keeps_nan_and_vertical_tab(tmp_path):
     env.write_text("TOSS_CLIENT_ID=abc\x0b\n")
     with pytest.raises(ConfigError, match="control characters"):
         import_env(env, private / "secrets.toml")
+
+
+def test_currency_settings_default_and_validation(tmp_path):
+    from portfolio_monitor.config import load_settings
+    base = f'[service]\ndata_dir = "{tmp_path}"\nsecrets_file = "{tmp_path / "s.toml"}"\n'
+    f = tmp_path / "c.toml"
+    f.write_text(base)
+    assert "NZD" in load_settings(f).fiat_currencies and load_settings(f).currency_aliases == {}
+    f.write_text(base + '[currencies]\nfiat = ["KRW", "USD", "CNY"]\naliases = { CNH = "CNY" }\n')
+    assert load_settings(f).currency_aliases == {"CNH": "CNY"}
+    for bad in ('[currencies]\nfiat = ["usd"]\n', '[currencies]\nfiat = ["USD"]\naliases = { CNH = "CNY" }\n',
+                '[currencies]\nfiat = ["USD"]\naliases = { usdt = "USD" }\n'):
+        f.write_text(base + bad)
+        with pytest.raises(ConfigError):
+            load_settings(f)
+    from portfolio_monitor.models import CURRENCIES
+    f.write_text(base + '[currencies]\nfiat = ["KRW", "USD", "CNY"]\naliases = { CNH = "CNY" }\n')
+    load_settings(f)
+    assert CURRENCIES["fiat"] == {"KRW", "USD", "CNY"} and CURRENCIES["aliases"] == {"CNH": "CNY"}
+    f.write_text(base)
+    load_settings(f)
+    assert "NZD" in CURRENCIES["fiat"] and CURRENCIES["aliases"] == {}

@@ -12,6 +12,8 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from portfolio_monitor.models import DEFAULT_FIAT, configure_currencies
+
 PROVIDERS = {"okx", "toss", "kiwoom", "shinhan", "mirae"}
 BASE_CURRENCIES = {"KRW", "USD"}
 
@@ -51,6 +53,9 @@ class Settings:
     scheduler: SchedulerSettings = field(default_factory=SchedulerSettings)
     accounts: tuple[AccountConfig, ...] = ()
     replica_dir: Path | None = None
+    fiat_currencies: tuple[str, ...] = DEFAULT_FIAT
+    currency_aliases: dict = field(default_factory=dict)
+    products: Path | None = None
 
     @property
     def db_path(self) -> Path:
@@ -120,13 +125,27 @@ def load_settings(path: Path) -> Settings:
     if replica and ({os.path.realpath(replica), os.path.realpath(Path(replica) / "monitor.db")} & live
                     or os.path.dirname(live_db) == os.path.realpath(replica)):
         raise ConfigError("service.replica_dir must not alias service.data_dir or its database")
+    currencies = raw.get("currencies", {})
+    if not isinstance(currencies, dict):
+        raise ConfigError("currencies must be a table")
+    fiat = currencies.get("fiat", DEFAULT_FIAT)
+    aliases = currencies.get("aliases", {})
+    if not isinstance(fiat, (list, tuple)) or not all(isinstance(c, str) and re.fullmatch(r"[A-Z]{3}", c) for c in fiat) \
+            or not isinstance(aliases, dict) \
+            or not all(isinstance(k, str) and re.fullmatch(r"[A-Z0-9]{2,10}", k) and isinstance(v, str) and v in fiat
+                       for k, v in aliases.items()):
+        raise ConfigError("currencies.fiat must list ISO codes and aliases must map to listed fiat codes")
+    configure_currencies(tuple(fiat), aliases)
     return Settings(
+        fiat_currencies=tuple(fiat),
+        currency_aliases=dict(aliases),
         data_dir=Path(service["data_dir"]),
         secrets_file=Path(service["secrets_file"]),
         base_currency=base,
         scheduler=scheduler,
         accounts=accounts,
         replica_dir=Path(service["replica_dir"]) if service.get("replica_dir") else None,
+        products=Path(service["products"]).expanduser() if service.get("products") else None,
     )
 
 
