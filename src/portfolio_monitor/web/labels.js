@@ -12,6 +12,7 @@ const KO_LABELS = {
   "Fixed Income": "채권",
   "Commodities": "원자재",
   "Other": "기타",
+  "FX": "외환",
   "Unknown data": "미분류",
   "Unvalued": "미평가",
   "unspecified": "세부 미확인",
@@ -198,6 +199,20 @@ const KO_LABELS = {
   "Real Estate Management & Development": "부동산 관리·개발",
   "Real Estate Development & Services": "부동산 개발·서비스",
 };
+
+const CURRENCY_KO = {
+  KRW: "원화", USD: "미국 달러", EUR: "유로", JPY: "일본 엔화", GBP: "영국 파운드", CHF: "스위스 프랑",
+  CNY: "중국 위안화", HKD: "홍콩 달러", AUD: "호주 달러", CAD: "캐나다 달러", SGD: "싱가포르 달러",
+  unattributed: "미귀속 잔액", unknown: "통화 미확인",
+};
+const CURRENCY_KIND_KO = { fiat: "법정통화 현금", stablecoin: "스테이블코인", crypto: "암호화폐", security: "증권 표시통화",
+  unattributed: "보고 NAV와의 차이", unknown: "통화 미확인" };
+
+function currencyName(code, known = true) {
+  if (code === "unknown" || code === "unattributed") return CURRENCY_KO[code];
+  const name = Object.hasOwn(CURRENCY_KO, code) ? `${CURRENCY_KO[code]} (${code})` : code;
+  return known ? name : `${name} · 미확인 통화`;
+}
 
 function ko(name, level) {
   if (level === "entity") return name;

@@ -10,12 +10,12 @@ from portfolio_monitor.config import AccountConfig
 from portfolio_monitor.etf.rebalance import carried_forward
 from portfolio_monitor.etf.versions import Composer, component_keys
 from portfolio_monitor.exposure.aggregate import aggregate
-from portfolio_monitor.exposure.valuation import AccountValuation, value_account
+from portfolio_monitor.exposure.valuation import AccountValuation, add_known, value_account
 from portfolio_monitor.market.book import QuoteBook
-from portfolio_monitor.models import InstrumentKey, iso, parse_iso
+from portfolio_monitor.models import InstrumentKey, currency_config_digest, iso, parse_iso
 from portfolio_monitor.storage import repo
 
-CALCULATION_VERSION = "calc-2026.3"
+CALCULATION_VERSION = "calc-2026.4"
 QUALITY_ORDER = ("exact", "proxy", "stale")
 
 
@@ -42,12 +42,28 @@ def _price_keys(fetches) -> list[InstrumentKey]:
     return sorted(keys, key=lambda k: (k.kind, k.venue, k.symbol))
 
 
+def merge_currencies(valuations: dict, states: dict) -> tuple[dict, bool]:
+    included = {a for a, s in states.items()
+                if s.get("nav_krw") is not None and s.get("nav_quality") != "indeterminate"}
+    currencies: dict[str, dict] = {}
+    for account, v in valuations.items():
+        excluded = account not in included
+        for key, row in v.currencies.items():
+            merged = currencies.setdefault(f"{key}|excluded" if excluded else key,
+                                           {**row, "native": None, "krw": None, "native_partial": False,
+                                            "krw_partial": False, "excluded": excluded})
+            for field_name in ("krw", "native") if row["kind"] != "unattributed" else ("krw",):
+                add_known(merged, field_name, row[field_name], row.get(f"{field_name}_partial", False))
+    complete = included == set(states) and all(valuations[a].currency_complete for a in included)
+    return currencies, complete
+
+
 def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], book: QuoteBook, minute: datetime,
                      boundary: datetime, knowledge: datetime, compose, stale_after: timedelta,
                      drop_after: timedelta, products=None) -> Snapshot:
     states: dict[str, dict] = {}
     fetches = {}
-    inputs: list[tuple[str, str]] = [("calculation", CALCULATION_VERSION)]
+    inputs: list[tuple[str, str]] = [("calculation", CALCULATION_VERSION), ("currencies", currency_config_digest())]
     recorded: list[datetime] = []
     for account in (a for a in accounts if a.enabled):
         run = repo.latest_successful_run(conn, account.id, boundary, knowledge)
@@ -111,7 +127,10 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
     unvalued = [f"{a}:{u}" for a, v in valuations.items() for u in v.unvalued]
     derivatives = [{**d, "account": a} for a, v in valuations.items() for d in v.derivatives]
     inputs_exact = all(v.nav_inputs_exact for v in valuations.values())
-    portfolio = aggregate(leaves, nav, ratios_defined, unvalued, derivatives, complete and inputs_exact, not missing)
+    currencies, currency_complete = merge_currencies(valuations, states)
+    fx_legs = [{**leg, "account": a} for a, v in valuations.items() for leg in v.fx_legs]
+    portfolio = aggregate(leaves, nav, ratios_defined, unvalued, derivatives, complete and inputs_exact, not missing,
+                          currencies=currencies, fx_legs=fx_legs, currency_complete=currency_complete)
     portfolio["accounts"] = states
     portfolio["unvalued"] = unvalued
     portfolio["nav_complete"] = complete
@@ -126,7 +145,8 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
         own_complete = v.nav_krw is not None and state["nav_quality"] != "indeterminate"
         exposures[account_id] = aggregate(v.leaves, v.nav_krw, own_complete, v.unvalued, v.derivatives,
                                           state["nav_quality"] == "exact" and state["status"] == "fresh"
-                                          and v.nav_inputs_exact)
+                                          and v.nav_inputs_exact, currencies=v.currencies, fx_legs=v.fx_legs,
+                                          currency_complete=v.currency_complete)
         exposures[account_id]["status"] = state["status"]
     stale_sources = sorted([f"account:{a}" for a, s in states.items() if s["status"] == "stale"] + stale_quotes)
     t = portfolio["totals"]

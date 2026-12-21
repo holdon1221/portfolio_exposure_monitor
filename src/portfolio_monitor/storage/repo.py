@@ -6,6 +6,7 @@ import json
 import sqlite3
 import uuid
 import zlib
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 
@@ -382,13 +383,29 @@ def load_fetch(conn: sqlite3.Connection, run_id: str) -> AccountFetch:
             """SELECT p.*, i.kind, i.venue, i.symbol FROM position_snapshots p JOIN instruments i USING (instrument_id)
                WHERE p.run_id = ? ORDER BY p.position_key""", (run_id,))
     ]
+    row = conn.execute("SELECT provider FROM accounts WHERE account_id = ?", (run["account_id"],)).fetchone()
+    provider = row["provider"] if row is not None else None
+    detail, cash = json.loads(snap["detail"]), decimal_map(snap["cash"])
+    if provider == "okx" and "crypto_exchange" not in detail:
+        detail["crypto_exchange"] = True
+    cash_quality = CashQuality(snap["cash_quality"])
+    if provider in ("shinhan", "mirae"):
+        positions = [replace(p, extra={**p.extra, "currency_reported": False})
+                     if p.currency == "KRW" and p.instrument.venue != "XKRX" and "currency_reported" not in p.extra
+                     else p for p in positions]
+        if "cash_currency_reported" not in detail and "KRW" in cash:
+            unconverted = detail.setdefault("unconverted_cash", {})
+            unconverted["unknown"] = str(Decimal(unconverted.get("unknown", "0")) + cash.pop("KRW"))
+            detail["cash_currency_reported"] = False
+            if not cash:
+                cash_quality = CashQuality.MISSING
     return AccountFetch(
         account_id=run["account_id"], status=FetchStatus(run["status"]), requested_at=parse_iso(run["requested_at"]),
         received_at=parse_iso(run["received_at"]), source_at=parse_iso(run["source_at"]) if run["source_at"] else None,
-        cash=decimal_map(snap["cash"]), cash_quality=CashQuality(snap["cash_quality"]),
+        cash=cash, cash_quality=cash_quality,
         unsettled=decimal_map(snap["unsettled"]), liabilities=decimal_map(snap["liabilities"]),
         equity_reported=decimal_map(snap["equity_reported"]), nav_quality=NavQuality(snap["nav_quality"]),
-        positions=positions, detail=json.loads(snap["detail"]),
+        positions=positions, detail=detail,
     )
 
 

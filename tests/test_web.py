@@ -106,3 +106,16 @@ def test_cash_and_leverage_cards_flag_partial_values():
     assert 'card("현금", amount(latest.cash_total), cashDetails(latest, amount, partialNote))' in js
     assert "effective_leverage_complete" in js
     assert '(latest.derivatives || []).some((d) => d.type === "SWAP")' in js
+
+
+def test_currency_tables_label_the_selected_display_currency():
+    js = (WEB / "app.js").read_text()
+    assert 'state.currency === "USD" ? "USD 환산" : "원화 환산"' in js and "원화 환산\"]" not in js
+
+
+def test_unknown_currencies_are_labelled_in_korean():
+    script = (WEB / "labels.js").read_text() + """
+console.log(JSON.stringify([currencyName("unknown"), currencyName("XCG", false), currencyName("USD"),
+                            CURRENCY_KIND_KO.unknown]));"""
+    result = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+    assert json.loads(result.stdout) == ["통화 미확인", "XCG · 미확인 통화", "미국 달러 (USD)", "통화 미확인"]
