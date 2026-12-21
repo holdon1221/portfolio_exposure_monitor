@@ -644,7 +644,16 @@ def test_regression_out_of_range_contracts_never_reach_aggregation():
                  Position("pos:w", K("swap", "OKX", "BTC-USD-SWAP2"), D("1E+10"), "BTC", D(100_000),
                           extra={"instType": "SWAP", "spec": wide})]
     result = value_account(fetch(positions), usd, classify, compose)
-    assert {"pos:h", "pos:w"} <= set(result.unvalued)
+    tiny = {"ctVal": "1E-1000030", "ctMult": "1", "ctValCcy": "USD", "ctType": "inverse", "settleCcy": "BTC"}
+    positions.append(Position("pos:t", K("swap", "OKX", "BTC-USD-SWAP3"), D(1), "BTC", D(100_000),
+                              extra={"instType": "SWAP", "spec": tiny}))
+    result = value_account(fetch(positions), usd, classify, compose)
+    assert {"pos:h", "pos:w", "pos:t"} <= set(result.unvalued)
+    spec = {"ctVal": "100", "ctMult": "1", "ctValCcy": "USD", "ctType": "inverse", "settleCcy": "BTC"}
+    odd = Position("pos:o", K("swap", "OKX", "BTC-USD-SWAP4"), D(1), {"x": 1}, D(100_000), margin=D("0.01"),
+                   extra={"instType": "SWAP", "spec": spec, "mgnMode": "isolated"})
+    row = value_account(fetch([odd]), usd, classify, compose).derivatives[0]
+    assert row["notional_krw"] == D(150_000) and row["margin_currency"] == "BTC" and row["margin_krw"] is None
     agg = aggregate(result.leaves, D(10), True, result.unvalued, result.derivatives)
     assert agg["futures_gross"] is None and agg["totals"]["gross"] == 0
 

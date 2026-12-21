@@ -206,6 +206,7 @@ async def guarded_fetch(account_id: str, timeout: float, fetch: Callable[[dateti
 
 
 MAX_CONTRACT_VALUE = Decimal(10) ** 12
+MIN_CONTRACT_VALUE = Decimal(10) ** -12
 
 
 def valid_swap_spec(spec: dict | None) -> bool:
@@ -215,6 +216,6 @@ def valid_swap_spec(spec: dict | None) -> bool:
     if not (isinstance(currency, str) and currency):
         return False
     try:
-        return all(0 < num(spec.get(k)) <= MAX_CONTRACT_VALUE for k in ("ctVal", "ctMult"))
+        return all(MIN_CONTRACT_VALUE <= num(spec.get(k)) <= MAX_CONTRACT_VALUE for k in ("ctVal", "ctMult"))
     except ParseError:
         return False
