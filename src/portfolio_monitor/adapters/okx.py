@@ -49,6 +49,7 @@ TIMEOUT_CODES = {"50004"}
 VALUATION_CCY = "USDT"
 DERIVATIVES = {"SWAP", "FUTURES", "OPTION"}
 SPEC_TTL = timedelta(hours=24)
+SPEC_MISS_RETRY = timedelta(minutes=5)
 SPEC_FIELDS = ("ctVal", "ctMult", "ctValCcy", "ctType", "settleCcy", "uly", "instFamily")
 REL_TOLERANCE = Decimal("0.0005")
 ABS_TOLERANCE = Decimal("1")
@@ -98,6 +99,8 @@ class OkxAdapter:
         self.public_spacing = PUBLIC_SPACING
         self.clock = clock
         self._specs: dict[str, tuple[datetime, dict[str, dict]]] = {}
+        self._spec_missing = False
+        self._miss_refresh: datetime | None = None
         self._spec_task: asyncio.Task | None = None
 
     def sign(self, timestamp: str, method: str, request_path: str, body: str = "") -> str:
@@ -152,7 +155,11 @@ class OkxAdapter:
 
     def _refresh_specs(self) -> None:
         cached = self._specs.get("SWAP")
-        if (not cached or self.clock() - cached[0] >= SPEC_TTL) and (self._spec_task is None or self._spec_task.done()):
+        now = self.clock()
+        retry = self._spec_missing and (self._miss_refresh is None or now - self._miss_refresh >= SPEC_MISS_RETRY)
+        if (not cached or now - cached[0] >= SPEC_TTL or retry) and (self._spec_task is None or self._spec_task.done()):
+            if retry:
+                self._miss_refresh, self._spec_missing = now, False
             self._spec_task = asyncio.create_task(self._load_swap_specs())
             self._spec_task.add_done_callback(lambda task: task.cancelled() or task.exception())
 
@@ -188,6 +195,8 @@ class OkxAdapter:
                 if catalog is None and failure is None:
                     catalog, failure = self._swap_specs()
                 spec = (catalog or {}).get(p["instId"])
+                if failure is None and spec is None:
+                    self._spec_missing = True
                 if failure is not None:
                     spec = {"unavailable": failure}
                 elif not valid_swap_spec(spec):

@@ -361,6 +361,25 @@ def test_expired_specs_are_not_used_when_the_refresh_returns_nothing():
     assert next(p for p in fetch.positions if p.position_key == "pos:1").extra["spec"]["unavailable"]
 
 
+def test_a_newly_listed_swap_triggers_a_bounded_catalog_refresh():
+    clock = {"now": NOW}
+    rec = Recorder()
+    without = json.loads(json.dumps(INSTRUMENTS["SWAP"]))
+    without["data"] = [i for i in without["data"] if i["instId"] != "BTC-USDT-SWAP"]
+    rec.overrides["/api/v5/public/instruments"] = lambda r: httpx.Response(
+        200, json=without if r.url.params["instType"] == "SWAP" else INSTRUMENTS[r.url.params["instType"]])
+    adapter = make(rec, clock=lambda: clock["now"])
+    assert next(p for p in run(adapter).positions if p.position_key == "pos:1").extra["spec"]["unavailable"]
+    del rec.overrides["/api/v5/public/instruments"]
+    clock["now"] = NOW + timedelta(hours=1)
+    fetch = run(adapter, now=lambda: clock["now"])
+    assert next(p for p in fetch.positions if p.position_key == "pos:1").extra["spec"]["ctType"] == "linear"
+    calls = sum(1 for r in rec.requests if r.url.path == "/api/v5/public/instruments")
+    clock["now"] += timedelta(minutes=1)
+    run(adapter, now=lambda: clock["now"])
+    assert sum(1 for r in rec.requests if r.url.path == "/api/v5/public/instruments") == calls
+
+
 def test_margin_leg_keeps_position_and_liability_currency():
     fetch = run(make(Recorder()))
     leg = next(p for p in fetch.positions if p.position_key == "pos:6")
