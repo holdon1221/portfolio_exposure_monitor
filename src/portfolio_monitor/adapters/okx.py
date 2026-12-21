@@ -96,7 +96,7 @@ def _reported_quantity(p: dict) -> Decimal | None:
     side = p.get("posSide") or "net"
     if side == "net":
         return pos
-    return abs(pos) if side == "long" else -abs(pos) if side == "short" else None
+    return pos.copy_abs() if side == "long" else pos.copy_abs().copy_negate() if side == "short" else None
 
 
 class OkxAdapter:
@@ -321,9 +321,9 @@ class OkxAdapter:
         if side == "net":
             qty = pos
         elif side == "long":
-            qty = abs(pos)
+            qty = pos.copy_abs()
         elif side == "short":
-            qty = -abs(pos)
+            qty = pos.copy_abs().copy_negate()
         else:
             raise ParseError("bad_pos_side")
         inst_type = p["instType"]
