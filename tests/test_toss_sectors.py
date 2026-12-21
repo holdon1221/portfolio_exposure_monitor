@@ -221,7 +221,7 @@ def test_independent_toss_paths_conflict_and_lineages_walk_up():
     assert rows == {} and problems == {key: "conflicting_toss_sectors"}
     rows, problems = toss_rows(taxonomy, sectors, {("US", "NVDA"): {"2", "5"}}, {"IT/AI": "Enterprise Applications"},
                                [key], NOW)
-    assert problems == {key: "unmapped_toss_sector"}
+    assert rows[key]["sub_industry"] == "Enterprise Applications" and problems == {}
 
 
 def test_isin_map_is_point_in_time_and_ambiguity_deactivates(tmp_path):

@@ -192,12 +192,10 @@ def toss_rows(taxonomy: Taxonomy, sectors: dict, members: dict, mapping: dict, h
         if not paths:
             problems[key] = "not_in_toss_sectors"
             continue
-        if unknown:
-            problems[key] = "unmapped_toss_sector"
-        elif len(targets) > 1:
+        if len(targets) > 1:
             problems[key] = "conflicting_toss_sectors"
         elif not targets:
-            problems[key] = "toss_sector_outside_taxonomy"
+            problems[key] = "unmapped_toss_sector" if unknown else "toss_sector_outside_taxonomy"
         else:
             rows[key] = classification_row(taxonomy, EQUITY, "toss", now, Decimal("0.8"), targets.pop(),
                                            evidence={"toss_sectors": paths})
