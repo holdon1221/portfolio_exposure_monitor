@@ -305,6 +305,22 @@ def test_us_cash_rows_validated(rows):
     assert run(make(fake)).status is FetchStatus.PARSE_FAILED
 
 
+def test_regression_krw_alias_rows_are_not_counted_twice():
+    from portfolio_monitor.models import CURRENCIES, configure_currencies
+    saved = (tuple(CURRENCIES["fiat"]), dict(CURRENCIES["aliases"]))
+    try:
+        base = run(make(Fake()))
+        configure_currencies(saved[0], {"WON": "KRW"})
+        fake = Fake()
+        rows = list(UST21120["result_list"]) + [{"crnc_code": "WON", "fx_entr": "100000", "crnc_rt": "1"}]
+        fake.overrides["ust21120"] = lambda r: httpx.Response(200, json=dict(UST21120, result_list=rows))
+        fetch = run(make(fake))
+        assert fetch.status is FetchStatus.OK and "WON" not in fetch.cash and fetch.cash == base.cash
+        assert fetch.nav_quality is base.nav_quality
+    finally:
+        configure_currencies(*saved)
+
+
 def test_http_429_is_rate_limited_and_retry_codes_documented():
     fake = Fake()
     fake.overrides["kt00001"] = lambda r: httpx.Response(429, json={"return_code": 1999, "return_msg": "x"})

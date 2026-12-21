@@ -243,7 +243,7 @@ class ScrapedAdapter:
             return None
         native = parse_amount(native_raw, "nativeEvaluationAmountRaw", units)
         fx = parse_amount(fx_raw, "fxRateRaw", krw_units())
-        if fx <= 1 or abs(native * fx - value_krw) > max(TOLERANCE, abs(value_krw) * REL_TOLERANCE):
+        if fx <= 0 or fx == 1 or abs(native * fx - value_krw) > max(TOLERANCE, abs(value_krw) * REL_TOLERANCE):
             return None
         return native
 

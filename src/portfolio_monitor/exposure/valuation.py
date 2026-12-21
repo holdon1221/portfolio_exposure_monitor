@@ -123,11 +123,18 @@ def _add_currency(result: AccountValuation, code: str, kind: str, native: Decima
                   peg: str | None = None, ckind: str | None = None) -> None:
     row = result.currencies.setdefault(f"{code}|{kind}", {"currency": code, "kind": kind, "peg": peg,
                                                           "iso": fiat_code(code), "currency_kind": ckind,
-                                                          "native": Decimal(0), "krw": Decimal(0)})
+                                                          "native": None, "krw": None, "native_partial": False,
+                                                          "krw_partial": False})
     if krw is None or (native is None or ckind is None) and kind != "unattributed":
         result.currency_complete = False
-    row["krw"] = None if krw is None or row["krw"] is None else row["krw"] + krw
-    row["native"] = None if native is None or row["native"] is None else row["native"] + native
+    add_known(row, "krw", krw)
+    add_known(row, "native", native if kind != "unattributed" else Decimal(0))
+
+
+def add_known(row: dict, name: str, value: Decimal | None, partial: bool = False) -> None:
+    if value is not None:
+        row[name] = value if row[name] is None else row[name] + value
+    row[f"{name}_partial"] = row.get(f"{name}_partial", False) or partial or value is None
 
 
 def _code_kind(code: str, classify, typed: bool) -> tuple[str, str | None, str | None]:
