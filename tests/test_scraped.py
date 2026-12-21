@@ -288,7 +288,14 @@ def test_regression_scraped_rows_apply_configured_aliases():
         holdings = json.loads(json.dumps(plain))
         for h in holdings["holdings"]:
             h["currency"] = {"USD": "USX", "KRW": "WON"}.get(h.get("currency"), h.get("currency"))
+            if h["currency"] == "USX":
+                for field in ("nativeEvaluationAmountRaw", "currentPriceRaw"):
+                    if h.get(field):
+                        h[field] = f"{h[field]} USX"
         aliased = run(make(fake_call(holdings=holdings)))
+        assert aliased.status is base.status
+        assert {p.position_key: (p.currency, p.price, p.market_value) for p in aliased.positions} == \
+            {p.position_key: (p.currency, p.price, p.market_value) for p in base.positions}
         assert base.cash == aliased.cash and base.cash
         assert aliased.nav_quality == base.nav_quality and aliased.cash_quality == base.cash_quality
         assert {p.instrument for p in aliased.positions} >= {p.instrument for p in base.positions

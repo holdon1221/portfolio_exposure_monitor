@@ -124,7 +124,9 @@ def decimal_map(value: str | None) -> dict[str, Decimal] | None:
     return {k: Decimal(v) for k, v in json.loads(value).items()}
 
 
-DEFAULT_FIAT = ("KRW", "USD", "EUR", "JPY", "GBP", "CHF", "CNY", "HKD", "AUD", "CAD", "SGD", "NZD")
+DEFAULT_FIAT = ("KRW", "USD", "EUR", "JPY", "GBP", "CHF", "CNY", "HKD", "AUD", "CAD", "SGD", "NZD", "BRL", "TRY", "AED",
+                "PLN", "ZAR", "MXN", "ARS", "IDR", "VND", "PHP", "THB", "INR", "CZK", "RON", "HUF", "SEK", "NOK", "DKK",
+                "UAH")
 CURRENCIES: dict = {"fiat": frozenset(DEFAULT_FIAT), "aliases": {}}
 
 
