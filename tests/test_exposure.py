@@ -686,6 +686,19 @@ def test_regression_inexact_revalued_nav_makes_leverage_approximate():
     assert reported.nav_inputs_exact is True
 
 
+def test_regression_missing_cross_check_rate_keeps_swap_quality():
+    spec = {"ctVal": "1", "ctMult": "1", "ctValCcy": "ETH", "ctType": "linear", "settleCcy": "USDT"}
+    swap = Position("pos:u", K("swap", "OKX", "ETH-USDT-SWAP"), D(2), "USDT", D(4000),
+                    extra={"instType": "SWAP", "spec": spec, "notionalUsd": "8000"})
+    result = value_account(fetch([swap], equity={"KRW": D(14_000_000)}), Market({}, {"KRW": ONE, "USDT": D(1400)}),
+                           classify, compose)
+    assert "notional_unchecked:pos:u" in result.flags
+    swap_leaves = [leaf for leaf in result.leaves if leaf.path == ("ETH-USDT-SWAP",)]
+    assert [leaf.quality for leaf in swap_leaves] == ["exact"]
+    agg = aggregate(swap_leaves, D(14_000_000), True, result.unvalued, result.derivatives)
+    assert agg["effective_leverage"] == D("0.8") and agg["effective_leverage_complete"] is True
+
+
 def test_regression_swap_price_keys_follow_the_contract_currencies():
     from portfolio_monitor.models import AccountFetch as F, FetchStatus as S
     from portfolio_monitor.snapshot import _price_keys
