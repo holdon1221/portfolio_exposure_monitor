@@ -1077,3 +1077,18 @@ def test_regression_quote_currency_identity_and_converted_native_amounts():
                            classify, compose)
     assert priced.currencies["EUR|security"]["native"] == D(875)
     assert priced.currencies["EUR|security"]["krw"] == D(1_400_000)
+    provider = Position("btc", BTC, D("0.01"), "ZZZ", None, D(500))
+    zzz = value_account(fetch([provider], cash={"KRW": D(0)}), Market({}, {"KRW": ONE, "ZZZ": D(2)}), Classifier({}),
+                        compose)
+    assert zzz.currencies["ZZZ|security"]["currency_kind"] is None and not zzz.currency_complete
+    from portfolio_monitor.models import CURRENCIES, configure_currencies
+    saved = (tuple(CURRENCIES["fiat"]), dict(CURRENCIES["aliases"]))
+    try:
+        configure_currencies(saved[0], {"EUX": "EUR"})
+        eux = Position("x", aapl, D(10), "EUX", None, None)
+        alias = value_account(fetch([eux], cash={"KRW": D(0)}),
+                              Market({aapl: Quote(D(100), "USD", "live")}, {"KRW": ONE, "USD": D(1400), "EUX": D(1600)}),
+                              classify, compose)
+        assert alias.currencies["EUR|security"]["native"] == D(875)
+    finally:
+        configure_currencies(*saved)
