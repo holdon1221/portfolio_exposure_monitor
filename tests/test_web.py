@@ -68,6 +68,28 @@ def test_scripts_parse():
         subprocess.run(["node", "--check", str(WEB / name)], check=True)
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_status_only_auth_responses_cancel_without_waiting():
+    script = (WEB / "app.js").read_text().split("async function api(", 1)[0] + """
+let canceled = 0;
+globalThis.fetch = async (path) => path === "/data" ? Response.json({ value: 42 }) :
+  new Response(new ReadableStream({
+    cancel() {
+      canceled += 1;
+      return new Promise(() => {});
+    }
+  }), { status: path === "/v1/login" ? 401 : 200 });
+(async () => {
+  const login = await timedFetch("/v1/login", {}, 500, null, false);
+  const logout = await timedFetch("/v1/logout", {}, 500, null, false);
+  const data = await timedFetch("/data", {}, 500);
+  console.log(JSON.stringify([login.response.status, logout.response.status, canceled, data.body.value]));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    out = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True, timeout=5)
+    assert json.loads(out.stdout) == [401, 200, 2, 42]
+
+
 def test_korean_labels_cover_taxonomy_and_load_before_app():
     taxonomy = json.loads((WEB.parent / "classification/taxonomy.json").read_text())
     names = set()
