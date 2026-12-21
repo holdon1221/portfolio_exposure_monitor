@@ -15,7 +15,7 @@ from portfolio_monitor.market.book import QuoteBook
 from portfolio_monitor.models import InstrumentKey, iso, parse_iso
 from portfolio_monitor.storage import repo
 
-CALCULATION_VERSION = "calc-2026.2"
+CALCULATION_VERSION = "calc-2026.3"
 QUALITY_ORDER = ("exact", "proxy", "stale")
 
 
@@ -34,10 +34,11 @@ def _price_keys(fetches) -> list[InstrumentKey]:
     for fetch in fetches:
         for p in fetch.positions:
             keys.add(p.instrument)
-            if p.extra.get("instType") == "OPTION":
-                spec = p.extra.get("spec") or {}
-                family = str(spec.get("instFamily") or spec.get("uly") or p.instrument.symbol)
-                keys.add(InstrumentKey("asset", "CRYPTO", family.split("-")[0]))
+            if p.instrument.kind == "swap":
+                spec = p.extra.get("spec") if isinstance(p.extra.get("spec"), dict) else {}
+                for code in (p.currency, spec.get("settleCcy"), spec.get("ctValCcy")):
+                    if isinstance(code, str) and code:
+                        keys.add(InstrumentKey("asset", "CRYPTO", code))
     return sorted(keys, key=lambda k: (k.kind, k.venue, k.symbol))
 
 
@@ -108,7 +109,9 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
     complete = ratios_defined and nav_quality == "exact"
     leaves = [leaf for v in valuations.values() for leaf in v.leaves]
     unvalued = [f"{a}:{u}" for a, v in valuations.items() for u in v.unvalued]
-    portfolio = aggregate(leaves, nav, ratios_defined, unvalued)
+    derivatives = [{**d, "account": a} for a, v in valuations.items() for d in v.derivatives]
+    inputs_exact = all(v.nav_inputs_exact for v in valuations.values())
+    portfolio = aggregate(leaves, nav, ratios_defined, unvalued, derivatives, complete and inputs_exact, not missing)
     portfolio["accounts"] = states
     portfolio["unvalued"] = unvalued
     portfolio["nav_complete"] = complete
@@ -121,7 +124,9 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
             continue
         v = valuations[account_id]
         own_complete = v.nav_krw is not None and state["nav_quality"] != "indeterminate"
-        exposures[account_id] = aggregate(v.leaves, v.nav_krw, own_complete, v.unvalued)
+        exposures[account_id] = aggregate(v.leaves, v.nav_krw, own_complete, v.unvalued, v.derivatives,
+                                          state["nav_quality"] == "exact" and state["status"] == "fresh"
+                                          and v.nav_inputs_exact)
         exposures[account_id]["status"] = state["status"]
     stale_sources = sorted([f"account:{a}" for a, s in states.items() if s["status"] == "stale"] + stale_quotes)
     t = portfolio["totals"]

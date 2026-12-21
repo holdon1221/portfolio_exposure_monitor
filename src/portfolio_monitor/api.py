@@ -111,7 +111,7 @@ def _envelope(row: sqlite3.Row) -> dict:
     return {"as_of": row["minute"], "retrieved_at": row["computed_at"], "revision": row["revision"],
             "revision_kind": row["kind"], "quality": row["nav_quality"], "completeness": row["completeness"],
             "missing_accounts": json.loads(row["missing_accounts"]),
-            "stale_sources": json.loads(row["stale_sources"])}
+            "stale_sources": json.loads(row["stale_sources"]), "calculation_version": row["calculation_version"]}
 
 
 def _payload(conn: sqlite3.Connection, snapshot_id: int, account: str, budget: list[int] | None = None) -> dict:
@@ -132,6 +132,14 @@ def _shares(payload: dict, buckets: dict) -> tuple[dict, dict]:
     return shares, {"nav": nav, "nav_ratios_defined": defined, "gross": total,
                     "bucket_gross_sum": sum(grosses.values(), Decimal(0)),
                     "share_sum_pct": sum(shares.values(), Decimal(0)) if total else None}
+
+
+def _position_row(r: sqlite3.Row) -> dict:
+    row = dict(r)
+    extra = json.loads(row.pop("extra") or "{}")
+    if extra.get("quantity_reported") is False:
+        row["quantity"] = None
+    return row
 
 
 def _common(conn: sqlite3.Connection) -> dict:
@@ -265,6 +273,12 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         cash_total = None if any(v is None for v in parts) else sum((Decimal(str(v)) for v in parts), Decimal(0))
         return jsonable({**_envelope(row), "totals": {f: row[f] for f in TOTAL_FIELDS}, "cash_total": cash_total,
                          "totals_pct": {"gross": payload["totals"]["gross_pct"], "net": payload["totals"]["net_pct"]},
+                         "effective_leverage": payload.get("effective_leverage"),
+                         "effective_leverage_complete": payload.get("effective_leverage_complete"),
+                         "futures_gross": payload.get("futures_gross"),
+                         "futures_complete": payload.get("futures_complete"),
+                         "exposure_complete": payload.get("exposure_complete"),
+                         "derivatives": payload.get("derivatives", []),
                          "cash_equivalents": payload["totals"].get("cash_equivalents"),
                          "etf_internal": {"cash": payload["totals"].get("etf_cash"),
                                           "unitemized": payload["totals"].get("etf_unitemized")},
@@ -286,7 +300,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         points = [{"as_of": r["minute"], "retrieved_at": r["computed_at"], "revision": r["revision"],
                    "revision_kind": r["kind"], "quality": r["nav_quality"], "completeness": r["completeness"],
                    "missing_accounts": json.loads(r["missing_accounts"]),
-                   "stale_sources": json.loads(r["stale_sources"]),
+                   "stale_sources": json.loads(r["stale_sources"]), "calculation_version": r["calculation_version"],
                    **{f: r[f] for f in ("nav_krw", "usd_krw", "gross", "net", "long", "short")}} for r in rows]
         enabled = conn.execute("SELECT COUNT(*) AS n FROM accounts WHERE enabled = 1").fetchone()["n"]
         with_flows = conn.execute("""SELECT COUNT(DISTINCT account_id) AS n FROM cash_flows WHERE occurred_at >= ?
@@ -356,6 +370,9 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                          "measure": measure, "denominators": denominators,
                          "status": payload.get("status"), "totals": payload.get("totals"),
                          "coverage": payload.get("coverage"), "ratios_defined": payload.get("ratios_defined"),
+                         "effective_leverage": payload.get("effective_leverage"),
+                         "effective_leverage_complete": payload.get("effective_leverage_complete"),
+                         "derivatives": payload.get("derivatives", []),
                          "buckets": [{"key": k, "value": v[measure], **v, "share_of_gross_pct": shares[k]}
                                      for k, v in ordered]})
 
@@ -409,13 +426,13 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
             raise HTTPException(404, "no successful fetch for this account")
         snap = conn.execute("SELECT * FROM account_snapshots WHERE run_id = ?", (run["run_id"],)).fetchone()
         rows = conn.execute("""SELECT p.position_key, i.kind, i.venue, i.symbol, i.name, p.quantity, p.currency,
-                                 p.price, p.market_value, p.notional FROM position_snapshots p
+                                 p.price, p.market_value, p.notional, p.extra FROM position_snapshots p
                                JOIN instruments i USING (instrument_id) WHERE p.run_id = ? ORDER BY p.position_key
                                LIMIT ? OFFSET ?""", (run["run_id"], limit, offset)).fetchall()
         return {**_common(conn), "account_id": account_id, "positions_as_of": run["observed_at"],
                 "nav_quality": snap["nav_quality"], "cash": json.loads(snap["cash"]),
                 "cash_quality": snap["cash_quality"], "liabilities": json.loads(snap["liabilities"]),
-                "positions": [dict(r) for r in rows], "limit": limit, "offset": offset}
+                "positions": [_position_row(r) for r in rows], "limit": limit, "offset": offset}
 
     @app.get("/v1/etfs", dependencies=[Depends(user)])
     def etfs(limit: int = Query(500, ge=1, le=2000), offset: int = Query(0, ge=0, le=10 ** 6),

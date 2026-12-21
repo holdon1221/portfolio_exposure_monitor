@@ -455,3 +455,24 @@ def test_residual_alert_raised_and_resolved(env, monkeypatch):
     state["residuals"] = [{"path": "stock:US:FUND", "krw": D(10)}]
     c.snapshot(M, "timely", M + timedelta(seconds=50))
     assert conn.execute(query, (f"residual:{A1.id}",)).fetchone()[0] is not None
+
+
+def test_regression_missing_account_never_reports_complete_exposure(env):
+    conn, settings, clock = env
+    repo.record_fetch(conn, good(A1.id, 1000, clock), M, 0, clock())
+    repo.record_fetch(conn, AccountFetch(account_id=A2.id, status=FetchStatus.TIMEOUT, requested_at=clock()), M, 0,
+                      clock())
+    s = snap(conn, settings, M + timedelta(seconds=50), M + timedelta(seconds=50))
+    portfolio = s.exposures["*"]
+    assert portfolio["futures_complete"] is False and portfolio["exposure_complete"] is False
+    assert portfolio["effective_leverage"] is None and s.exposures[A2.id]["status"] == "missing"
+
+
+def test_regression_account_without_positions_is_complete(env):
+    conn, settings, clock = env
+    repo.record_fetch(conn, good(A1.id, 1000, clock), M, 0, clock())
+    repo.record_fetch(conn, good(A2.id, 0, clock), M, 0, clock())
+    s = snap(conn, settings, M + timedelta(seconds=50), M + timedelta(seconds=50))
+    portfolio = s.exposures["*"]
+    assert portfolio["futures_complete"] is True and portfolio["exposure_complete"] is True
+    assert portfolio["futures_gross"] == 0 and portfolio["effective_leverage"] == 0

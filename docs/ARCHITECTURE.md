@@ -152,7 +152,7 @@ Derivatives (OKX instrument metadata):
 - Linear (`ctValCcy` = base coin): base quantity = contracts x ctVal x ctMult; exposure = base quantity x price (quote currency) x fx(quote -> KRW). For OKX swaps and futures `ctMult` is 1; the instrument value is read, not assumed.
 - Inverse (`ctValCcy` = USD or other fiat): face value = contracts x ctVal x ctMult in that currency; exposure = face value x fx(that currency -> KRW).
 - The computed notional is reconciled with the provider's `notionalUsd` when present; a difference above 0.5 % marks the leg `estimated` and raises a data alert.
-- Options: delta-adjusted exposure = provider delta in underlying units x price x fx, kept separate from contract notional; without provider greeks the option value is `Unknown data`.
+- Only OKX perpetual swaps are supported. Options and dated futures get no contract lookup or valuation; each such position is listed as unsupported and unvalued while the rest of the account is collected. A swap with a missing or invalid contract spec is unvalued on its own.
 - Leverage settings and margin are never used as notional.
 
 ### 10.1 NAV per provider (no double counting)

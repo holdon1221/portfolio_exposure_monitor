@@ -45,7 +45,8 @@ def _ratio(amount: Decimal, nav: Decimal | None) -> Decimal | None:
     return None if nav is None or nav <= 0 else amount / nav * HUNDRED
 
 
-def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unvalued: list[str] = ()) -> dict:
+def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unvalued: list[str] = (),
+              derivatives: list[dict] = (), nav_exact: bool = True, accounts_complete: bool = True) -> dict:
     ratio_nav = nav if nav_complete else None
     risk = [leaf for leaf in leaves if leaf.classification.asset_class not in NON_RISK]
     long = sum((leaf.exposure for leaf in risk if leaf.exposure > 0), ZERO)
@@ -82,9 +83,23 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
     unclassified_equity = sum((abs(leaf.exposure) for leaf in risk if leaf.classification.asset_class == EQUITY
                                and leaf.classification.sector is None), ZERO)
     classified_abs = total_abs - unknown_abs - unclassified_equity
+    cash = sum((leaf.exposure for leaf in leaves if leaf.classification.asset_class == CASH), ZERO)
+    stablecoins = sum((leaf.exposure for leaf in leaves if leaf.classification.asset_class == STABLECOINS), ZERO)
+    equivalents = sum((leaf.exposure for leaf in leaves if leaf.classification.asset_class == CASH_EQUIVALENT), ZERO)
+    futures = [d for d in derivatives if d.get("type") == "SWAP"]
+    futures_valued = all(d.get("notional_krw") is not None for d in futures)
     return {
         "method": METHOD,
         "nav": nav,
+        "effective_leverage": (long + short) / ratio_nav if ratio_nav is not None and ratio_nav > 0 else None,
+        "effective_leverage_complete": nav_exact and not unvalued and ratio_nav is not None and ratio_nav > 0
+        and all(leaf.quality == "exact" for leaf in risk),
+        "cash_and_equivalents": cash + stablecoins + equivalents,
+        "futures_gross": sum((abs(Decimal(str(d["notional_krw"]))) for d in futures), ZERO) if futures_valued
+        else None,
+        "futures_complete": futures_valued and accounts_complete,
+        "exposure_complete": nav_complete and not unvalued,
+        "derivatives": list(derivatives),
         "ratios_defined": nav_complete,
         "totals": {
             "long": long,
@@ -97,8 +112,7 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
             "etf_cash": sum((leaf.exposure for leaf in leaves if leaf.classification.asset_class == ETF_CASH), ZERO),
             "etf_unitemized": sum((leaf.exposure for leaf in leaves
                                    if leaf.classification.asset_class == ETF_UNITEMIZED), ZERO),
-            "cash_equivalents": sum((leaf.exposure for leaf in leaves
-                                     if leaf.classification.asset_class == CASH_EQUIVALENT), ZERO),
+            "cash_equivalents": equivalents,
             "stablecoins": sum((leaf.exposure for leaf in leaves if leaf.classification.asset_class == STABLECOINS),
                                ZERO),
         },

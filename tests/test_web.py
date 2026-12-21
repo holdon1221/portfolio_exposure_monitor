@@ -99,3 +99,10 @@ console.log(JSON.stringify(out));"""
                                          "toString > 헬스케어", None]
     js = (WEB / "app.js").read_text()
     assert "ko(r.label, level)" in js and "ko(p.key, p.level)" in js
+
+
+def test_cash_and_leverage_cards_flag_partial_values():
+    js = (WEB / "app.js").read_text()
+    assert 'card("현금", amount(latest.cash_total), cashDetails(latest, amount, partialNote))' in js
+    assert "effective_leverage_complete" in js
+    assert '(latest.derivatives || []).some((d) => d.type === "SWAP")' in js
