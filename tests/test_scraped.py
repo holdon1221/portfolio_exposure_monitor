@@ -92,14 +92,14 @@ def test_isa_account_itemized():
     assert by_key["foreign_stock:AAPL:USD"].market_value == Decimal("1705.00")
     assert by_key["foreign_stock:AAPL:USD"].currency == "USD"
     assert by_key["foreign_stock:AAPL:USD"].extra["value_krw"] == Decimal("2387000")
-    assert by_key["fund:K55101BT3740:unknown"].instrument == InstrumentKey("fund", "SCRAPED", "K55101BT3740")
+    assert by_key["fund:K55101BT3740:unknown"].instrument == InstrumentKey("fund", "KR", "K55101BT3740")
     assert fetch.detail["non_holding_remainder_krw"] == Decimal("0")
     assert fetch.nav_quality is NavQuality.PROXY
 
 
 def test_pension_account_selected_separately():
     fetch = run(make(fake_call(), number=PENSION))
-    assert [(p.position_key, p.instrument.venue) for p in fetch.positions] == [("fund:K55101BT9999:unknown", "SCRAPED")]
+    assert [(p.position_key, p.instrument.venue) for p in fetch.positions] == [("fund:K55101BT9999:unknown", "KR")]
     assert fetch.equity_reported == {"KRW": Decimal("3000000")}
     assert fetch.detail["non_holding_remainder_krw"] == Decimal("0")
 
@@ -253,7 +253,7 @@ def test_regression_unreported_fund_currency_never_prices_in_krw():
     holdings["holdings"][2]["currentPriceRaw"] = "0.00002"
     fetch = run(make(fake_call(accounts=accounts, holdings=holdings)))
     fund = next(p for p in fetch.positions if p.instrument.symbol == "KABCDEFGHIJK")
-    assert fund.instrument.venue == "SCRAPED"
+    assert fund.instrument.venue == "KR"
     assert fund.currency is None and fund.price is None and fund.extra["currency_reported"] is False
     result = value_account(fetch, Market({}, {"KRW": Decimal(1), "USD": Decimal(1400)}), lambda k: None,
                            lambda k: None)
@@ -358,14 +358,16 @@ def test_regression_unconvertible_cash_and_krw_aliases_stay_visible():
                                lambda k: None)
         row = result.currencies["XCG|unknown"]
         assert row["krw"] == Decimal(10000) and row["native"] is None and not result.currency_complete
+        cash = [leaf for leaf in result.leaves if leaf.entity == "cash:XCG"]
+        assert [(leaf.classification.asset_class, leaf.exposure) for leaf in cash] == [("Cash", Decimal(10000))]
+        assert not any(leaf.classification.asset_class == "Unknown data" and leaf.entity.startswith("remainder")
+                       for leaf in result.leaves)
     finally:
         configure_currencies(*saved)
 
 
-def test_regression_scraped_funds_find_classifications_stored_under_the_old_venue():
-    from portfolio_monitor.classification.resolver import Classifier
-    from portfolio_monitor.models import InstrumentKey
-    row = {"classification_id": 1, "asset_class": "Equity", "sector": "Health Care", "industry_group": None,
-           "industry": None, "sub_industry": None, "entity": "FUND", "fund": 0}
-    classify = Classifier({("fund", "KR", "K55101BT3740"): row})
-    assert classify(InstrumentKey("fund", "SCRAPED", "K55101BT3740")).sector == "Health Care"
+def test_regression_scraped_funds_keep_their_existing_keys():
+    from portfolio_monitor.adapters.scraped import _instrument
+    assert _instrument({"category": "fund", "productCode": "K55101BT3740"})[0] == \
+        InstrumentKey("fund", "KR", "K55101BT3740")
+    assert _instrument({"category": "fund", "productCode": "ABC"})[0] == InstrumentKey("fund", "SCRAPED", "ABC")

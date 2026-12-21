@@ -173,7 +173,7 @@ function currencies(latest, rate) {
     ct.append(el("tr", {}, el("td", {}, currencyName(r.currency, r.currency_kind !== null && r.currency_kind !== undefined)
       + (r.peg ? ` · ${r.peg} 연동` : "")),
       el("td", {}, CURRENCY_KIND_KO[r.kind] || r.kind), el("td", {}, r.native === null ? "—" : `${r.native}`),
-      el("td", {}, r.excluded ? "NAV 제외(평가 불가 계좌)" : r.krw === null ? "환율 없음" : money(r.krw, rate)),
+      el("td", {}, (r.krw === null ? "환율 없음" : money(r.krw, rate)) + (r.excluded ? " · NAV 제외(평가 불가 계좌)" : "")),
       el("td", {}, pct(r.pct_nav))));
   }
   const blocks = [el("h2", {}, "통화별 자산 구성"), el("p", { class: "muted" },

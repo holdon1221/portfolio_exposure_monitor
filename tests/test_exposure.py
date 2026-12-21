@@ -1003,6 +1003,18 @@ def test_regression_currency_rows_of_excluded_accounts_stay_visible_outside_nav(
     merged, complete = merge_currencies(valuations, {"a": {"nav_krw": None, "nav_quality": "indeterminate"}})
     assert merged["XCG|fiat|excluded"]["native"] == D(50) and merged["XCG|fiat|excluded"]["krw"] is None
     assert merged["XCG|fiat|excluded"]["excluded"] is True and complete is False
+    valued = {"a": SimpleNamespace(currencies={"XCG|fiat": {**row, "krw": D(10)}}, currency_complete=False)}
+    shown, _ = merge_currencies(valued, {"a": {"nav_krw": None, "nav_quality": "indeterminate"}})
+    agg = aggregate([], D(100), True, [], currencies=shown, fx_legs=[], currency_complete=False)
+    assert agg["currencies"]["XCG|fiat|excluded"]["krw"] == D(10)
+    assert agg["currencies"]["XCG|fiat|excluded"]["pct_nav"] is None
+    from portfolio_monitor.classification.resolver import Classifier
+    usdg = value_account(fetch([Position("usdg", K("asset", "CRYPTO", "USDG"), D(5))], cash={"KRW": D(0)}),
+                         Market({}, {"KRW": ONE}), Classifier({}), compose)
+    assert usdg.currencies["USDG|stablecoin"]["peg"] == "USD" and usdg.currencies["USDG|stablecoin"]["krw"] is None
+    stock = Position("s", K("stock", "US", "AAPL"), D(1), "USD", None, None, extra={"value_krw": "1400"})
+    usd = value_account(fetch([stock], cash={"KRW": D(0)}), Market({}, {"KRW": ONE}), classify, compose)
+    assert "USD|security" in usd.currencies and "unknown|security" not in usd.currencies
     saved = (tuple(CURRENCIES["fiat"]), dict(CURRENCIES["aliases"]))
     try:
         before = currency_config_digest()

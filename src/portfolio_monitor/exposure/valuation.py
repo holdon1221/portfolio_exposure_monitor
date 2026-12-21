@@ -139,9 +139,13 @@ def _holding_currency(p: Position, market: Market, classify) -> tuple:
     value, _, currency, native, basis = _source(_valuations(p, market))
     if p.extra.get("currency_reported") is False:
         return value, None, "unknown", None, None, None
-    if p.instrument.kind == "asset" and value is not None and basis == "quantity":
+    if p.instrument.kind == "asset" and (value is not None and basis == "quantity"
+                                         or value is None and currency in (None, p.instrument.symbol)):
         kind, peg, ckind = _code_kind(p.instrument.symbol, classify, True)
-        return value, p.instrument.symbol, kind, peg, p.quantity, ckind
+        return value, p.instrument.symbol, kind, peg, p.quantity if p.extra.get("quantity_reported", True) else None, ckind
+    reported = p.currency if isinstance(p.currency, str) and p.currency else None
+    if reported is not None and reported != currency:
+        currency, native = reported, None
     return value, currency, "security", None, native, currency_kind(currency, classify, False)
 
 
@@ -259,9 +263,11 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
     cash_values = [market.to_krw(a, c) for c, a in fetch.cash.items()]
     debt_values = [None if (v := market.to_krw(a, c)) is None else -v for c, a in fetch.liabilities.items()]
     nav_positions = [p for p in fetch.positions if _in_nav(p)]
+    unconverted = {code: Decimal(str(krw)) for code, krw in (fetch.detail.get("unconverted_cash") or {}).items()}
     nav_values = [_first(_valuations(p, market)) for p in nav_positions]
-    revalued = _sum([value for value, _ in nav_values] + cash_values + debt_values)
-    provider = _sum([_first(_provider_values(p, market))[0] for p in nav_positions] + cash_values + debt_values)
+    revalued = _sum([value for value, _ in nav_values] + cash_values + debt_values + list(unconverted.values()))
+    provider = _sum([_first(_provider_values(p, market))[0] for p in nav_positions] + cash_values + debt_values
+                    + list(unconverted.values()))
     if fetch.equity_reported:
         nav = _sum([market.to_krw(a, c) for c, a in fetch.equity_reported.items()])
     else:
@@ -270,7 +276,6 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
     for currency, amount, value in zip(fetch.cash, fetch.cash.values(), cash_values):
         kind, peg, ckind = _code_kind(currency, classify, False)
         _add_currency(result, currency, kind, amount, value, peg, ckind)
-    unconverted = {code: Decimal(str(krw)) for code, krw in (fetch.detail.get("unconverted_cash") or {}).items()}
     for currency, krw in unconverted.items():
         kind, peg, ckind = _code_kind(currency, classify, False)
         _add_currency(result, currency, kind, None, krw, peg, ckind)
@@ -284,9 +289,8 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
         _add_currency(result, code or "unknown", kind, native, value, peg, ckind)
     if fetch.detail.get("cash_currency_reported") is False:
         result.currency_complete = False
-    listed = revalued + sum(unconverted.values(), Decimal(0)) if revalued is not None else None
-    if nav is not None and listed is not None and nav != listed:
-        _add_currency(result, "unattributed", "unattributed", None, nav - listed)
+    if nav is not None and revalued is not None and nav != revalued:
+        _add_currency(result, "unattributed", "unattributed", None, nav - revalued)
     elif nav is None or revalued is None:
         result.currency_complete = False
     result.nav_inputs_exact = bool(fetch.equity_reported) or all(q == "exact" for _, q in nav_values)
@@ -296,6 +300,9 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
             continue
         entity = f"cash:{currency}"
         result.leaves.append(Leaf(account, entity, Classification(CASH, entity=entity), value, "exact", (entity,)))
+    for currency, krw in unconverted.items():
+        entity = f"cash:{currency}"
+        result.leaves.append(Leaf(account, entity, Classification(CASH, entity=entity), krw, "exact", (entity,)))
     for p in fetch.positions:
         if p.extra.get("balance_reflected") or p.extra.get("wallet") == "trading_upl":
             continue

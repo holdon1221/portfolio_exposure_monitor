@@ -29,6 +29,7 @@ QUANTITY_UNITS = ("주", "좌")
 KR_CODE_RE = re.compile(r"A?([0-9A-Z]{6})")
 US_CODE_RE = re.compile(r"[A-Z][A-Z0-9.\-]{0,11}")
 CURRENCY_RE = re.compile(r"[A-Z0-9]{2,10}")
+FUND_CODE_RE = re.compile(r"[A-Z0-9]{8,12}")
 TOLERANCE = Decimal("1000")
 REL_TOLERANCE = Decimal("0.0005")
 BRIDGE_TIMEOUT = 150.0
@@ -83,7 +84,7 @@ def _instrument(holding: dict) -> tuple[InstrumentKey, str]:
     if category == "foreign_stock" and currency == "USD" and US_CODE_RE.fullmatch(code):
         return InstrumentKey("stock", "US", code), currency
     if category in ("fund", "retirement", "financial_product") and code:
-        return InstrumentKey("fund", "SCRAPED", code), currency
+        return InstrumentKey("fund", "KR" if FUND_CODE_RE.fullmatch(code) else "SCRAPED", code), currency
     name = str(holding.get("productName") or "")
     if not code and not name:
         raise ParseError("unidentified_item")
