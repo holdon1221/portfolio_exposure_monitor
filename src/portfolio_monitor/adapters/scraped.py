@@ -9,6 +9,7 @@ from decimal import Decimal
 from portfolio_monitor.adapters.common import ParseError, ProviderError, num
 from portfolio_monitor.adapters.mcp_bridge import bridge_call
 from portfolio_monitor.models import (
+    CURRENCIES,
     fiat_code,
     AccountFetch,
     CashQuality,
@@ -59,9 +60,13 @@ def digits(value) -> str:
     return re.sub(r"\D", "", str(value or ""))
 
 
+def krw_units() -> tuple[str, ...]:
+    return KRW_UNITS + tuple(alias for alias, iso in CURRENCIES["aliases"].items() if iso == "KRW")
+
+
 def _units(holding: dict, currency: str) -> tuple[str, ...]:
     if currency == "KRW":
-        return KRW_UNITS + tuple({str(holding.get("currency") or "KRW").strip().upper()} - set(KRW_UNITS))
+        return tuple(dict.fromkeys(krw_units() + (str(holding.get("currency") or "KRW").strip().upper(),)))
     return tuple(dict.fromkeys((str(holding.get("currency") or currency).strip().upper(), currency)))
 
 
@@ -127,9 +132,10 @@ class ScrapedAdapter:
             raise ProviderError("broker_mismatch")
 
     def _build(self, account: dict, items: list[dict], requested_at, received_at) -> AccountFetch:
-        total = parse_amount(account.get("totalAssetRaw"), "totalAssetRaw", KRW_UNITS)
+        total = parse_amount(account.get("totalAssetRaw"), "totalAssetRaw", krw_units())
         foreign_ok = True
         cash: dict[str, Decimal] = {}
+        unconverted: dict[str, Decimal] = {}
         positions: list[Position] = []
         cash_reported = True
         unreported_cash = Decimal(0)
@@ -139,7 +145,7 @@ class ScrapedAdapter:
             category = holding.get("category")
             if category not in CATEGORIES:
                 raise ParseError("unexpected_item")
-            value = parse_amount(holding.get("evaluationAmountRaw"), "evaluationAmountRaw", KRW_UNITS)
+            value = parse_amount(holding.get("evaluationAmountRaw"), "evaluationAmountRaw", krw_units())
             itemized += value
             currency = str(holding.get("currency") or "KRW").strip().upper()
             currency = fiat_code(currency) or currency
@@ -156,6 +162,8 @@ class ScrapedAdapter:
             if category == "cash":
                 if native is not None and not ambiguous:
                     cash[currency] = cash.get(currency, Decimal(0)) + native
+                elif not ambiguous:
+                    unconverted[currency] = unconverted.get(currency, Decimal(0)) + value
                 raw_items.append({"category": category, "currency": currency, "value_krw": str(value)})
                 continue
             instrument, currency = _instrument(holding)
@@ -215,6 +223,7 @@ class ScrapedAdapter:
             raw=[RawResponse(f"mcp:{self.broker}", {"total": str(total), "items": raw_items})],
             detail={
                 "cash_currency_reported": cash_reported,
+                "unconverted_cash": {code: str(krw) for code, krw in unconverted.items()},
                 "reconciliation": checks,
                 "non_holding_remainder_krw": remainder,
                 "nav_rule_confirmed": self.nav_confirmed,
@@ -232,7 +241,7 @@ class ScrapedAdapter:
         if native_raw in (None, "") or fx_raw in (None, ""):
             return None
         native = parse_amount(native_raw, "nativeEvaluationAmountRaw", units)
-        fx = parse_amount(fx_raw, "fxRateRaw", KRW_UNITS)
+        fx = parse_amount(fx_raw, "fxRateRaw", krw_units())
         if fx <= 1 or abs(native * fx - value_krw) > max(TOLERANCE, abs(value_krw) * REL_TOLERANCE):
             return None
         return native
