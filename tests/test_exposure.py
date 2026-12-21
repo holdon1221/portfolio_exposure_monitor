@@ -1061,3 +1061,19 @@ def test_regression_stored_alias_currencies_and_merged_unattributed_rows():
                                  {"a": {"nav_krw": D(100), "nav_quality": "exact"}})
     assert merged["unattributed|unattributed"]["native"] is None
     assert merged["unattributed|unattributed"]["native_partial"] is False
+
+
+def test_regression_quote_currency_identity_and_converted_native_amounts():
+    from portfolio_monitor.classification.resolver import Classifier
+    btc = Position("btc", BTC, D("0.01"), "BTC")
+    result = value_account(fetch([btc], cash={"KRW": D(0)}), Market({BTC: Quote(D(100_000), "USDT", "live")},
+                                                                     {"KRW": ONE}), Classifier({}), compose)
+    row = result.currencies["USDT|security"]
+    assert (row["currency_kind"], row["peg"], row["native"]) == ("stablecoin", "USD", D(1000))
+    aapl = K("stock", "US", "AAPL")
+    eur = Position("e", aapl, D(10), "EUR", None, None)
+    priced = value_account(fetch([eur], cash={"KRW": D(0)}),
+                           Market({aapl: Quote(D(100), "USD", "live")}, {"KRW": ONE, "USD": D(1400), "EUR": D(1600)}),
+                           classify, compose)
+    assert priced.currencies["EUR|security"]["native"] == D(875)
+    assert priced.currencies["EUR|security"]["krw"] == D(1_400_000)
