@@ -341,6 +341,37 @@ def test_regression_scraped_rows_apply_configured_aliases():
         configure_currencies(*saved)
 
 
+@pytest.mark.parametrize("code", ["KRW", "WON"])
+def test_scraped_krw_rejects_contradictory_native_amount_or_rate(code):
+    from portfolio_monitor.classification.resolver import Classifier
+    from portfolio_monitor.exposure.valuation import Market, value_account
+    from portfolio_monitor.models import CURRENCIES, configure_currencies
+
+    saved = (tuple(CURRENCIES["fiat"]), dict(CURRENCIES["aliases"]))
+    configure_currencies(saved[0], {"WON": "KRW"})
+    try:
+        adapter = make(fake_call())
+        values = {"currency": code, "evaluationAmountRaw": "140000", "nativeEvaluationAmountRaw": "100",
+                  "fxRateRaw": "1400"}
+        items = [{"category": "cash", **values},
+                 {"category": "fund", "productCode": "SYNTHFUND", "quantityRaw": "1", **values}]
+        for fx in ["1400", "1"]:
+            for item in items:
+                item["fxRateRaw"] = fx
+            fetch = adapter._build({"totalAssetRaw": "280000"}, items, NOW, NOW)
+            assert fetch.cash == {} and fetch.cash_quality is CashQuality.MISSING
+            assert not fetch.detail["reconciliation"]["foreign_values_in_krw"]
+            result = value_account(fetch, Market({}, {"KRW": Decimal(1)}), Classifier({}), lambda k: None)
+            assert {key: (row["native"], row["krw"]) for key, row in result.currencies.items()} == {
+                f"{code}|fiat": (None, Decimal(140000)),
+                f"{code}|security": (None, Decimal(140000)),
+            }
+            assert result.nav_krw == Decimal(280000) and result.nav_quality == "indeterminate"
+            assert not result.currency_complete
+    finally:
+        configure_currencies(*saved)
+
+
 def test_regression_unconvertible_cash_and_krw_aliases_stay_visible():
     from portfolio_monitor.classification.resolver import Classifier
     from portfolio_monitor.exposure.valuation import Market, value_account

@@ -152,22 +152,23 @@ class ScrapedAdapter:
             reported = str(holding.get("currency") or "").strip().upper()
             currency = reported or "KRW"
             canonical = fiat_code(currency) or currency
-            native, reconciled = (value, True) if canonical == "KRW" else self._native(holding, value, currency)
             fx_fields = any(holding.get(f) not in (None, "") for f in ("nativeEvaluationAmountRaw", "fxRateRaw"))
-            ambiguous = not reported and fx_fields
-            if not reconciled or ambiguous:
-                foreign_ok = False
+            if reported:
+                native, reconciled = self._native(holding, value, currency, canonical == "KRW")
+            else:
+                native, reconciled = (None, False) if fx_fields else (value, True)
+            foreign_ok &= reconciled
             if category == "cash" and not reported:
                 cash_reported = False
                 unconverted["unknown"] = unconverted.get("unknown", Decimal(0)) + value
                 raw_items.append({"category": category, "currency": None, "value_krw": str(value)})
                 continue
             if category == "cash":
-                if native is not None and not ambiguous:
+                if native is not None:
                     cash[currency] = cash.get(currency, Decimal(0)) + native
                     cash_krw[currency] = cash_krw.get(currency, Decimal(0)) + value
                     cash_reconciled |= reconciled
-                elif not ambiguous:
+                else:
                     unconverted[currency] = unconverted.get(currency, Decimal(0)) + value
                 raw_items.append({"category": category, "currency": currency, "value_krw": str(value)})
                 continue
@@ -232,18 +233,22 @@ class ScrapedAdapter:
         )
 
     @staticmethod
-    def _native(holding: dict, value_krw: Decimal, currency: str) -> tuple[Decimal | None, bool]:
+    def _native(holding: dict, value_krw: Decimal, currency: str, krw: bool) -> tuple[Decimal | None, bool]:
         if not CURRENCY_RE.fullmatch(currency):
             raise ParseError("unexpected_item")
         native_raw, fx_raw = holding.get("nativeEvaluationAmountRaw"), holding.get("fxRateRaw")
-        if native_raw in (None, ""):
+        fx = parse_amount(fx_raw, "fxRateRaw", krw_units()) if fx_raw not in (None, "") else None
+        if krw and fx not in (None, Decimal(1)):
             return None, False
+        if native_raw in (None, ""):
+            return (value_krw, True) if krw else (None, False)
         native = parse_amount(native_raw, "nativeEvaluationAmountRaw", _units(currency))
         if (native == 0) != (value_krw == 0) or native * value_krw < 0:
             return None, False
-        if fx_raw in (None, ""):
+        if krw:
+            return (native, True) if native == value_krw else (None, False)
+        if fx is None:
             return native, False
-        fx = parse_amount(fx_raw, "fxRateRaw", krw_units())
         if fx <= 0 or fx == 1 or abs(native * fx - value_krw) > max(TOLERANCE, abs(value_krw) * REL_TOLERANCE):
             return None, False
         return native, True
