@@ -40,7 +40,9 @@ async function timedFetch(path, options, ms, parent = null, parse = true) {
   const limit = deadline(ms, parent);
   try {
     const response = await fetch(path, { ...options, signal: limit.signal });
-    return { response, body: parse && response.ok ? await response.json() : null };
+    if (parse && response.ok) return { response, body: await response.json() };
+    response.body?.cancel().catch(() => {});
+    return { response, body: null };
   } finally {
     limit.done();
   }

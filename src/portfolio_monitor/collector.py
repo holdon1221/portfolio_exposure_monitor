@@ -347,6 +347,7 @@ class Collector:
             if data is not None and stamp != getattr(self, "_products_stamp", None):
                 record_products(self.conn, load_products_text(self.taxonomy, data.decode()), self.clock())
                 self._products_stamp = stamp
+            if data is not None:
                 repo.resolve_alert(self.conn, "classification:products", self.clock())
         except (OSError, ValueError, ArithmeticError, sqlite3.Error) as exc:
             repo.raise_alert(self.conn, "classification:products", "warning",
