@@ -152,8 +152,9 @@ def _holding_currency(p: Position, market: Market, classify) -> tuple:
         kind, peg, ckind = _code_kind(p.instrument.symbol, classify, True)
         return value, p.instrument.symbol, kind, peg, p.quantity if p.extra.get("quantity_reported", True) else None, ckind
     reported = p.currency if isinstance(p.currency, str) and p.currency else None
-    if p.instrument.kind != "asset" and reported is not None and reported != currency:
-        currency, native = reported, None
+    canonical = fiat_code(reported) or reported if reported is not None else None
+    if p.instrument.kind != "asset" and canonical is not None and canonical != (fiat_code(currency) or currency):
+        currency, native = canonical, None
     return value, currency, "security", None, native, currency_kind(currency, classify, False)
 
 
