@@ -134,6 +134,14 @@ def _shares(payload: dict, buckets: dict) -> tuple[dict, dict]:
                     "share_sum_pct": sum(shares.values(), Decimal(0)) if total else None}
 
 
+def _position_row(r: sqlite3.Row) -> dict:
+    row = dict(r)
+    extra = json.loads(row.pop("extra") or "{}")
+    if extra.get("quantity_reported") is False:
+        row["quantity"] = None
+    return row
+
+
 def _common(conn: sqlite3.Connection) -> dict:
     return _envelope_or_empty(
         conn.execute("SELECT * FROM portfolio_snapshots ORDER BY minute DESC, revision DESC LIMIT 1").fetchone())
@@ -418,13 +426,13 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
             raise HTTPException(404, "no successful fetch for this account")
         snap = conn.execute("SELECT * FROM account_snapshots WHERE run_id = ?", (run["run_id"],)).fetchone()
         rows = conn.execute("""SELECT p.position_key, i.kind, i.venue, i.symbol, i.name, p.quantity, p.currency,
-                                 p.price, p.market_value, p.notional FROM position_snapshots p
+                                 p.price, p.market_value, p.notional, p.extra FROM position_snapshots p
                                JOIN instruments i USING (instrument_id) WHERE p.run_id = ? ORDER BY p.position_key
                                LIMIT ? OFFSET ?""", (run["run_id"], limit, offset)).fetchall()
         return {**_common(conn), "account_id": account_id, "positions_as_of": run["observed_at"],
                 "nav_quality": snap["nav_quality"], "cash": json.loads(snap["cash"]),
                 "cash_quality": snap["cash_quality"], "liabilities": json.loads(snap["liabilities"]),
-                "positions": [dict(r) for r in rows], "limit": limit, "offset": offset}
+                "positions": [_position_row(r) for r in rows], "limit": limit, "offset": offset}
 
     @app.get("/v1/etfs", dependencies=[Depends(user)])
     def etfs(limit: int = Query(500, ge=1, le=2000), offset: int = Query(0, ge=0, le=10 ** 6),

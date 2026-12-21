@@ -172,7 +172,9 @@ def test_contract_specs_attached():
     assert by_key["pos:1"].extra["spec"]["ctValCcy"] == "BTC"
     assert by_key["pos:4"].extra["spec"]["ctType"] == "inverse"
     assert by_key["pos:4"].extra["spec"]["ctVal"] == "100"
-    assert by_key["unsupported:4:option:BTC-USD-261225-120000-C"].extra == {"instType": "OPTION", "unsupported": True}
+    option = by_key["unsupported:4:option:BTC-USD-261225-120000-C"]
+    assert option.extra == {"instType": "OPTION", "unsupported": True, "quantity_reported": True, "posId": "5"}
+    assert option.quantity == Decimal(1)
     assert by_key["pos:6"].extra["balance_reflected"] is True
     assert by_key["pos:1"].extra["balance_reflected"] is False
 
@@ -495,6 +497,33 @@ def test_regression_non_string_position_currency_is_dropped_before_persistence(t
     loaded = repo.load_fetch(conn, run_id)
     assert next(p for p in loaded.positions if p.position_key == "pos:1").currency is None
     conn.close()
+
+
+def test_regression_unsupported_rows_keep_reported_quantity_or_mark_it_missing(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from portfolio_monitor.api import create_app
+    from portfolio_monitor.auth import hash_password
+    from portfolio_monitor.storage import repo
+    from portfolio_monitor.storage.db import connect, migrate
+    positions = json.loads(json.dumps(FIXTURES["/api/v5/account/positions"]))
+    option = next(p for p in positions["data"] if p["instType"] == "OPTION")
+    option["pos"] = "abc"
+    fetch = run(make(Recorder({"/api/v5/account/positions": lambda r: httpx.Response(200, json=positions)})))
+    row = next(p for p in fetch.positions if p.extra.get("unsupported"))
+    assert fetch.status is FetchStatus.OK and row.quantity == 0 and row.extra["quantity_reported"] is False
+    db = tmp_path / "m.db"
+    conn = connect(db)
+    migrate(conn)
+    repo.register_account(conn, AccountConfig(id=ACC, provider="okx", type="exchange", label="O", secret="okx"), NOW)
+    repo.record_fetch(conn, fetch, NOW, 0, NOW)
+    conn.close()
+    client = TestClient(create_app(db, hash_password("pw-for-test"), "k" * 48), base_url="https://testserver",
+                        client=("127.0.0.1", 50000))
+    assert client.post("/v1/login", json={"password": "pw-for-test"}).status_code == 200
+    listed = client.get(f"/v1/accounts/{ACC}/positions").json()["positions"]
+    assert next(p for p in listed if p["position_key"] == row.position_key)["quantity"] is None
+    assert next(p for p in listed if p["position_key"] == "pos:1")["quantity"] is not None
 
 
 def test_regression_swap_spec_edge_cases_stay_per_position():

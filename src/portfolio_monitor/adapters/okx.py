@@ -88,6 +88,17 @@ def _code(value) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _reported_quantity(p: dict) -> Decimal | None:
+    try:
+        pos = num(p.get("pos"), "pos")
+    except ParseError:
+        return None
+    side = p.get("posSide") or "net"
+    if side == "net":
+        return pos
+    return abs(pos) if side == "long" else -abs(pos) if side == "short" else None
+
+
 class OkxAdapter:
     provider = "okx"
 
@@ -254,9 +265,12 @@ class OkxAdapter:
             if not isinstance(inst_type, str) or inst_type in DERIVATIVES and inst_type != "SWAP":
                 inst_id = p.get("instId") if isinstance(p.get("instId"), str) and p.get("instId") else f"row{index}"
                 kind = inst_type.lower() if isinstance(inst_type, str) else "unsupported"
+                qty = _reported_quantity(p)
                 positions.append(Position(f"unsupported:{index}:{kind}:{inst_id}", InstrumentKey(kind, "OKX", inst_id),
-                                          Decimal(0), extra={"instType": inst_type if isinstance(inst_type, str)
-                                                             else None, "unsupported": True}))
+                                          qty if qty is not None else Decimal(0),
+                                          extra={"instType": inst_type if isinstance(inst_type, str) else None,
+                                                 "unsupported": True, "quantity_reported": qty is not None,
+                                                 "posId": _code(p.get("posId"))}))
                 continue
             positions.append(self._position(p, specs.get(p["instId"])))
 
