@@ -55,6 +55,7 @@ class AccountValuation:
     flags: list[str] = field(default_factory=list)
     derivatives: list[dict] = field(default_factory=list)
     products: set[str] = field(default_factory=set)
+    nav_inputs_exact: bool = True
 
 
 def _crypto_key(code: str) -> InstrumentKey:
@@ -187,13 +188,15 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
     cash_values = [market.to_krw(a, c) for c, a in fetch.cash.items()]
     debt_values = [None if (v := market.to_krw(a, c)) is None else -v for c, a in fetch.liabilities.items()]
     nav_positions = [p for p in fetch.positions if _in_nav(p)]
-    revalued = _sum([_first(_valuations(p, market))[0] for p in nav_positions] + cash_values + debt_values)
+    nav_values = [_first(_valuations(p, market)) for p in nav_positions]
+    revalued = _sum([value for value, _ in nav_values] + cash_values + debt_values)
     provider = _sum([_first(_provider_values(p, market))[0] for p in nav_positions] + cash_values + debt_values)
     if fetch.equity_reported:
         nav = _sum([market.to_krw(a, c) for c, a in fetch.equity_reported.items()])
     else:
         nav = revalued
     result = AccountValuation(account, nav, fetch.nav_quality.value if nav is not None else "missing")
+    result.nav_inputs_exact = bool(fetch.equity_reported) or all(q == "exact" for _, q in nav_values)
     for currency, value in zip(fetch.cash, cash_values):
         if value is None:
             result.unvalued.append(f"cash:{currency}")

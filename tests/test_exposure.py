@@ -669,6 +669,23 @@ def test_regression_unclassified_direct_positions_keep_their_valuation_quality()
     assert agg["coverage"]["unknown_abs"] == D(100)
 
 
+def test_regression_inexact_revalued_nav_makes_leverage_approximate():
+    stock, mmf = K("stock", "XNAS", "NEWCO"), K("fund", "XKRX", "MMF1")
+    prices = {stock: Quote(D(100), "KRW", "live"), mmf: Quote(D(900), "KRW", "close")}
+
+    def classes(key):
+        return Classification(CASH_EQUIVALENT, entity="mmf") if key == mmf else Classification(EQUITY, "Health Care")
+
+    positions = [Position("pos:s", stock, D(1), "KRW", D(100)), Position("pos:m", mmf, D(1), "KRW", D(900))]
+    result = value_account(fetch(positions), Market(prices, {"KRW": ONE}), classes, compose)
+    assert result.nav_krw == D(1000) and result.nav_quality == "exact" and result.nav_inputs_exact is False
+    agg = aggregate(result.leaves, result.nav_krw, True, result.unvalued, result.derivatives,
+                    result.nav_inputs_exact)
+    assert agg["effective_leverage"] == D("0.1") and agg["effective_leverage_complete"] is False
+    reported = value_account(fetch(positions, equity={"KRW": D(1000)}), Market(prices, {"KRW": ONE}), classes, compose)
+    assert reported.nav_inputs_exact is True
+
+
 def test_regression_swap_price_keys_follow_the_contract_currencies():
     from portfolio_monitor.models import AccountFetch as F, FetchStatus as S
     from portfolio_monitor.snapshot import _price_keys
