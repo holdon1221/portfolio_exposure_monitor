@@ -206,24 +206,30 @@ class Collector:
         toss = None
         if self.toss_market is not None:
             try:
+                listings = {}
                 try:
                     isins, listings = await toss_listings(self.toss_market)
                     now = self.clock()
                     repo.save_isin_map(self.conn, isins, now)
-                    sync_listing_funds(self.conn, self.taxonomy, self.held(now), listings, now)
                     repo.resolve_alert(self.conn, "listings:toss", now)
                 except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError, sqlite3.Error) as exc:
                     repo.raise_alert(self.conn, "listings:toss", "warning",
                                      f"Toss listings refresh failed ({getattr(exc, 'code', type(exc).__name__)})",
                                      self.clock())
-                sectors, members = await toss_sectors(self.toss_market)
-                now = self.clock()
+                try:
+                    sectors, members = await toss_sectors(self.toss_market)
+                finally:
+                    now = self.clock()
+                    classified = {InstrumentKey(*key) for key in repo.latest_by_source(self.conn, "toss")}
+                    targets = set(self.held(now)) | classified
+                    if listings:
+                        known = {InstrumentKey(*key) for key in repo.classifications_at(self.conn, now, now)}
+                        sync_listing_funds(self.conn, self.taxonomy, targets | known, listings, now)
                 mapping = load_toss_mapping(self.taxonomy)
-                classified = {InstrumentKey(k, v, s) for k, v, s in repo.latest_by_source(self.conn, "toss")}
                 funds = {InstrumentKey(*key) for key, row in repo.classifications_at(self.conn, now, now).items()
                          if row["fund"]}
-                targets = sorted((set(self.held(now)) | classified) - funds, key=lambda k: (k.kind, k.venue, k.symbol))
-                rows, problems = toss_rows(self.taxonomy, sectors, members, mapping, targets, now)
+                ordered = sorted(targets - funds, key=lambda k: (k.kind, k.venue, k.symbol))
+                rows, problems = toss_rows(self.taxonomy, sectors, members, mapping, ordered, now)
                 toss = rows, problems, {k: toss_targets(sectors, members, mapping, k)[2] for k in problems}
             except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError, sqlite3.Error) as exc:
                 repo.raise_alert(self.conn, "classification:toss", "warning",

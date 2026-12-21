@@ -287,13 +287,24 @@ def test_regression_snapshot_knowledge_includes_product_revision_time(tmp_path):
     f = tmp_path / "p.toml"
     f.write_text(product("S", 'type = "single_sector"\nmultiple = "2"\nsector = "Health Care"'))
     record_products(conn, load_products(TAX, f), minute + timedelta(seconds=40))
-    boundary = minute + timedelta(seconds=50)
-    snap = compute_snapshot(conn, [account], QuoteBook(), minute, boundary, minute + timedelta(minutes=5),
+    f.write_text(f.read_text().replace('kind = "stock"', 'kind = "etf"'))
+    record_products(conn, load_products(TAX, f), minute + timedelta(seconds=45))
+    boundary = minute + timedelta(seconds=30)
+    snap = compute_snapshot(conn, [account], QuoteBook(), minute, boundary, minute + timedelta(seconds=50),
                             lambda k: None, timedelta(minutes=2), timedelta(minutes=10),
                             lambda knowledge: ProductLookup(conn, knowledge))
     assert snap.exposures["*"]["totals"]["gross"] == D(2000)
     assert any(kind == "product" for kind, _ in snap.inputs)
-    assert snap.knowledge_used >= minute + timedelta(seconds=40)
+    assert snap.knowledge_used == minute + timedelta(seconds=45)
+
+    removed = minute + timedelta(seconds=55)
+    record_products(conn, {}, removed)
+    snap = compute_snapshot(conn, [account], QuoteBook(), minute, boundary, removed,
+                            lambda k: None, timedelta(minutes=2), timedelta(minutes=10),
+                            lambda knowledge: ProductLookup(conn, knowledge))
+    assert snap.exposures["*"]["totals"]["gross"] == D(1000)
+    assert ('product', '["etf", "US", "S"]@removed#v4') in snap.inputs
+    assert snap.knowledge_used == removed
 
 
 def test_regression_collector_records_history_and_keeps_it_on_invalid_reload(tmp_path):
