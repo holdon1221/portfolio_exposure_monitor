@@ -202,6 +202,22 @@ def toss_rows(taxonomy: Taxonomy, sectors: dict, members: dict, mapping: dict, h
     return rows, problems
 
 
+def sync_listing_funds(conn: sqlite3.Connection, taxonomy: Taxonomy, held: list[InstrumentKey],
+                       listings: dict[InstrumentKey, bool | None], now: datetime) -> None:
+    source = "toss_listing"
+    previous = repo.latest_by_source(conn, source)
+    rows = {key: classification_row(taxonomy, EQUITY, source, now, Decimal(1), fund=True,
+                                    evidence={"listing": "ETF"})
+            for key in held if listings.get(key) is True}
+    retired = {}
+    for ident, row in previous.items():
+        key = InstrumentKey(*ident)
+        if row["asset_class"] != repo.REVOKED and listings.get(key) is False:
+            retired[key] = "listing_type_changed"
+    if rows or retired:
+        sync_toss(conn, rows, retired, now, taxonomy.version, source=source, enqueue=False)
+
+
 def sync_toss(conn: sqlite3.Connection, rows: dict, problems: dict, now: datetime, taxonomy_version: str,
               source: str = "toss", enqueue: bool = True, tx: bool = True, evidence: dict | None = None) -> int:
     written = 0

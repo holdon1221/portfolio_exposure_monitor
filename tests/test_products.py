@@ -219,6 +219,30 @@ def history_db(tmp_path):
     return conn
 
 
+def test_shared_etf_profile_matches_broker_stock_key_and_scales_once(tmp_path):
+    from datetime import datetime, timezone
+    from portfolio_monitor.classification.products import ProductLookup, load_products_text, record_products
+
+    now = datetime(2026, 12, 21, tzinfo=timezone.utc)
+    db = history_db(tmp_path)
+    text = product("SYN", 'type = "single_sector"\nmultiple = "-2"\nsector = "Energy"')
+    stock, etf = (K(kind, "US", "SYN") for kind in ("stock", "etf"))
+    record_products(db, load_products_text(TAX, text), now)
+    record_products(db, load_products_text(TAX, text.replace('kind = "stock"', 'kind = "etf"')), now)
+    lookup = ProductLookup(db, now)
+
+    def compose(_):
+        raise AssertionError("configured ETF must use product exposure")
+
+    assert lookup(K("stock", "XKRX", "SYN")) is None
+    for broker in ("kiwoom", "toss"):
+        leaves = expand(broker, stock, D(100), "exact", lambda k: None, compose, products=lookup).leaves
+        assert len(leaves) == 1 and leaves[0].exposure == D(-200)
+        assert leaves[0].classification.sector == "Energy"
+    assert lookup(stock) == lookup(etf) and len(lookup.used) == 1
+    db.close()
+
+
 def test_regression_product_history_resolves_the_revision_known_at_each_cutoff(tmp_path):
     import sqlite3
     from datetime import datetime, timedelta, timezone

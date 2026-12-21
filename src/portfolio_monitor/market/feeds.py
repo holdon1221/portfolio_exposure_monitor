@@ -239,10 +239,15 @@ async def toss_sectors(adapter: TossAdapter, markets=("KR", "US")) -> tuple[dict
 
 LISTING_MARKETS = {"NYSE": "US", "NASDAQ": "US", "AMEX": "US", "KOSPI": "XKRX", "KOSDAQ": "XKRX"}
 ISIN_RE = re.compile(r"[A-Z]{2}[A-Z0-9]{9}[0-9]")
+ETF_TYPES = frozenset({"ETF", "FOREIGN_ETF"})
+LISTING_TYPES = ETF_TYPES | {"STOCK", "FOREIGN_STOCK", "DEPOSITARY_RECEIPT", "INFRASTRUCTURE_FUND", "REIT",
+                             "ETN", "STOCK_WARRANTS"}
 
 
-async def toss_listings(adapter: TossAdapter) -> dict[str, tuple[str, str] | None]:
-    found: dict[str, tuple[str, str]] = {}
+async def toss_listings(adapter: TossAdapter) -> tuple[dict[str, tuple[str, str] | None],
+                                                      dict[InstrumentKey, bool | None]]:
+    found: dict[str, tuple[str, str] | None] = {}
+    funds: dict[InstrumentKey, bool | None] = {}
     for market, venue in LISTING_MARKETS.items():
         result = (await adapter.get(STOCKS_ALL, {"market": market, "status": "ACTIVE"}))["result"]
         rows = result if isinstance(result, list) else result.get("stocks") if isinstance(result, dict) else None
@@ -255,12 +260,18 @@ async def toss_listings(adapter: TossAdapter) -> dict[str, tuple[str, str] | Non
             symbol, isin = row.get("symbol"), row.get("isinCode")
             if not isinstance(symbol, str) or not pattern.fullmatch(symbol):
                 raise ParseError("listing_symbol")
+            security_type = row.get("securityType")
+            if isinstance(security_type, str) and security_type in LISTING_TYPES:
+                key = InstrumentKey("stock", venue, symbol)
+                fund = security_type in ETF_TYPES
+                if funds.setdefault(key, fund) != fund:
+                    funds[key] = None
             if isinstance(isin, str) and ISIN_RE.fullmatch(isin):
                 if isin in found and found[isin] != (venue, symbol):
                     found[isin] = None
                 elif isin not in found:
                     found[isin] = (venue, symbol)
-    return found
+    return found, funds
 
 
 def sector_path(sectors: dict, sid: str) -> str | None:
