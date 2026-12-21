@@ -611,6 +611,23 @@ def test_regression_stale_settlement_quote_and_linear_swaps_without_ctvalccy():
     assert agg["effective_leverage"] is not None and agg["effective_leverage_complete"] is False
 
 
+def test_regression_overflowing_contract_values_margin_currency_and_futures_completeness():
+    huge = {"ctVal": "1", "ctMult": "1E+999990", "ctValCcy": "ETH", "ctType": "linear", "settleCcy": "USDT"}
+    big = Position("pos:big", K("swap", "OKX", "ETH-USDT-SWAP"), D("1E+20"), "USDT", D(4000),
+                   extra={"instType": "SWAP", "spec": huge})
+    spec = {"ctVal": "1", "ctMult": "1", "ctType": "linear", "settleCcy": "USDC"}
+    usdc = Position("pos:c", K("swap", "OKX", "ETH-USDC-SWAP"), D(2), None, D(4000), margin=D(800),
+                    extra={"instType": "SWAP", "spec": spec, "mgnMode": "isolated"})
+    quoted = Market({K("asset", "CRYPTO", "USDC"): Quote(D(1), "USDT", "live")}, {"KRW": ONE, "USDT": D(1400)})
+    result = value_account(fetch([big, usdc]), quoted, classify, compose)
+    rows = {d["position"]: d for d in result.derivatives}
+    assert "pos:big" in result.unvalued and rows["pos:big"]["notional_krw"] is None
+    assert rows["pos:c"]["margin_currency"] == "USDC" and rows["pos:c"]["position_leverage"] == D(10)
+    valued = [d for d in result.derivatives if d["position"] == "pos:c"]
+    agg = aggregate(result.leaves, D(1_000_000), False, [], valued, False, True)
+    assert agg["futures_complete"] is True and agg["futures_gross"] == abs(rows["pos:c"]["notional_krw"])
+
+
 def test_regression_swap_price_keys_follow_the_contract_currencies():
     from portfolio_monitor.models import AccountFetch as F, FetchStatus as S
     from portfolio_monitor.snapshot import _price_keys

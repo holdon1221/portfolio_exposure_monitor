@@ -110,7 +110,7 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
     leaves = [leaf for v in valuations.values() for leaf in v.leaves]
     unvalued = [f"{a}:{u}" for a, v in valuations.items() for u in v.unvalued]
     derivatives = [{**d, "account": a} for a, v in valuations.items() for d in v.derivatives]
-    portfolio = aggregate(leaves, nav, ratios_defined, unvalued, derivatives, complete)
+    portfolio = aggregate(leaves, nav, ratios_defined, unvalued, derivatives, complete, not missing)
     portfolio["accounts"] = states
     portfolio["unvalued"] = unvalued
     portfolio["nav_complete"] = complete

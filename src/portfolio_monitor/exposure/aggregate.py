@@ -46,7 +46,7 @@ def _ratio(amount: Decimal, nav: Decimal | None) -> Decimal | None:
 
 
 def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unvalued: list[str] = (),
-              derivatives: list[dict] = (), nav_exact: bool = True) -> dict:
+              derivatives: list[dict] = (), nav_exact: bool = True, accounts_complete: bool = True) -> dict:
     ratio_nav = nav if nav_complete else None
     risk = [leaf for leaf in leaves if leaf.classification.asset_class not in NON_RISK]
     long = sum((leaf.exposure for leaf in risk if leaf.exposure > 0), ZERO)
@@ -97,7 +97,7 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
         "cash_and_equivalents": cash + stablecoins + equivalents,
         "futures_gross": sum((abs(Decimal(str(d["notional_krw"]))) for d in futures), ZERO) if futures_valued
         else None,
-        "futures_complete": futures_valued and nav_complete,
+        "futures_complete": futures_valued and accounts_complete,
         "exposure_complete": nav_complete and not unvalued,
         "derivatives": list(derivatives),
         "ratios_defined": nav_complete,

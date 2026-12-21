@@ -112,13 +112,16 @@ def _derivative_leaf(account: str, p: Position, market: Market,
         return None, [f"unsupported_product:{p.position_key}"]
     if not valid_swap_spec(spec):
         return None, [f"missing_contract_spec:{p.position_key}"]
-    size = p.quantity * num(spec["ctVal"], "ctVal") * num(spec["ctMult"], "ctMult")
-    if spec["ctType"] == "linear":
-        if p.price is None:
-            return None, [f"missing_mark:{p.position_key}"]
-        exposure, quality = _collateral_krw(size * p.price, spec["settleCcy"], market)
-    else:
-        exposure, quality = _collateral_krw(size, spec["ctValCcy"], market)
+    if spec["ctType"] == "linear" and p.price is None:
+        return None, [f"missing_mark:{p.position_key}"]
+    try:
+        size = p.quantity * num(spec["ctVal"], "ctVal") * num(spec["ctMult"], "ctMult")
+        if spec["ctType"] == "linear":
+            exposure, quality = _collateral_krw(size * p.price, spec["settleCcy"], market)
+        else:
+            exposure, quality = _collateral_krw(size, spec["ctValCcy"], market)
+    except ArithmeticError:
+        return None, [f"invalid_contract_value:{p.position_key}"]
     if exposure is None:
         return None, [f"missing_fx:{p.position_key}"]
     flags = []
@@ -155,15 +158,20 @@ def _derivative_row(p: Position, leaf: Leaf | None, market: Market) -> dict:
     assigned = None if cross else p.margin
     requirement = p.extra.get("imr") if p.extra.get("imr") is not None else (
         p.margin if cross and p.margin is not None else None)
-    margin = _collateral_krw(assigned, p.currency, market)[0] if assigned is not None else None
+    currency = p.currency or (p.extra.get("spec") or {}).get("settleCcy") or None
     isolated = p.extra.get("mgnMode") == "isolated"
+    try:
+        margin = _collateral_krw(assigned, currency, market)[0] if assigned is not None else None
+        leverage = abs(notional) / margin if isolated and notional is not None and margin is not None and margin > 0 \
+            else None
+    except ArithmeticError:
+        margin = leverage = None
     return {"position": p.position_key, "type": p.extra.get("instType", p.instrument.kind.upper()),
             "side": None if p.quantity == 0 else ("long" if p.quantity > 0 else "short"),
             "notional_krw": notional, "configured_leverage": p.extra.get("lever"), "margin": assigned,
-            "margin_currency": p.currency, "margin_krw": margin, "margin_mode": p.extra.get("mgnMode"),
+            "margin_currency": currency, "margin_krw": margin, "margin_mode": p.extra.get("mgnMode"),
             "initial_margin_requirement": requirement,
-            "upnl": p.upnl, "position_leverage": abs(notional) / margin
-            if isolated and notional is not None and margin is not None and margin > 0 else None}
+            "upnl": p.upnl, "position_leverage": leverage}
 
 
 def value_account(fetch: AccountFetch, market: Market, classify: Callable[[InstrumentKey], Classification | None],
