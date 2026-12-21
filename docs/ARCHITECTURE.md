@@ -27,8 +27,8 @@ Prerequisites before any live probe: the user records that each provider's terms
 
 1. Account discovery lists every real sub-account the user expects, with type (general, ISA, pension, OKX main/sub); unsupported types are reported, never dropped silently.
 2. Reconciliation: computed account NAV matches the broker screen or provider total within tolerance (KRW 1,000 or 0.05 %, whichever is larger, after price-time differences are explained). Each provider's double-counting rule (section 10.1) is confirmed on real data.
-3. Verify that token or session renewal and a service restart succeed without user action during integration testing.
-4. Record the observed polling success rate, p95 latency and any rate-limit or lockout responses.
+3. Verify that token or session renewal and a service restart succeed without user action during integration testing. Force a session expiry when the normal lifetime exceeds the integration test window.
+4. For provider acceptance, run a 24-hour polling shakedown and record the success rate, p95 latency and any rate-limit or lockout responses.
 5. Read-only: the key or login has no order capability where the provider allows that restriction; otherwise the code allowlist is the control and this is recorded.
 6. (G0b) Market data: price and FX coverage for all held instruments and the components of held ETFs, within free quotas.
 7. (G0b) Full holdings (`issuer_full` or `pcf`) are obtained for each held ETF.
