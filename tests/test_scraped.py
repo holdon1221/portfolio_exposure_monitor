@@ -337,3 +337,35 @@ def test_regression_scraped_rows_apply_configured_aliases():
                                                              if p.extra.get("currency_reported")}
     finally:
         configure_currencies(*saved)
+
+
+def test_regression_unconvertible_cash_and_krw_aliases_stay_visible():
+    from portfolio_monitor.classification.resolver import Classifier
+    from portfolio_monitor.exposure.valuation import Market, value_account
+    from portfolio_monitor.models import CURRENCIES, configure_currencies
+    saved = (tuple(CURRENCIES["fiat"]), dict(CURRENCIES["aliases"]))
+    try:
+        configure_currencies(saved[0], {"WON": "KRW"})
+        holdings = json.loads(json.dumps(HOLDINGS))
+        for h in holdings["holdings"]:
+            if h["category"] == "cash" and not h.get("currency"):
+                h["currency"] = "KRW"
+        holdings["holdings"].append({"brokerId": B, "accountNumber": ISA, "category": "cash", "currency": "XCG",
+                                     "evaluationAmountRaw": "10000 WON"})
+        fetch = run(make(fake_call(holdings=holdings)))
+        assert fetch.status is FetchStatus.OK and fetch.detail["unconverted_cash"] == {"XCG": "10000"}
+        result = value_account(fetch, Market({}, {"KRW": Decimal(1), "USD": Decimal(1400)}), Classifier({}),
+                               lambda k: None)
+        row = result.currencies["XCG|unknown"]
+        assert row["krw"] == Decimal(10000) and row["native"] is None and not result.currency_complete
+    finally:
+        configure_currencies(*saved)
+
+
+def test_regression_scraped_funds_find_classifications_stored_under_the_old_venue():
+    from portfolio_monitor.classification.resolver import Classifier
+    from portfolio_monitor.models import InstrumentKey
+    row = {"classification_id": 1, "asset_class": "Equity", "sector": "Health Care", "industry_group": None,
+           "industry": None, "sub_industry": None, "entity": "FUND", "fund": 0}
+    classify = Classifier({("fund", "KR", "K55101BT3740"): row})
+    assert classify(InstrumentKey("fund", "SCRAPED", "K55101BT3740")).sector == "Health Care"

@@ -270,6 +270,10 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
     for currency, amount, value in zip(fetch.cash, fetch.cash.values(), cash_values):
         kind, peg, ckind = _code_kind(currency, classify, False)
         _add_currency(result, currency, kind, amount, value, peg, ckind)
+    unconverted = {code: Decimal(str(krw)) for code, krw in (fetch.detail.get("unconverted_cash") or {}).items()}
+    for currency, krw in unconverted.items():
+        kind, peg, ckind = _code_kind(currency, classify, False)
+        _add_currency(result, currency, kind, None, krw, peg, ckind)
     for (currency, amount), value in zip(fetch.liabilities.items(), debt_values):
         kind, peg, ckind = _code_kind(currency, classify, bool(fetch.detail.get("crypto_exchange")))
         _add_currency(result, currency, kind, -amount, value, peg, ckind)
@@ -280,8 +284,9 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
         _add_currency(result, code or "unknown", kind, native, value, peg, ckind)
     if fetch.detail.get("cash_currency_reported") is False:
         result.currency_complete = False
-    if nav is not None and revalued is not None and nav != revalued:
-        _add_currency(result, "unattributed", "unattributed", None, nav - revalued)
+    listed = revalued + sum(unconverted.values(), Decimal(0)) if revalued is not None else None
+    if nav is not None and listed is not None and nav != listed:
+        _add_currency(result, "unattributed", "unattributed", None, nav - listed)
     elif nav is None or revalued is None:
         result.currency_complete = False
     result.nav_inputs_exact = bool(fetch.equity_reported) or all(q == "exact" for _, q in nav_values)
