@@ -32,6 +32,9 @@ def test_company_feed_parsing():
     assert parse_company_sic(company_feed("0000000001", "2834"), "0000000001") == "2834"
     assert parse_company_sic(company_feed("0000000001", None), "0000000001") is None
     for body in (company_feed("0000000001", "28X4"), company_feed("0000000002", "2834"),
+                 company_feed("0000000001", "2834").replace(b"</cik>", b"</cik><cik>0000000003</cik>"),
+                 company_feed("0000000001", "2834").replace(b"</assigned-sic>",
+                                                            b"</assigned-sic><assigned-sic>2836</assigned-sic>"),
                  b'<html><body>maintenance</body></html>',
                  b'<feed xmlns="http://www.w3.org/2005/Atom"><title>x</title></feed>'):
         with pytest.raises(SecError):
@@ -435,6 +438,8 @@ def test_regression_rule_walks_up_unmapped_path_and_dedupes_lineage(tmp_path, mo
     assert (row["source"], row["sub_industry"]) == ("toss", "Biotechnology")
     conn, row = run_rule(tmp_path / "b", monkeypatch, {"8"}, None)
     assert (row["source"], row["sub_industry"]) == ("toss", "Memory")
+    conn, row = run_rule(tmp_path / "c", monkeypatch, {"2", "4"}, "2836")
+    assert (row["source"], row["sub_industry"]) == ("toss", "Memory")
 
 
 def test_regression_rule_keeps_independent_conflict_and_uses_common_level(tmp_path, monkeypatch):
@@ -509,3 +514,23 @@ def test_missing_sic_evidence_preserves_the_last_code_until_a_new_code_is_observ
     assert effective(conn) is None
     row = repo.latest_by_source(conn, "sec_sic")[("stock", "US", "AAA")]
     assert json.loads(row["evidence"])["sic"] == "9999"
+
+
+def test_ambiguous_company_feed_keeps_prior_sic_and_other_companies_refresh(tmp_path, monkeypatch):
+    conn, row = run_rule(tmp_path, monkeypatch, set(), "2836")
+    assert row["sub_industry"] == "Biotechnology"
+
+    def handler(request):
+        if request.url.path == "/files/company_tickers.json":
+            return httpx.Response(200, json={"0": {"cik_str": 1, "ticker": "AAA"}, "1": {"cik_str": 2, "ticker": "BBB"}})
+        cik = request.url.params["CIK"]
+        response = company_feed(cik, "3841")
+        if cik == "0000000001":
+            response = response.replace(b"</cik>", b"</cik><cik>0000000003</cik>")
+        return httpx.Response(200, content=response)
+
+    stub = collector_stub(conn, monkeypatch, {}, SecClient(AGENT, transport=httpx.MockTransport(handler)), held=[A, B])
+    asyncio.run(stub.refresh_sectors())
+    current = repo.classifications_at(conn, NOW, NOW)
+    assert current[("stock", "US", "AAA")]["sub_industry"] == "Biotechnology"
+    assert current[("stock", "US", "BBB")]["industry"] == "Medical Devices"
