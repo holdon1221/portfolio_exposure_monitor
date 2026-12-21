@@ -99,7 +99,7 @@ def classified_leaf(account: str, key: InstrumentKey, cls: Classification | None
                     path: tuple[str, ...]) -> Leaf:
     entity = (cls.entity if cls and cls.entity else None) or symbol(key)
     if cls is None:
-        return unknown_leaf(account, entity, value, path, "unclassified", quality)
+        return Leaf(account, entity, Classification(UNKNOWN), value, quality, path, "unclassified")
     if cls.fund:
         return unknown_leaf(account, entity, value, path, "holdings_missing", quality)
     return Leaf(account, entity, cls, value, quality, path)
