@@ -62,7 +62,7 @@ RAW_NUMERIC = frozenset({
     "rmnd_qty", "cur_prc", "evlt_amt", "pur_amt", "tot_evlt_amt", "tot_pur_amt", "prsm_dpst_aset_amt",
     "tot_loan_amt", "tot_crd_loan_amt", "tot_crd_ls_amt", "entr", "d2_entra", "ch_uncla_tot", "crd_int_npay",
     "etc_loan_tot", "poss_qty", "now_pric", "evlt_amt_krw", "exch_rate", "tot_evlt_amt_krw", "fx_entr",
-    "crnc_rt", "won_entr", "aset_evlt_amt", "return_code",
+    "crnc_rt", "chg_entr", "chg_evlt_amt", "won_entr", "aset_evlt_amt", "return_code",
 })
 RAW_KEEP = RAW_NUMERIC | {"acnt_evlt_remn_indv_tot", "result_list", "stk_cd", "crnc_code"}
 
@@ -271,6 +271,7 @@ class KiwoomAdapter:
         if us_summary is not None:
             us_value_krw = Decimal(0)
             us_rows_consistent = True
+            holding_currencies: set[str] = set()
             for row in us_rows:
                 symbol = str(row.get("stk_cd", "")).strip()
                 currency = str(row.get("crnc_code", "")).strip()
@@ -280,6 +281,7 @@ class KiwoomAdapter:
                 qty = _num(row.get("poss_qty"), "poss_qty")
                 if qty == 0:
                     continue
+                holding_currencies.add(canonical)
                 value = _num(row.get("evlt_amt"), "evlt_amt")
                 value_krw = _num(row.get("evlt_amt_krw"), "evlt_amt_krw")
                 rate = _num(row.get("exch_rate"), "exch_rate")
@@ -290,6 +292,8 @@ class KiwoomAdapter:
                                           currency, abs(_num(row.get("now_pric"), "now_pric")), value,
                                           extra={"value_krw": value_krw} if consistent else {}))
             seen_currencies: set[str] = set()
+            statement_krw = Decimal(0)
+            statement_complete = True
             for row in us_cash_rows:
                 currency = str(row.get("crnc_code", "")).strip()
                 canonical = fiat_code(currency) or currency
@@ -297,17 +301,28 @@ class KiwoomAdapter:
                     raise ParseError("unexpected_item")
                 seen_currencies.add(canonical)
                 amount = _num(row.get("fx_entr"), "fx_entr")
-                if canonical == "KRW" or amount == 0:
+                if canonical == "KRW":
+                    continue
+                converted_cash = opt_num(row.get("chg_entr"), "chg_entr")
+                converted_securities = opt_num(row.get("chg_evlt_amt"), "chg_evlt_amt")
+                if (converted_cash is None and amount != 0
+                        or converted_securities is None and (
+                            canonical in holding_currencies or opt_num(row.get("evlt_amt"), "evlt_amt") not in (None, 0)
+                        )):
+                    statement_complete = False
+                statement_krw += (converted_cash or Decimal(0)) + (converted_securities or Decimal(0))
+                if amount == 0:
                     continue
                 rate = _num(row.get("crnc_rt"), "crnc_rt")
                 if rate <= 0:
                     raise ParseError("bad_rate")
                 cash[currency] = amount
-                cash_krw[currency] = amount * rate
+                cash_krw[currency] = converted_cash if converted_cash is not None else amount * rate
             won = _num(us_cash.get("won_entr"), "won_entr")
             us_total = _num(us_cash.get("aset_evlt_amt"), "aset_evlt_amt")
             checks["krw_deposit_overlap"] = won == _num(deposit.get("entr"), "entr")
-            checks["us_total"] = abs(won + sum(cash_krw.values()) + us_value_krw - us_total) <= TOLERANCE
+            checks["us_total"] = (statement_complete and holding_currencies <= seen_currencies
+                                  and abs(won + statement_krw - us_total) <= TOLERANCE)
             checks["us_rows_consistent"] = us_rows_consistent
             checks["us_holdings_total"] = abs(
                 us_value_krw - _num(us_summary.get("tot_evlt_amt_krw"), "tot_evlt_amt_krw")) <= TOLERANCE
@@ -338,8 +353,9 @@ class KiwoomAdapter:
                 "nav_rule_confirmed": self.nav_confirmed,
                 "include_us": self.include_us,
                 "nav_rule": "domestic kt00018 holdings + kt00001 d+2 deposit - explicit liabilities reconciled with "
-                            "prsm_dpst_aset_amt; US ust21070 holdings + ust21120 foreign cash reconciled with "
-                            "aset_evlt_amt; KRW deposit counted once; EXACT only after G0a confirmation",
+                            "prsm_dpst_aset_amt; US ust21120 converted deposits and securities reconcile with "
+                            "aset_evlt_amt; ust21070 holdings reconciled separately; KRW deposit counted once; "
+                            "EXACT only after G0a confirmation",
             },
         )
 

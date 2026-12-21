@@ -35,7 +35,8 @@ UST21070 = dict(OK, tot_evlt_amt_krw="2387000", result_list=[
     {"stk_cd": "AAPL", "crnc_code": "USD", "poss_qty": "10", "now_pric": "+170.50", "evlt_amt": "1705.00",
      "evlt_amt_krw": "2387000", "exch_rate": "1400.00", "frgn_stk_nm": "APPLE", "stex_nm": "NASDAQ"}])
 UST21120 = dict(OK, won_entr="100000", aset_evlt_amt="2627000", result_list=[
-    {"crnc_code": "USD", "fx_entr": "100.00", "crnc_rt": "1400.00"},
+    {"crnc_code": "USD", "fx_entr": "100.00", "crnc_rt": "1400.00",
+     "evlt_amt": "1705.00", "chg_entr": "140000", "chg_evlt_amt": "2387000"},
     {"crnc_code": "JPY", "fx_entr": "0", "crnc_rt": "9.1"}])
 
 
@@ -119,6 +120,38 @@ def test_currency_values_fall_back_to_reconciled_krw_and_use_current_fx():
 
 def test_nav_indeterminate_until_confirmed():
     assert run(make(Fake(), confirmed=False)).nav_quality is NavQuality.INDETERMINATE
+
+
+@pytest.mark.parametrize(("offset", "matches"), [(0, True), (1, True), (-1, True), (2, False), (-2, False)])
+def test_us_total_uses_the_statement_components_and_one_won_tolerance(offset, matches):
+    fake = Fake()
+    statement = copy.deepcopy(UST21120)
+    statement["aset_evlt_amt"] = str(2627025 + offset)
+    statement["result_list"][0].update(fx_entr="100.01", crnc_rt="1400.15",
+                                       chg_entr="140029", chg_evlt_amt="2386996")
+    fake.overrides["ust21120"] = lambda request: httpx.Response(200, json=statement)
+    fetch = run(make(fake))
+    checks = fetch.detail["reconciliation"]
+    assert checks["us_total"] is matches
+    assert checks["us_holdings_total"] and checks["us_rows_consistent"]
+    assert fetch.nav_quality is (NavQuality.EXACT if matches else NavQuality.INDETERMINATE)
+    assert fetch.cash["USD"] == Decimal("100.01") and fetch.detail["cash_krw"]["USD"] == Decimal(140029)
+    assert next(p for p in fetch.positions if p.currency == "USD").extra["value_krw"] == Decimal(2387000)
+
+
+@pytest.mark.parametrize("missing", ["chg_entr", "chg_evlt_amt", "currency_row"])
+def test_us_total_is_indeterminate_without_required_statement_values(missing):
+    fake = Fake()
+    statement = copy.deepcopy(UST21120)
+    if missing == "currency_row":
+        statement["result_list"].pop(0)
+        statement["aset_evlt_amt"] = statement["won_entr"]
+    else:
+        del statement["result_list"][0][missing]
+    fake.overrides["ust21120"] = lambda request: httpx.Response(200, json=statement)
+    fetch = run(make(fake))
+    assert fetch.status is FetchStatus.OK and fetch.nav_quality is NavQuality.INDETERMINATE
+    assert not fetch.detail["reconciliation"]["us_total"]
 
 
 def test_requests_use_allowlisted_tr_and_headers():
@@ -359,7 +392,7 @@ def test_regression_holding_currency_aliases_resolve_before_validation():
                  evlt_amt_krw="20000", exch_rate="200"),
         ])
         deposits = dict(UST21120, aset_evlt_amt="140000", result_list=[
-            {"crnc_code": "CNH", "fx_entr": "100", "crnc_rt": "200"},
+            {"crnc_code": "CNH", "fx_entr": "100", "crnc_rt": "200", "chg_entr": "20000", "chg_evlt_amt": "20000"},
         ])
         fake.overrides["ust21070"] = lambda r: httpx.Response(200, json=positions)
         fake.overrides["ust21120"] = lambda r: httpx.Response(200, json=deposits)
@@ -421,7 +454,10 @@ def test_us_row_tolerance_follows_architecture():
     bad = copy.deepcopy(UST21070)
     bad["result_list"][0]["evlt_amt_krw"] = "2398200"
     fake.overrides["ust21070"] = lambda r: httpx.Response(200, json=dict(bad, tot_evlt_amt_krw="2398200"))
-    fake.overrides["ust21120"] = lambda r: httpx.Response(200, json=dict(UST21120, aset_evlt_amt="2638200"))
+    statement = copy.deepcopy(UST21120)
+    statement["aset_evlt_amt"] = "2638200"
+    statement["result_list"][0]["chg_evlt_amt"] = "2398200"
+    fake.overrides["ust21120"] = lambda r: httpx.Response(200, json=statement)
     fetch = run(make(fake))
     assert fetch.detail["reconciliation"]["us_rows_consistent"] is False
     assert fetch.nav_quality is NavQuality.INDETERMINATE
