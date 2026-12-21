@@ -424,6 +424,26 @@ def test_regression_broker_krw_cash_reconciles_and_reported_native_survives():
     assert no_usd.currencies["USD|security"]["native"] == aapl.market_value
 
 
+def test_scraped_cash_and_fund_use_the_same_current_rate_with_broker_equity():
+    from portfolio_monitor.classification.resolver import Classifier
+    from portfolio_monitor.exposure.valuation import Market, value_account
+
+    adapter = make(fake_call())
+    values = {"currency": "USD", "evaluationAmountRaw": "140000", "nativeEvaluationAmountRaw": "100", "fxRateRaw": "1400"}
+    fetch = adapter._build({"totalAssetRaw": "280000"}, [
+        {"category": "cash", **values},
+        {"category": "fund", "productCode": "SYNTHFUND", "quantityRaw": "1", **values},
+    ], NOW, NOW)
+    result = value_account(fetch, Market({}, {"KRW": Decimal(1), "USD": Decimal(1500)}),
+                           Classifier({}), lambda k: None)
+    assert {key: (row["native"], row["krw"]) for key, row in result.currencies.items()} == {
+        "USD|fiat": (Decimal(100), Decimal(150000)),
+        "USD|security": (Decimal(100), Decimal(150000)),
+        "unattributed|unattributed": (None, Decimal(-20000)),
+    }
+    assert result.nav_krw == Decimal(280000) and result.nav_quality == "proxy"
+
+
 @pytest.mark.parametrize("provider", ["shinhan", "mirae"])
 def test_regression_legacy_scraped_fetches_replay_unverified_currencies_as_unknown(tmp_path, provider):
     from portfolio_monitor.classification.resolver import Classifier
