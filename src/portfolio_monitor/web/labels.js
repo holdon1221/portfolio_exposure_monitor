@@ -206,10 +206,12 @@ const CURRENCY_KO = {
   unattributed: "미귀속 잔액", unknown: "통화 미확인",
 };
 const CURRENCY_KIND_KO = { fiat: "법정통화 현금", stablecoin: "스테이블코인", crypto: "암호화폐", security: "증권 표시통화",
-  unattributed: "보고 NAV와의 차이" };
+  unattributed: "보고 NAV와의 차이", unknown: "통화 미확인" };
 
-function currencyName(code) {
-  return Object.hasOwn(CURRENCY_KO, code) ? `${CURRENCY_KO[code]} (${code})` : code;
+function currencyName(code, known = true) {
+  if (code === "unknown" || code === "unattributed") return CURRENCY_KO[code];
+  const name = Object.hasOwn(CURRENCY_KO, code) ? `${CURRENCY_KO[code]} (${code})` : code;
+  return known ? name : `${name} · 미확인 통화`;
 }
 
 function ko(name, level) {

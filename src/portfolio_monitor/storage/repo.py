@@ -388,8 +388,17 @@ def load_fetch(conn: sqlite3.Connection, run_id: str) -> AccountFetch:
         cash=decimal_map(snap["cash"]), cash_quality=CashQuality(snap["cash_quality"]),
         unsettled=decimal_map(snap["unsettled"]), liabilities=decimal_map(snap["liabilities"]),
         equity_reported=decimal_map(snap["equity_reported"]), nav_quality=NavQuality(snap["nav_quality"]),
-        positions=positions, detail=json.loads(snap["detail"]),
+        positions=positions, detail=_detail(conn, run["account_id"], snap["detail"]),
     )
+
+
+def _detail(conn: sqlite3.Connection, account_id: str, stored: str) -> dict:
+    detail = json.loads(stored)
+    if "crypto_exchange" not in detail:
+        row = conn.execute("SELECT provider FROM accounts WHERE account_id = ?", (account_id,)).fetchone()
+        if row is not None and row["provider"] == "okx":
+            detail["crypto_exchange"] = True
+    return detail
 
 
 def next_attempt(conn: sqlite3.Connection, account_id: str, minute: datetime) -> int:

@@ -58,6 +58,12 @@ def digits(value) -> str:
     return re.sub(r"\D", "", str(value or ""))
 
 
+def _units(holding: dict, currency: str) -> tuple[str, ...]:
+    if currency == "KRW":
+        return KRW_UNITS + tuple({str(holding.get("currency") or "KRW").strip().upper()} - set(KRW_UNITS))
+    return tuple(dict.fromkeys((str(holding.get("currency") or currency).strip().upper(), currency)))
+
+
 def _instrument(holding: dict) -> tuple[InstrumentKey, str]:
     category = holding.get("category")
     code = str(holding.get("productCode") or "").strip().upper()
@@ -136,7 +142,7 @@ class ScrapedAdapter:
             itemized += value
             currency = str(holding.get("currency") or "KRW").strip().upper()
             currency = fiat_code(currency) or currency
-            native = value if currency == "KRW" else self._native(holding, value, currency)
+            native = value if currency == "KRW" else self._native(holding, value, currency, _units(holding, currency))
             fx_fields = any(holding.get(f) not in (None, "") for f in ("nativeEvaluationAmountRaw", "fxRateRaw"))
             ambiguous = not holding.get("currency") and fx_fields
             if native is None or ambiguous:
@@ -159,7 +165,7 @@ class ScrapedAdapter:
             known = bool(holding.get("currency")) or instrument.venue == "XKRX"
             if not known:
                 currency, native = None, None
-            price_units = KRW_UNITS if currency == "KRW" else (currency,)
+            price_units = _units(holding, currency) if currency else ()
             price = (parse_amount(holding["currentPriceRaw"], "currentPriceRaw", price_units)
                      if known and holding.get("currentPriceRaw") not in (None, "") else None)
             key = f"{category}:{instrument.symbol}:{currency or 'unknown'}"
@@ -218,13 +224,13 @@ class ScrapedAdapter:
         )
 
     @staticmethod
-    def _native(holding: dict, value_krw: Decimal, currency: str) -> Decimal | None:
+    def _native(holding: dict, value_krw: Decimal, currency: str, units: tuple[str, ...]) -> Decimal | None:
         if not CURRENCY_RE.fullmatch(currency):
             raise ParseError("unexpected_item")
         native_raw, fx_raw = holding.get("nativeEvaluationAmountRaw"), holding.get("fxRateRaw")
         if native_raw in (None, "") or fx_raw in (None, ""):
             return None
-        native = parse_amount(native_raw, "nativeEvaluationAmountRaw", (currency,))
+        native = parse_amount(native_raw, "nativeEvaluationAmountRaw", units)
         fx = parse_amount(fx_raw, "fxRateRaw", KRW_UNITS)
         if fx <= 1 or abs(native * fx - value_krw) > max(TOLERANCE, abs(value_krw) * REL_TOLERANCE):
             return None

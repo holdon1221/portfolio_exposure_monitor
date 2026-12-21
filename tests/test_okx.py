@@ -443,10 +443,25 @@ def test_numeric_raw_fields_drop_identifier_shaped_strings():
 
 def test_regression_balances_use_the_shared_fiat_list():
     balances = {"code": "0", "data": [{"ccy": "CNY", "bal": "10", "availBal": "10", "frozenBal": "0"},
-                                      {"ccy": "NZD", "bal": "5", "availBal": "5", "frozenBal": "0"}]}
+                                      {"ccy": "NZD", "bal": "5", "availBal": "5", "frozenBal": "0"},
+                                      {"ccy": "BRL", "bal": "7", "availBal": "7", "frozenBal": "0"}]}
     fetch = run(make(Recorder({"/api/v5/asset/balances": lambda r: httpx.Response(200, json=balances)})))
     assert fetch.cash.get("CNY") == Decimal("10") and fetch.cash.get("NZD") == Decimal("5")
-    assert not any(p.instrument.symbol in ("CNY", "NZD") for p in fetch.positions)
+    assert fetch.cash.get("BRL") == Decimal("7")
+    assert not any(p.instrument.symbol in ("CNY", "NZD", "BRL") for p in fetch.positions)
+
+
+def test_regression_stored_okx_fetches_without_the_marker_replay_as_crypto_exchange(tmp_path):
+    from portfolio_monitor.storage import repo
+    from portfolio_monitor.storage.db import connect, migrate
+    fetch = run(make(Recorder()))
+    fetch.detail.pop("crypto_exchange")
+    conn = connect(tmp_path / "m.db")
+    migrate(conn)
+    repo.register_account(conn, AccountConfig(id=ACC, provider="okx", type="exchange", label="O", secret="okx"), NOW)
+    loaded = repo.load_fetch(conn, repo.record_fetch(conn, fetch, NOW, 0, NOW))
+    assert loaded.detail["crypto_exchange"] is True
+    conn.close()
 
 
 def test_regression_cross_margin_keeps_requirement_separate_from_assigned_margin():

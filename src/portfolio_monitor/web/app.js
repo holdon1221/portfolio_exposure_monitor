@@ -170,7 +170,8 @@ function currencies(latest, rate) {
   const shown = state.currency === "USD" ? "USD 환산" : "원화 환산";
   const ct = el("table", {}, el("tr", {}, ...["통화", "구분", "원 통화 금액", shown, "NAV 대비"].map((h) => el("th", {}, h))));
   for (const r of rows) {
-    ct.append(el("tr", {}, el("td", {}, currencyName(r.currency) + (r.peg ? ` · ${r.peg} 연동` : "")),
+    ct.append(el("tr", {}, el("td", {}, currencyName(r.currency, r.currency_kind !== null && r.currency_kind !== undefined)
+      + (r.peg ? ` · ${r.peg} 연동` : "")),
       el("td", {}, CURRENCY_KIND_KO[r.kind] || r.kind), el("td", {}, r.native === null ? "—" : `${r.native}`),
       el("td", {}, r.krw === null ? "환율 없음" : money(r.krw, rate)), el("td", {}, pct(r.pct_nav))));
   }
@@ -180,7 +181,7 @@ function currencies(latest, rate) {
   if ((latest.fx_legs || []).length) {
     const ft = el("table", {}, el("tr", {}, ...["포지션", "통화쌍", "통화", "원 통화 금액", shown].map((h) => el("th", {}, h))));
     for (const l of latest.fx_legs) {
-      ft.append(el("tr", {}, el("td", {}, l.position), el("td", {}, l.pair), el("td", {}, currencyName(l.currency)),
+      ft.append(el("tr", {}, el("td", {}, l.position), el("td", {}, l.pair), el("td", {}, currencyName(l.currency, l.currency_kind !== null && l.currency_kind !== undefined)),
         el("td", {}, `${l.native}`), el("td", {}, l.krw === null ? "환율 없음" : money(l.krw, rate))));
     }
     blocks.push(el("h3", {}, "명시적 FX 포지션"), ft);
