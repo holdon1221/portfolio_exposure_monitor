@@ -102,6 +102,21 @@ def test_domestic_and_us_holdings_with_paging():
     assert fetch.nav_quality is NavQuality.EXACT
 
 
+def test_currency_values_fall_back_to_reconciled_krw_and_use_current_fx():
+    from portfolio_monitor.classification.resolver import Classifier
+    from portfolio_monitor.exposure.valuation import Market, Quote, value_account
+
+    fetch = run(make(Fake()))
+    aapl = next(p.instrument for p in fetch.positions if p.currency == "USD")
+    prices = {aapl: Quote(Decimal(130), "GBP", "live")}
+    for rate, cash_krw, stock_krw in [({}, 140000, 2387000), ({"USD": Decimal(1500)}, 150000, 2557500)]:
+        result = value_account(fetch, Market(prices, {"KRW": Decimal(1), **rate}), Classifier({}), lambda k: None)
+        cash, stock = (result.currencies[k] for k in ("USD|fiat", "USD|security"))
+        assert (cash["native"], cash["krw"]) == (Decimal(100), Decimal(cash_krw))
+        assert (stock["native"], stock["krw"]) == (Decimal(1705), Decimal(stock_krw))
+        assert result.nav_krw == Decimal(1000000 + cash_krw + stock_krw)
+
+
 def test_nav_indeterminate_until_confirmed():
     assert run(make(Fake(), confirmed=False)).nav_quality is NavQuality.INDETERMINATE
 

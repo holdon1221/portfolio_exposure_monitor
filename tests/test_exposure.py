@@ -538,6 +538,10 @@ def test_regression_currency_follows_the_source_that_produced_the_krw_value():
                             Market(m.prices, {"KRW": ONE, "GBP": D(0)}), classify, compose)
     row = no_rate.currencies["GBP|security"]
     assert row["native"] == D(200) and row["krw"] is None and not no_rate.currency_complete
+    reported = Position("y", Y, D(2), "USD", D(140), D(280))
+    no_rate = value_account(fetch([reported], cash={"KRW": D(0)}), Market(m.prices, {"KRW": ONE}), classify, compose)
+    row = no_rate.currencies["USD|security"]
+    assert row["native"] == D(280) and row["krw"] is None and not no_rate.currency_complete
 
 
 def test_regression_placeholder_quantity_never_sets_native_amount():

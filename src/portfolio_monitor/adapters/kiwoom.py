@@ -256,6 +256,7 @@ class KiwoomAdapter:
             positions.append(Position(f"KR:{match.group(1)}", InstrumentKey("stock", "XKRX", match.group(1)), qty,
                                       "KRW", abs(_num(row.get("cur_prc"), "cur_prc")), value))
         cash = {"KRW": _num(deposit.get("d2_entra"), "d2_entra")}
+        cash_krw: dict[str, Decimal] = {}
         liability_fields = {f: _num(summary.get(f), f) for f in DOMESTIC_LIABILITIES}
         liability_fields |= {f: _num(deposit.get(f), f) for f in DEPOSIT_LIABILITIES}
         liabilities = {"KRW": max(liability_fields.values())}
@@ -282,12 +283,12 @@ class KiwoomAdapter:
                 value = _num(row.get("evlt_amt"), "evlt_amt")
                 value_krw = _num(row.get("evlt_amt_krw"), "evlt_amt_krw")
                 rate = _num(row.get("exch_rate"), "exch_rate")
-                if rate <= 0 or abs(value * rate - value_krw) > max(TOLERANCE, value_krw * REL_TOLERANCE):
-                    us_rows_consistent = False
+                consistent = rate > 0 and abs(value * rate - value_krw) <= max(TOLERANCE, abs(value_krw) * REL_TOLERANCE)
+                us_rows_consistent &= consistent
                 us_value_krw += value_krw
                 positions.append(Position(f"US:{symbol}:{currency}", InstrumentKey("stock", "US", symbol), qty,
-                                          currency, abs(_num(row.get("now_pric"), "now_pric")), value))
-            fx_cash_krw = Decimal(0)
+                                          currency, abs(_num(row.get("now_pric"), "now_pric")), value,
+                                          extra={"value_krw": value_krw} if consistent else {}))
             seen_currencies: set[str] = set()
             for row in us_cash_rows:
                 currency = str(row.get("crnc_code", "")).strip()
@@ -302,11 +303,11 @@ class KiwoomAdapter:
                 if rate <= 0:
                     raise ParseError("bad_rate")
                 cash[currency] = amount
-                fx_cash_krw += amount * rate
+                cash_krw[currency] = amount * rate
             won = _num(us_cash.get("won_entr"), "won_entr")
             us_total = _num(us_cash.get("aset_evlt_amt"), "aset_evlt_amt")
             checks["krw_deposit_overlap"] = won == _num(deposit.get("entr"), "entr")
-            checks["us_total"] = abs(won + fx_cash_krw + us_value_krw - us_total) <= TOLERANCE
+            checks["us_total"] = abs(won + sum(cash_krw.values()) + us_value_krw - us_total) <= TOLERANCE
             checks["us_rows_consistent"] = us_rows_consistent
             checks["us_holdings_total"] = abs(
                 us_value_krw - _num(us_summary.get("tot_evlt_amt_krw"), "tot_evlt_amt_krw")) <= TOLERANCE
@@ -330,6 +331,7 @@ class KiwoomAdapter:
             positions=positions,
             raw=raws,
             detail={
+                "cash_krw": cash_krw,
                 "reconciliation": checks,
                 "reported_totals_krw": totals,
                 "liability_fields": liability_fields,

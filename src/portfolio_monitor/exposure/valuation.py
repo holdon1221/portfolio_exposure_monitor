@@ -99,13 +99,15 @@ def _valuations(p: Position, market: Market) -> Iterator[tuple]:
     yield from _provider_values(p, market)
 
 
-def _provider_values(p: Position, market: Market) -> Iterator[tuple]:
-    known = p.market_value is not None and p.currency and p.extra.get("currency_reported", True)
-    if p.extra.get("value_krw") is not None:
-        yield (Decimal(p.extra["value_krw"]), "estimated", p.currency if known else None,
-               p.market_value if known else None, "provider")
-    if known:
-        yield market.to_krw(p.market_value, p.currency), "estimated", p.currency, p.market_value, "provider"
+def _provider_values(p: Position, market: Market, *, reconcile: bool = False) -> Iterator[tuple]:
+    currency = p.currency if p.extra.get("currency_reported", True) else None
+    amount = p.market_value if currency else None
+    krw = p.extra.get("value_krw")
+    values = (
+        (market.to_krw(amount, currency) if amount is not None else None, "estimated", currency, amount, "provider"),
+        (Decimal(krw) if krw is not None else None, "estimated", currency, amount, "provider"),
+    )
+    yield from reversed(values) if reconcile else values
 
 
 def _source(values) -> tuple[Decimal | None, str, str | None, Decimal | None, str | None]:
@@ -160,7 +162,9 @@ def _holding_currency(p: Position, market: Market, classify) -> tuple:
         return value, p.instrument.symbol, kind, peg, p.quantity if p.extra.get("quantity_reported", True) else None, ckind
     reported = p.currency if isinstance(p.currency, str) and p.currency else None
     canonical = fiat_code(reported) or reported if reported is not None else None
-    if value is not None and p.instrument.kind != "asset" and canonical and canonical != (fiat_code(currency) or currency):
+    if value is None and reported and p.market_value is not None:
+        currency, native = reported, p.market_value
+    elif value is not None and p.instrument.kind != "asset" and canonical and canonical != (fiat_code(currency) or currency):
         rate = market.fx_rate(reported)
         currency, native = canonical, value / rate if rate is not None else p.market_value
     ckind = currency_kind(currency, classify, p.instrument.kind == "asset")
@@ -289,7 +293,7 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
     nav_values = [_first(_valuations(p, market)) for p in nav_positions]
     revalued = _sum([value for value, _ in nav_values] + cash_values + debt_values + list(unconverted.values()))
     provider_cash = [reported_cash.get(c, v) for c, v in zip(fetch.cash, cash_values)]
-    provider = _sum([_first(_provider_values(p, market))[0] for p in nav_positions] + provider_cash + debt_values
+    provider = _sum([_first(_provider_values(p, market, reconcile=True))[0] for p in nav_positions] + provider_cash + debt_values
                     + list(unconverted.values()))
     if fetch.equity_reported:
         nav = _sum([market.to_krw(a, c) for c, a in fetch.equity_reported.items()])
