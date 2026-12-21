@@ -203,3 +203,19 @@ async def guarded_fetch(account_id: str, timeout: float, fetch: Callable[[dateti
     except (LookupError, ValueError, TypeError, AttributeError, ArithmeticError) as exc:
         status, code = FetchStatus.PARSE_FAILED, f"parse_{type(exc).__name__}"
     return AccountFetch(account_id=account_id, status=status, requested_at=requested_at, error_code=code)
+
+
+MAX_CONTRACT_VALUE = Decimal(10) ** 12
+MIN_CONTRACT_VALUE = Decimal(10) ** -12
+
+
+def valid_swap_spec(spec: dict | None) -> bool:
+    if not spec or spec.get("ctType") not in ("linear", "inverse"):
+        return False
+    currency = spec.get("settleCcy" if spec["ctType"] == "linear" else "ctValCcy")
+    if not (isinstance(currency, str) and currency):
+        return False
+    try:
+        return all(MIN_CONTRACT_VALUE <= num(spec.get(k)) <= MAX_CONTRACT_VALUE for k in ("ctVal", "ctMult"))
+    except ParseError:
+        return False
