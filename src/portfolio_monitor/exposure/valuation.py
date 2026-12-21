@@ -314,7 +314,8 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
         if code is None or ckind is None:
             result.currency_complete = False
         _add_currency(result, code or "unknown", kind, native, value, peg, ckind)
-    if fetch.detail.get("cash_currency_reported") is False:
+    if fetch.detail.get("cash_currency_reported") is False or \
+            fetch.detail.get("reconciliation", {}).get("foreign_values_in_krw") is False:
         result.currency_complete = False
     if nav is not None and revalued is not None and nav != revalued:
         _add_currency(result, "unattributed", "unattributed", None, nav - revalued)

@@ -338,9 +338,12 @@ def test_regression_krw_alias_rows_are_not_counted_twice():
 
 def test_regression_holding_currency_aliases_resolve_before_validation():
     from portfolio_monitor.models import CURRENCIES, configure_currencies
+    from portfolio_monitor.classification.resolver import Classifier
+    from portfolio_monitor.exposure.valuation import Market, value_account
+
     saved = (tuple(CURRENCIES["fiat"]), dict(CURRENCIES["aliases"]))
     try:
-        configure_currencies(saved[0], {"USD2": "USD"})
+        configure_currencies(saved[0], {"CNH": "CNY", "USD2": "USD"})
         fake = Fake()
         rows = json.loads(json.dumps(UST21070))
         for row in rows["result_list"]:
@@ -348,7 +351,24 @@ def test_regression_holding_currency_aliases_resolve_before_validation():
         fake.overrides["ust21070"] = lambda r: httpx.Response(200, json=rows)
         fetch = run(make(fake))
         assert fetch.status is FetchStatus.OK
-        assert {p.currency for p in fetch.positions if p.instrument.venue == "US"} == {"USD"}
+        assert {p.currency for p in fetch.positions if p.instrument.venue == "US"} == {"USD2"}
+
+        fake = Fake()
+        positions = dict(UST21070, tot_evlt_amt_krw="20000", result_list=[
+            dict(UST21070["result_list"][0], crnc_code="CNH", now_pric="10", evlt_amt="100",
+                 evlt_amt_krw="20000", exch_rate="200"),
+        ])
+        deposits = dict(UST21120, aset_evlt_amt="140000", result_list=[
+            {"crnc_code": "CNH", "fx_entr": "100", "crnc_rt": "200"},
+        ])
+        fake.overrides["ust21070"] = lambda r: httpx.Response(200, json=positions)
+        fake.overrides["ust21120"] = lambda r: httpx.Response(200, json=deposits)
+        fetch = run(make(fake))
+        valuation = value_account(fetch, Market({}, {"KRW": Decimal(1), "CNH": Decimal(210), "CNY": Decimal(200)}),
+                                  Classifier({}), lambda k: None)
+        assert valuation.nav_krw == Decimal(1042000)
+        for key in ("CNH|security", "CNH|fiat"):
+            assert valuation.currencies[key]["iso"] == "CNY" and valuation.currencies[key]["krw"] == Decimal(21000)
     finally:
         configure_currencies(*saved)
 
