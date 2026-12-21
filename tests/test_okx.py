@@ -512,6 +512,13 @@ def test_regression_unsupported_rows_keep_reported_quantity_or_mark_it_missing(t
     fetch = run(make(Recorder({"/api/v5/account/positions": lambda r: httpx.Response(200, json=positions)})))
     row = next(p for p in fetch.positions if p.extra.get("unsupported"))
     assert fetch.status is FetchStatus.OK and row.quantity == 0 and row.extra["quantity_reported"] is False
+    precise = "123456789012345678901234567890.123456789"
+    for side, pos, expected in (("long", "1e1000000", Decimal("1e1000000")),
+                                ("short", precise, Decimal(precise).copy_negate())):
+        option["posSide"], option["pos"] = side, pos
+        big = run(make(Recorder({"/api/v5/account/positions": lambda r: httpx.Response(200, json=positions)})))
+        assert big.status is FetchStatus.OK
+        assert next(p for p in big.positions if p.extra.get("unsupported")).quantity == expected
     db = tmp_path / "m.db"
     conn = connect(db)
     migrate(conn)
