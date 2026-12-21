@@ -123,7 +123,7 @@ def _derivative_leaf(account: str, p: Position, market: Market,
             exposure, quality = _collateral_krw(size, spec["ctValCcy"], market)
     except ArithmeticError:
         return None, [f"invalid_contract_value:{p.position_key}"]
-    if exposure is not None and abs(exposure) > MAX_NOTIONAL_KRW:
+    if exposure is not None and (abs(exposure) > MAX_NOTIONAL_KRW or (exposure == 0 and p.quantity != 0)):
         return None, [f"invalid_contract_value:{p.position_key}"]
     if exposure is None:
         return None, [f"missing_fx:{p.position_key}"]
@@ -161,8 +161,8 @@ def _derivative_row(p: Position, leaf: Leaf | None, market: Market) -> dict:
     assigned = None if cross else p.margin
     requirement = p.extra.get("imr") if p.extra.get("imr") is not None else (
         p.margin if cross and p.margin is not None else None)
-    fallback = (p.extra.get("spec") or {}).get("settleCcy")
-    currency = p.currency or (fallback if isinstance(fallback, str) and fallback else None)
+    currency = next((c for c in (p.currency, (p.extra.get("spec") or {}).get("settleCcy"))
+                     if isinstance(c, str) and c), None)
     isolated = p.extra.get("mgnMode") == "isolated"
     try:
         margin = _collateral_krw(assigned, currency, market)[0] if assigned is not None else None
