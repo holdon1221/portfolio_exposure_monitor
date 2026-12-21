@@ -155,7 +155,7 @@ def _holding_currency(p: Position, market: Market, classify) -> tuple:
     canonical = fiat_code(reported) or reported if reported is not None else None
     if p.instrument.kind != "asset" and canonical is not None and canonical != (fiat_code(currency) or currency):
         rate = market.fx.get(reported) or market.fx.get(canonical)
-        currency, native = canonical, value / rate if value is not None and rate else None
+        currency, native = canonical, value / rate if value is not None and rate else p.market_value
     ckind = currency_kind(currency, classify, p.instrument.kind == "asset")
     if ckind == "crypto":
         ckind = None
@@ -281,7 +281,8 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
     unconverted = {code: Decimal(str(krw)) for code, krw in (fetch.detail.get("unconverted_cash") or {}).items()}
     nav_values = [_first(_valuations(p, market)) for p in nav_positions]
     revalued = _sum([value for value, _ in nav_values] + cash_values + debt_values + list(unconverted.values()))
-    provider = _sum([_first(_provider_values(p, market))[0] for p in nav_positions] + cash_values + debt_values
+    provider_cash = [reported_cash.get(c, v) for c, v in zip(fetch.cash, cash_values)]
+    provider = _sum([_first(_provider_values(p, market))[0] for p in nav_positions] + provider_cash + debt_values
                     + list(unconverted.values()))
     if fetch.equity_reported:
         nav = _sum([market.to_krw(a, c) for c, a in fetch.equity_reported.items()])

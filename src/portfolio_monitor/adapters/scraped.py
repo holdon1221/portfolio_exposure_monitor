@@ -83,8 +83,8 @@ def _instrument(holding: dict) -> tuple[InstrumentKey, str]:
         return InstrumentKey("stock", "XKRX", match.group(1)), currency
     if category == "foreign_stock" and currency == "USD" and US_CODE_RE.fullmatch(code):
         return InstrumentKey("stock", "US", code), currency
-    if category in ("fund", "retirement", "financial_product") and code:
-        return InstrumentKey("fund", "KR" if FUND_CODE_RE.fullmatch(code) else "SCRAPED", code), currency
+    if category in ("fund", "retirement", "financial_product") and FUND_CODE_RE.fullmatch(code):
+        return InstrumentKey("fund", "KR", code), currency
     name = str(holding.get("productName") or "")
     if not code and not name:
         raise ParseError("unidentified_item")
