@@ -355,8 +355,9 @@ def test_scraped_krw_rejects_contradictory_native_amount_or_rate(code):
                   "fxRateRaw": "1400"}
         items = [{"category": "cash", **values},
                  {"category": "fund", "productCode": "SYNTHFUND", "quantityRaw": "1", **values}]
-        for fx in ["1400", "1"]:
+        for native, fx in [("100", "1400"), ("100", "1"), ("100", "N/A"), ("N/A", "1")]:
             for item in items:
+                item["nativeEvaluationAmountRaw"] = native
                 item["fxRateRaw"] = fx
             fetch = adapter._build({"totalAssetRaw": "280000"}, items, NOW, NOW)
             assert fetch.cash == {} and fetch.cash_quality is CashQuality.MISSING
@@ -458,15 +459,15 @@ def test_regression_broker_krw_cash_reconciles_and_reported_native_survives():
     assert no_usd.currencies["USD|security"]["native"] == aapl.market_value
 
 
-@pytest.mark.parametrize("broker_rate", [True, False])
+@pytest.mark.parametrize("broker_rate", ["1400", None, "N/A"])
 def test_scraped_cash_and_fund_preserve_broker_values_and_use_current_fx(broker_rate):
     from portfolio_monitor.classification.resolver import Classifier
     from portfolio_monitor.exposure.valuation import Market, Quote, value_account
 
     adapter = make(fake_call())
     values = {"currency": "USD", "evaluationAmountRaw": "140000", "nativeEvaluationAmountRaw": "100 USD"}
-    if broker_rate:
-        values["fxRateRaw"] = "1400"
+    if broker_rate is not None:
+        values["fxRateRaw"] = broker_rate
     fetch = adapter._build({"totalAssetRaw": "280000"}, [
         {"category": "cash", **values},
         {"category": "fund", "productCode": "SYNTHFUND", "quantityRaw": "1", **values},
@@ -479,7 +480,7 @@ def test_scraped_cash_and_fund_preserve_broker_values_and_use_current_fx(broker_
         "unattributed|unattributed": (None, Decimal(-20000)),
     }
     assert result.nav_krw == Decimal(280000)
-    if broker_rate:
+    if broker_rate == "1400":
         assert result.nav_quality == "proxy" and result.currency_complete
     else:
         assert result.nav_quality == "indeterminate" and not result.currency_complete
@@ -490,6 +491,18 @@ def test_scraped_cash_and_fund_preserve_broker_values_and_use_current_fx(broker_
         "USD|fiat": (Decimal(100), Decimal(140000)),
         "USD|security": (Decimal(100), Decimal(140000)),
     }
+
+
+def test_scraped_foreign_holding_without_native_amount_ignores_malformed_broker_rate():
+    holdings = json.loads(json.dumps(HOLDINGS))
+    holding = holdings["holdings"][1]
+    del holding["nativeEvaluationAmountRaw"]
+    holding["fxRateRaw"] = "N/A"
+    fetch = run(make(fake_call(holdings=holdings)))
+    assert fetch.status is FetchStatus.OK and fetch.nav_quality is NavQuality.INDETERMINATE
+    assert fetch.equity_reported == {"KRW": Decimal(8987000)}
+    aapl = next(p for p in fetch.positions if p.instrument.symbol == "AAPL")
+    assert aapl.market_value is None and aapl.extra["value_krw"] == Decimal(2387000)
 
 
 @pytest.mark.parametrize("provider", ["shinhan", "mirae"])
