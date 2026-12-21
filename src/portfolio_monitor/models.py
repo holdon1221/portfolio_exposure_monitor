@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -133,6 +134,11 @@ CURRENCIES: dict = {"fiat": frozenset(DEFAULT_FIAT), "aliases": {}}
 def configure_currencies(fiat: tuple[str, ...], aliases: dict[str, str]) -> None:
     CURRENCIES["fiat"] = frozenset(fiat)
     CURRENCIES["aliases"] = dict(aliases)
+
+
+def currency_config_digest() -> str:
+    config = [sorted(CURRENCIES["fiat"]), sorted(CURRENCIES["aliases"].items())]
+    return hashlib.sha256(json.dumps(config).encode()).hexdigest()
 
 
 def fiat_code(code: str | None) -> str | None:

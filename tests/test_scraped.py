@@ -296,6 +296,16 @@ def test_regression_overlapping_alias_units_parse_whole_suffixes():
         assert aliased.status is base.status
         assert {p.position_key: (p.currency, p.price, p.market_value) for p in aliased.positions} == \
             {p.position_key: (p.currency, p.price, p.market_value) for p in base.positions}
+        configure_currencies(saved[0], {"USD2": "USD"})
+        digits = json.loads(json.dumps(plain))
+        for h in digits["holdings"]:
+            if h["category"] == "foreign_stock":
+                h["currency"] = "USD2"
+                h["currentPriceRaw"], h["nativeEvaluationAmountRaw"] = "170.50 USD2", "1,705.00 USD2"
+        numbered = run(make(fake_call(holdings=digits)))
+        assert numbered.status is base.status
+        assert {p.position_key: (p.currency, p.price) for p in numbered.positions} == \
+            {p.position_key: (p.currency, p.price) for p in base.positions}
     finally:
         configure_currencies(*saved)
 

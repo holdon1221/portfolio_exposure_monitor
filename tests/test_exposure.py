@@ -991,3 +991,22 @@ def test_category_entities_split_shared_labels_and_skip_legacy_buckets():
     for bucket in dims["entity"].values():
         del bucket["paths"]
     assert all(c["entities"] == [] for c in categories(dims).values())
+
+
+def test_regression_currency_rows_of_excluded_accounts_stay_visible_outside_nav():
+    from types import SimpleNamespace
+    from portfolio_monitor.models import CURRENCIES, configure_currencies, currency_config_digest
+    from portfolio_monitor.snapshot import merge_currencies
+    row = {"currency": "XCG", "kind": "fiat", "native": D(50), "krw": None, "peg": None, "currency_kind": None,
+           "iso": None}
+    valuations = {"a": SimpleNamespace(currencies={"XCG|fiat": row}, currency_complete=False)}
+    merged, complete = merge_currencies(valuations, {"a": {"nav_krw": None, "nav_quality": "indeterminate"}})
+    assert merged["XCG|fiat|excluded"]["native"] == D(50) and merged["XCG|fiat|excluded"]["krw"] is None
+    assert merged["XCG|fiat|excluded"]["excluded"] is True and complete is False
+    saved = (tuple(CURRENCIES["fiat"]), dict(CURRENCIES["aliases"]))
+    try:
+        before = currency_config_digest()
+        configure_currencies(saved[0], {"XKRW": "KRW"})
+        assert currency_config_digest() != before
+    finally:
+        configure_currencies(*saved)

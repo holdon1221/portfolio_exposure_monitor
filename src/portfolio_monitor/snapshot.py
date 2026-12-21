@@ -12,7 +12,7 @@ from portfolio_monitor.etf.versions import Composer, component_keys
 from portfolio_monitor.exposure.aggregate import aggregate
 from portfolio_monitor.exposure.valuation import AccountValuation, value_account
 from portfolio_monitor.market.book import QuoteBook
-from portfolio_monitor.models import InstrumentKey, iso, parse_iso
+from portfolio_monitor.models import InstrumentKey, currency_config_digest, iso, parse_iso
 from portfolio_monitor.storage import repo
 
 CALCULATION_VERSION = "calc-2026.4"
@@ -47,13 +47,15 @@ def merge_currencies(valuations: dict, states: dict) -> tuple[dict, bool]:
                 if s.get("nav_krw") is not None and s.get("nav_quality") != "indeterminate"}
     currencies: dict[str, dict] = {}
     for account, v in valuations.items():
-        if account not in included:
-            continue
+        excluded = account not in included
         for key, row in v.currencies.items():
-            merged = currencies.setdefault(key, {**row, "native": Decimal(0), "krw": Decimal(0)})
+            merged = currencies.setdefault(f"{key}|excluded" if excluded else key,
+                                           {**row, "native": Decimal(0), "krw": Decimal(0), "excluded": excluded})
             for field_name in ("krw", "native"):
                 merged[field_name] = None if row[field_name] is None or merged[field_name] is None \
                     else merged[field_name] + row[field_name]
+            if excluded:
+                merged["krw"] = None
     complete = included == set(states) and all(valuations[a].currency_complete for a in included)
     return currencies, complete
 
@@ -63,7 +65,7 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
                      drop_after: timedelta, products=None) -> Snapshot:
     states: dict[str, dict] = {}
     fetches = {}
-    inputs: list[tuple[str, str]] = [("calculation", CALCULATION_VERSION)]
+    inputs: list[tuple[str, str]] = [("calculation", CALCULATION_VERSION), ("currencies", currency_config_digest())]
     recorded: list[datetime] = []
     for account in (a for a in accounts if a.enabled):
         run = repo.latest_successful_run(conn, account.id, boundary, knowledge)
