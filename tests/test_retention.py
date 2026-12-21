@@ -1,3 +1,4 @@
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal as D
 
@@ -128,6 +129,32 @@ def test_upgrade_from_version_eight_keeps_rows_and_allows_compaction(tmp_path):
     assert c.execute("SELECT COUNT(*) FROM nav_history").fetchone()[0] == 1
     write(c, CUT - timedelta(minutes=9), 110)
     assert compact_history(c, NOW, eligible_minutes(c, NOW))["minutes"] == 2
+    c.close()
+
+
+def test_upgrade_from_version_ten_clears_empty_markers_and_preserves_observations(tmp_path):
+    c = connect(tmp_path / "v10.db")
+    for path in sorted(MIGRATIONS_DIR.glob("*.sql"))[:10]:
+        c.executescript(path.read_text())
+    c.execute("PRAGMA user_version = 10")
+    write(c, CUT - timedelta(minutes=10), 100)
+    compact_history(c, NOW, eligible_minutes(c, NOW))
+    write(c, CUT, 110)
+    marker = "2026-09-20T23:40:00.000000Z"
+    c.execute("""INSERT INTO nav_history (bucket, span_minutes, samples, high, last_at, usd_open, usd_quality)
+                 VALUES (?, 5, 0, '100', ?, '0.1', 'exact')""", (marker, marker))
+    observed = [row for row in rows(c) if row["samples"] > 0]
+    assert migrate(c) == 11
+    assert [row for row in rows(c) if row["samples"] > 0] == observed
+    empty = dict(c.execute("SELECT * FROM nav_history WHERE bucket = ?", (marker,)).fetchone())
+    assert {key: value for key, value in empty.items() if value is not None} == {
+        "bucket": marker, "span_minutes": 5, "samples": 0, "usd_samples": 0,
+    }
+    for key, value in observed[0].items():
+        if key in empty and empty[key] is None:
+            example = value if value is not None else "exact" if key.endswith("quality") else "1"
+            with pytest.raises(sqlite3.IntegrityError):
+                c.execute(f"UPDATE nav_history SET {key} = ? WHERE bucket = ?", (example, marker))
     c.close()
 
 

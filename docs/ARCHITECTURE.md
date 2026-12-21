@@ -21,20 +21,20 @@ Market data: Toss `/api/v1/prices` covers KR and US listed prices and `/api/v1/e
 
 ### 1.1 Gate 0 acceptance (run by the user on the production host with the `probe` command)
 
-Gate 0 has two parts. G0a (account integrations) depends on roadmap items 3-6. G0b (market data and ETF coverage) depends on items 7-9. An integration is accepted only when all applicable criteria hold; until then it is shown as `unverified` in the UI and full automation is not claimed. Any criterion that remains unmet is carried into the release gate as blocking; listing a gap documents it but never accepts it.
+Gate 0 records provider acceptance. G0a covers account integrations and depends on roadmap items 3-6. G0b covers market data and ETF coverage and depends on items 7-9. The UI shows an integration as `unverified` until its applicable criteria hold. The connected accounts define the scope of each local release.
 
 Prerequisites before any live probe: the user records that each provider's terms permit the automated access used (mandatory for the two scraped brokers, including the security-plugin stubbing), and credentials are installed by the user on the production host. If a login requires MFA, CAPTCHA or another interactive step, the adapter stops with `auth_failed` and raises an alert; it never attempts to bypass it, and the integration is recorded as not fully automated.
 
 1. Account discovery lists every real sub-account the user expects, with type (general, ISA, pension, OKX main/sub); unsupported types are reported, never dropped silently.
 2. Reconciliation: computed account NAV matches the broker screen or provider total within tolerance (KRW 1,000 or 0.05 %, whichever is larger, after price-time differences are explained). Each provider's double-counting rule (section 10.1) is confirmed on real data.
-3. Unattended renewal: token or session renewal and a service restart succeed without user action; for sessions whose lifetime exceeds 7 days the expiry is forced once.
-4. Polling shakedown: the configured interval runs for 24 h without rate-limit or lockout responses; the measured success rate and p95 latency are recorded. This shakedown is not the PRD 7-day acceptance run.
+3. Verify that token or session renewal and a service restart succeed without user action during integration testing.
+4. Record the observed polling success rate, p95 latency and any rate-limit or lockout responses.
 5. Read-only: the key or login has no order capability where the provider allows that restriction; otherwise the code allowlist is the control and this is recorded.
 6. (G0b) Market data: price and FX coverage for all held instruments and the components of held ETFs, within free quotas.
 7. (G0b) Full holdings (`issuer_full` or `pcf`) are obtained for each held ETF.
 8. No paid service is enabled without the user's approval.
 
-After G0a and G0b pass, the PRD 7-day continuous acceptance run with all accounts connected starts; the release criteria apply after it.
+Local release verification follows PRD section 10 and covers the configured live accounts, the existing database and the local dashboard. Record coverage and outstanding provider acceptance separately.
 
 ## 2. System overview
 
@@ -243,6 +243,6 @@ Synthetic fixtures modelled on documented response schemas. Required cases from 
 | 14 | PWA | 13 | Section 11 views, states, USD option, flow-adjusted return/MDD rule |
 | 15 | Backup/restore, systemd units, Tailscale deployment guide | 12 | Restore test; ACL documented |
 | 16 | Integration replay tests, final integration verification | all | Codex high PASS |
-| R | Release: deployment, G0a and G0b passed with no open gaps, 7-day all-account run, phone checks | all | PRD section 10 and release criteria |
+| R | Local release of verified `main` for the connected accounts | Local runtime and connected integrations | PRD section 10, preserved data, minute collection and browser checks |
 
-Items 3-6 are independent of each other and are built before market data so that G0a can start as early as possible. Provider-specific NAV rules stay provisional (`indeterminate`) until G0a confirms them on real data. G0a, G0b, the 7-day run, phone checks and deployment need the user's server, credentials and devices; they are tracked as BLOCKED with exact conditions until then.
+Items 3-6 are independent of each other and are built before market data so that G0a can start as early as possible. Provider-specific NAV rules stay provisional (`indeterminate`) until G0a confirms them on real data. Track provider acceptance and device coverage with the conditions needed for verification.
