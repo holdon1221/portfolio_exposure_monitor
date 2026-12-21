@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import tomllib
+from contextlib import nullcontext
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -37,12 +38,12 @@ def rule_classification(key: InstrumentKey) -> Classification | None:
 
 def classification_row(taxonomy: Taxonomy, asset_class: str, source: str, valid_from: datetime,
                        confidence: Decimal, sub_industry: str | None = None, entity: str | None = None,
-                       fund: bool = False, evidence: dict | None = None) -> dict:
+                       fund: bool = False, evidence: dict | None = None, prefix: tuple[str, ...] = ()) -> dict:
     if asset_class not in ASSET_CLASSES:
         raise TaxonomyError(f"asset class {asset_class!r} cannot be assigned by a source")
-    if asset_class == EQUITY and sub_industry is None and not fund:
+    if asset_class == EQUITY and sub_industry is None and not fund and not prefix:
         raise TaxonomyError("equity classifications need a sub-industry unless the instrument is a fund")
-    path = taxonomy.path(sub_industry) if sub_industry else (None, None, None, None)
+    path = taxonomy.path(sub_industry) if sub_industry else taxonomy.prefix(prefix) if prefix else (None,) * 4
     return {"taxonomy_version": taxonomy.version, "asset_class": asset_class, "sector": path[0],
             "industry_group": path[1], "industry": path[2], "sub_industry": path[3],
             "themes": taxonomy.themes.get(sub_industry, ()) if sub_industry else (), "source": source,
@@ -67,7 +68,9 @@ def load_overrides(taxonomy: Taxonomy, valid_from: datetime, path: Path = DEFAUL
 def _same(existing: dict | None, row: dict) -> bool:
     return existing is not None and existing["asset_class"] != repo.REVOKED and all(
         existing[f] == row[f] for f in repo.CLASSIFICATION_FIELDS) and bool(existing["fund"]) == row["fund"] and \
-        json.loads(existing["themes"]) == list(row["themes"])
+        json.loads(existing["themes"]) == list(row["themes"]) and \
+        json.loads(existing["evidence"]) == json.loads(json.dumps(row["evidence"], default=str)) and \
+        Decimal(str(existing["confidence"])) == Decimal(str(row["confidence"]))
 
 
 def sync_overrides(conn: sqlite3.Connection, overrides: dict, now: datetime, taxonomy_version: str) -> int:
@@ -145,37 +148,65 @@ def load_toss_mapping(taxonomy: Taxonomy, path: Path = DEFAULT_TOSS_MAPPING) -> 
     return mapping
 
 
+def toss_targets(sectors: dict, members: dict, mapping: dict, key: InstrumentKey) -> tuple[list, list, set]:
+    market = VENUE_MARKETS.get(key.venue)
+    paths = sorted(p for p in (sector_path(sectors, sid) for sid in members.get((market, key.symbol), ())) if p)
+    unknown, targets = [], set()
+    for path in paths:
+        if any(other.startswith(path + "/") for other in paths):
+            continue
+        node = path
+        while node and mapping.get(node) is None:
+            node = node.rpartition("/")[0]
+        if node:
+            targets.add(mapping[node])
+        elif path not in mapping:
+            unknown.append(path)
+    return paths, unknown, targets
+
+
+def common_rows(taxonomy: Taxonomy, problems: dict, candidates: dict, now: datetime) -> dict:
+    rows = {}
+    for key in problems:
+        if len(candidates.get(key, ())) < 2:
+            continue
+        paths = [taxonomy.path(t) for t in candidates[key]]
+        prefix = ()
+        for level in range(3):
+            if len({p[level] for p in paths}) != 1:
+                break
+            prefix += (paths[0][level],)
+        if prefix:
+            rows[key] = classification_row(taxonomy, EQUITY, "toss_common", now, Decimal("0.5"), prefix=prefix,
+                                           evidence={"toss_candidates": sorted(candidates[key])})
+    return rows
+
 
 def toss_rows(taxonomy: Taxonomy, sectors: dict, members: dict, mapping: dict, held: list[InstrumentKey],
               now: datetime) -> tuple[dict, dict]:
     rows, problems = {}, {}
     for key in held:
-        market = VENUE_MARKETS.get(key.venue)
-        if key.kind != "stock" or market is None:
+        if key.kind != "stock" or VENUE_MARKETS.get(key.venue) is None:
             continue
-        paths = sorted(p for p in (sector_path(sectors, sid) for sid in members.get((market, key.symbol), ())) if p)
+        paths, unknown, targets = toss_targets(sectors, members, mapping, key)
         if not paths:
             problems[key] = "not_in_toss_sectors"
             continue
-        unknown = [p for p in paths if p not in mapping]
-        deepest = max(p.count("/") for p in paths)
-        targets = {mapping[p] for p in paths if p.count("/") == deepest and p in mapping and mapping[p] is not None}
-        if any(p.count("/") == deepest for p in unknown):
-            problems[key] = "unmapped_toss_sector"
-        elif len(targets) > 1:
+        if len(targets) > 1:
             problems[key] = "conflicting_toss_sectors"
         elif not targets:
-            problems[key] = "toss_sector_outside_taxonomy"
+            problems[key] = "unmapped_toss_sector" if unknown else "toss_sector_outside_taxonomy"
         else:
             rows[key] = classification_row(taxonomy, EQUITY, "toss", now, Decimal("0.8"), targets.pop(),
                                            evidence={"toss_sectors": paths})
     return rows, problems
 
 
-def sync_toss(conn: sqlite3.Connection, rows: dict, problems: dict, now: datetime, taxonomy_version: str) -> int:
+def sync_toss(conn: sqlite3.Connection, rows: dict, problems: dict, now: datetime, taxonomy_version: str,
+              source: str = "toss", enqueue: bool = True, tx: bool = True, evidence: dict | None = None) -> int:
     written = 0
-    with write_tx(conn):
-        current = repo.latest_by_source(conn, "toss")
+    with write_tx(conn) if tx else nullcontext(conn):
+        current = repo.latest_by_source(conn, source)
         for key, row in rows.items():
             instrument = repo.instrument_id(conn, key, now)
             if not _same(current.get((key.kind, key.venue, key.symbol)), row):
@@ -185,12 +216,18 @@ def sync_toss(conn: sqlite3.Connection, rows: dict, problems: dict, now: datetim
         for key, reason in problems.items():
             instrument = repo.instrument_id(conn, key, now)
             existing = current.get((key.kind, key.venue, key.symbol))
-            if existing is not None and existing["asset_class"] != repo.REVOKED:
-                revoke = {"taxonomy_version": taxonomy_version, "asset_class": repo.REVOKED, "source": "toss",
-                          "evidence": {"reason": reason}, "confidence": Decimal(1),
-                          "valid_from": max(now, parse_iso(existing["valid_from"])), "fund": False}
+            state = {"reason": reason, **(evidence or {}).get(key, {})}
+            active = existing is not None and existing["asset_class"] != repo.REVOKED
+            changed = evidence is not None and (existing is None or json.loads(existing["evidence"]) != state)
+            if active or changed:
+                revoke = {"taxonomy_version": taxonomy_version, "asset_class": repo.REVOKED, "source": source,
+                          "evidence": state, "confidence": Decimal(1),
+                          "valid_from": max(now, parse_iso(existing["valid_from"])) if existing else now,
+                          "fund": False}
                 repo.insert_classification_row(conn, instrument, revoke, now)
                 written += 1
+            if not enqueue:
+                continue
             conn.execute("""INSERT INTO reclassification_queue
                               (instrument_id, reason, first_at, last_attempt_at, attempts)
                             VALUES (?, ?, ?, NULL, 0)
