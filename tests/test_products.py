@@ -193,7 +193,8 @@ def test_regression_collector_keeps_last_good_products_on_invalid_reload(tmp_pat
     from portfolio_monitor.storage.db import connect, migrate
     from datetime import datetime, timezone
     f = tmp_path / "p.toml"
-    f.write_text(product("S", 'type = "single_sector"\nmultiple = "2"\nsector = "Health Care"'))
+    valid = product("S", 'type = "single_sector"\nmultiple = "2"\nsector = "Health Care"')
+    f.write_text(valid)
     conn = connect(tmp_path / "t.db")
     migrate(conn)
     now = datetime(2026, 12, 20, tzinfo=timezone.utc)
@@ -205,6 +206,10 @@ def test_regression_collector_keeps_last_good_products_on_invalid_reload(tmp_pat
     assert Collector.product_lookup(stub)(now)(K("stock", "US", "S")).multiple == 2
     assert conn.execute("SELECT COUNT(*) FROM alerts WHERE alert_key = 'classification:products' "
                         "AND resolved_at IS NULL").fetchone()[0] == 1
+    f.write_text(valid)
+    assert Collector.product_lookup(stub)(now)(K("stock", "US", "S")).multiple == 2
+    assert conn.execute("SELECT resolved_at FROM alerts WHERE alert_key = 'classification:products'").fetchone()[0]
+    assert conn.execute("SELECT COUNT(*) FROM product_versions").fetchone()[0] == 1
 
 
 def history_db(tmp_path):
