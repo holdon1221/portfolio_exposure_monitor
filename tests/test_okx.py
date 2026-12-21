@@ -480,6 +480,23 @@ def test_regression_imr_is_parsed_without_failing_the_fetch(imr, expected, inval
     assert cross.margin is None and cross.extra["imr"] == expected and cross.extra.get("imr_invalid", False) is invalid
 
 
+def test_regression_non_string_position_currency_is_dropped_before_persistence(tmp_path):
+    from portfolio_monitor.storage import repo
+    from portfolio_monitor.storage.db import connect, migrate
+    positions = json.loads(json.dumps(FIXTURES["/api/v5/account/positions"]))
+    positions["data"][0]["ccy"] = {"x": 1}
+    fetch = run(make(Recorder({"/api/v5/account/positions": lambda r: httpx.Response(200, json=positions)})))
+    assert fetch.status is FetchStatus.OK
+    assert next(p for p in fetch.positions if p.position_key == "pos:1").currency is None
+    conn = connect(tmp_path / "m.db")
+    migrate(conn)
+    repo.register_account(conn, AccountConfig(id=ACC, provider="okx", type="exchange", label="O", secret="okx"), NOW)
+    run_id = repo.record_fetch(conn, fetch, NOW, 0, NOW)
+    loaded = repo.load_fetch(conn, run_id)
+    assert next(p for p in loaded.positions if p.position_key == "pos:1").currency is None
+    conn.close()
+
+
 def test_regression_swap_spec_edge_cases_stay_per_position():
     def instruments(r):
         bad = json.loads(json.dumps(INSTRUMENTS["SWAP"]))

@@ -306,7 +306,7 @@ async function exposure() {
         el("td", {}, d.margin === null ? "—" : `${d.margin} ${d.margin_currency || ""}`),
         el("td", {}, d.initial_margin_requirement ? `${d.initial_margin_requirement} ${d.margin_currency || ""}` : "—"),
         el("td", {}, d.margin_mode === "isolated" ? "격리" : d.margin_mode === "cross" ? "교차" : "—"),
-        el("td", {}, fmt(d.position_leverage, "배")), el("td", {}, d.upnl === null ? "—" : `${d.upnl}`)));
+        el("td", {}, fmt(d.position_leverage, "배")), el("td", {}, d.upnl === null ? "—" : `${d.upnl} ${d.margin_currency || ""}`.trim())));
     }
     parts.push(el("h3", {}, "선물·파생 포지션"), dt);
   }
