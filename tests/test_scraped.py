@@ -370,7 +370,9 @@ def test_regression_scraped_funds_keep_their_existing_keys():
     from portfolio_monitor.adapters.scraped import _instrument
     assert _instrument({"category": "fund", "productCode": "K55101BT3740"})[0] == \
         InstrumentKey("fund", "KR", "K55101BT3740")
-    assert _instrument({"category": "fund", "productCode": "ABC"})[0] == InstrumentKey("fund", "SCRAPED", "ABC")
+    first = _instrument({"category": "fund", "productCode": "ABC", "productName": "A fund"})[0]
+    second = _instrument({"category": "fund", "productCode": "ABC", "productName": "B fund"})[0]
+    assert first.kind == second.kind == "unresolved" and first != second
 
 
 def test_regression_reconciled_sub_unit_fx_rates_are_accepted():
@@ -394,3 +396,23 @@ def test_regression_reconciled_sub_unit_fx_rates_are_accepted():
     placeholder = json.loads(json.dumps(holdings))
     placeholder["holdings"][-1].update({"nativeEvaluationAmountRaw": "10,000", "fxRateRaw": "1"})
     assert "IDR" not in run(make(fake_call(holdings=placeholder))).cash
+
+
+def test_regression_broker_krw_cash_reconciles_and_reported_native_survives():
+    from portfolio_monitor.classification.resolver import Classifier
+    from portfolio_monitor.exposure.valuation import Market, Quote, value_account
+    holdings = json.loads(json.dumps(HOLDINGS))
+    holdings["holdings"].append({"brokerId": B, "accountNumber": ISA, "category": "cash", "currency": "USD",
+                                 "evaluationAmountRaw": "140,000", "nativeEvaluationAmountRaw": "100.00",
+                                 "fxRateRaw": "1,400"})
+    accounts = json.loads(json.dumps(ACCOUNTS))
+    accounts["accounts"][0]["totalAssetRaw"] = "9,127,000"
+    fetch = run(make(fake_call(accounts=accounts, holdings=holdings)))
+    moved = value_account(fetch, Market({}, {"KRW": Decimal(1), "USD": Decimal(1410)}), Classifier({}), lambda k: None)
+    assert moved.nav_quality != "indeterminate"
+    assert not [leaf for leaf in moved.leaves if leaf.classification.asset_class == "Unknown data"
+                and leaf.entity.startswith("remainder")]
+    aapl = next(p for p in fetch.positions if p.instrument.symbol == "AAPL")
+    no_usd = value_account(fetch, Market({aapl.instrument: Quote(Decimal("238700"), "KRW", "live")}, {"KRW": Decimal(1)}),
+                           Classifier({}), lambda k: None)
+    assert no_usd.currencies["USD|security"]["native"] == aapl.market_value
