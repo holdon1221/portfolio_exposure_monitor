@@ -223,7 +223,12 @@ class ProductLookup:
 
     def __call__(self, key: InstrumentKey) -> Product | None:
         product = self.products.get(key)
-        if product is None and key not in self.removed and (legacy := key.legacy_scraped_fund()) is not None:
+        if product is None and key.kind in ("stock", "etf"):
+            alternate = InstrumentKey("etf" if key.kind == "stock" else "stock", key.venue, key.symbol)
+            if alternate in self.products or key not in self.removed:
+                key = alternate
+                product = self.products.get(key)
+        elif product is None and key not in self.removed and (legacy := key.legacy_scraped_fund()) is not None:
             key = legacy
             product = self.products.get(key)
         if product is not None:

@@ -179,9 +179,12 @@ def test_listings_build_isin_map_and_constituents_resolve(tmp_path):
     from datetime import date
     from decimal import Decimal as D
     from portfolio_monitor.etf.versions import Holding, Parsed, store_version
-    rows = {"NYSE": [{"symbol": "ABC", "isinCode": "US0000000AB1"}],
-            "NASDAQ": [{"symbol": "MU", "isinCode": "US5951121038"}],
-            "AMEX": [{"symbol": "ZZZ", "isinCode": None}], "KOSPI": [{"symbol": "005930", "isinCode": "KR7005930003"}],
+    rows = {"NYSE": [{"symbol": "ABC", "isinCode": "US0000000AB1", "securityType": "FOREIGN_STOCK"}],
+            "NASDAQ": [{"symbol": "MU", "isinCode": "US5951121038", "securityType": "FOREIGN_STOCK"}],
+            "AMEX": [{"symbol": "ZZZ", "isinCode": None, "securityType": "FOREIGN_ETF"},
+                     {"symbol": "ABC", "isinCode": None, "securityType": "FOREIGN_ETF"}],
+            "KOSPI": [{"symbol": "005930", "isinCode": "KR7005930003", "securityType": "STOCK"},
+                      {"symbol": "012345", "isinCode": None, "securityType": "ETF"}],
             "KOSDAQ": [{"symbol": "091990", "isinCode": "KR7091990002"}]}
 
     def handler(request):
@@ -190,8 +193,10 @@ def test_listings_build_isin_map_and_constituents_resolve(tmp_path):
         return httpx.Response(200, json={"result": rows[request.url.params["market"]]})
 
     a = TossAdapter("acct", {"client_id": "i", "client_secret": "s"}, transport=httpx.MockTransport(handler))
-    listing = asyncio.run(toss_listings(a))
+    listing, funds = asyncio.run(toss_listings(a))
     assert listing["US5951121038"] == ("US", "MU") and listing["KR7005930003"] == ("XKRX", "005930")
+    assert funds == {K("stock", "US", "ABC"): None, K("stock", "US", "MU"): False, K("stock", "US", "ZZZ"): True,
+                     K("stock", "XKRX", "005930"): False, K("stock", "XKRX", "012345"): True}
     conn = connect(tmp_path / "i.db")
     migrate(conn)
     repo.save_isin_map(conn, listing, NOW)
