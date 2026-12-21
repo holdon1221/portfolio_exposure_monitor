@@ -30,6 +30,7 @@ from portfolio_monitor.models import (
     NavQuality,
     Position,
     RawResponse,
+    fiat_code,
     utc_now,
 )
 
@@ -289,6 +290,7 @@ class KiwoomAdapter:
             seen_currencies: set[str] = set()
             for row in us_cash_rows:
                 currency = str(row.get("crnc_code", "")).strip()
+                currency = fiat_code(currency) or currency
                 if not CURRENCY_RE.fullmatch(currency) or currency in seen_currencies:
                     raise ParseError("unexpected_item")
                 seen_currencies.add(currency)

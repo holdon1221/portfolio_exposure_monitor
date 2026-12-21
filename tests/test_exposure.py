@@ -1022,3 +1022,13 @@ def test_regression_currency_rows_of_excluded_accounts_stay_visible_outside_nav(
         assert currency_config_digest() != before
     finally:
         configure_currencies(*saved)
+
+
+def test_regression_currency_subtotals_keep_known_parts():
+    from portfolio_monitor.exposure.valuation import AccountValuation, _add_currency
+    result = AccountValuation("a", None, "exact")
+    _add_currency(result, "GBP", "fiat", D(5), None, None, "fiat")
+    _add_currency(result, "GBP", "fiat", None, D(20000), None, "fiat")
+    row = result.currencies["GBP|fiat"]
+    assert (row["native"], row["krw"], row["native_partial"], row["krw_partial"]) == (D(5), D(20000), True, True)
+    assert not result.currency_complete

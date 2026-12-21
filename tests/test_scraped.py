@@ -371,3 +371,18 @@ def test_regression_scraped_funds_keep_their_existing_keys():
     assert _instrument({"category": "fund", "productCode": "K55101BT3740"})[0] == \
         InstrumentKey("fund", "KR", "K55101BT3740")
     assert _instrument({"category": "fund", "productCode": "ABC"})[0] == InstrumentKey("fund", "SCRAPED", "ABC")
+
+
+def test_regression_reconciled_sub_unit_fx_rates_are_accepted():
+    holdings = json.loads(json.dumps(HOLDINGS))
+    for h in holdings["holdings"]:
+        if h["category"] == "cash" and not h.get("currency"):
+            h["currency"] = "KRW"
+    holdings["holdings"].append({"brokerId": B, "accountNumber": ISA, "category": "cash", "currency": "IDR",
+                                 "evaluationAmountRaw": "10,000", "nativeEvaluationAmountRaw": "100,000",
+                                 "fxRateRaw": "0.10"})
+    fetch = run(make(fake_call(holdings=holdings)))
+    assert fetch.status is FetchStatus.OK and fetch.cash.get("IDR") == Decimal(100000)
+    placeholder = json.loads(json.dumps(holdings))
+    placeholder["holdings"][-1].update({"nativeEvaluationAmountRaw": "10,000", "fxRateRaw": "1"})
+    assert "IDR" not in run(make(fake_call(holdings=placeholder))).cash

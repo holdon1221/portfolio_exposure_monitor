@@ -10,7 +10,7 @@ from portfolio_monitor.config import AccountConfig
 from portfolio_monitor.etf.rebalance import carried_forward
 from portfolio_monitor.etf.versions import Composer, component_keys
 from portfolio_monitor.exposure.aggregate import aggregate
-from portfolio_monitor.exposure.valuation import AccountValuation, value_account
+from portfolio_monitor.exposure.valuation import AccountValuation, add_known, value_account
 from portfolio_monitor.market.book import QuoteBook
 from portfolio_monitor.models import InstrumentKey, currency_config_digest, iso, parse_iso
 from portfolio_monitor.storage import repo
@@ -50,10 +50,10 @@ def merge_currencies(valuations: dict, states: dict) -> tuple[dict, bool]:
         excluded = account not in included
         for key, row in v.currencies.items():
             merged = currencies.setdefault(f"{key}|excluded" if excluded else key,
-                                           {**row, "native": Decimal(0), "krw": Decimal(0), "excluded": excluded})
+                                           {**row, "native": None, "krw": None, "native_partial": False,
+                                            "krw_partial": False, "excluded": excluded})
             for field_name in ("krw", "native"):
-                merged[field_name] = None if row[field_name] is None or merged[field_name] is None \
-                    else merged[field_name] + row[field_name]
+                add_known(merged, field_name, row[field_name], row.get(f"{field_name}_partial", False))
     complete = included == set(states) and all(valuations[a].currency_complete for a in included)
     return currencies, complete
 
