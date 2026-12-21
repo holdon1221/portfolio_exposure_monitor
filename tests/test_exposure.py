@@ -658,6 +658,17 @@ def test_regression_out_of_range_contracts_never_reach_aggregation():
     assert agg["futures_gross"] is None and agg["totals"]["gross"] == 0
 
 
+def test_regression_unclassified_direct_positions_keep_their_valuation_quality():
+    stock = Position("pos:s", K("stock", "XNAS", "NEWCO"), D(1), "KRW", D(100))
+    live = Market({K("stock", "XNAS", "NEWCO"): Quote(D(100), "KRW", "live")}, {"KRW": ONE})
+    result = value_account(fetch([stock], cash={"KRW": D(100)}), live, lambda k: None, compose)
+    leaf = next(leaf for leaf in result.leaves if leaf.entity == "stock:XNAS:NEWCO")
+    assert leaf.classification.asset_class == "Unknown data" and leaf.quality == "exact"
+    agg = aggregate(result.leaves, D(200), True, result.unvalued, result.derivatives)
+    assert agg["effective_leverage"] == D("0.5") and agg["effective_leverage_complete"] is True
+    assert agg["coverage"]["unknown_abs"] == D(100)
+
+
 def test_regression_swap_price_keys_follow_the_contract_currencies():
     from portfolio_monitor.models import AccountFetch as F, FetchStatus as S
     from portfolio_monitor.snapshot import _price_keys
