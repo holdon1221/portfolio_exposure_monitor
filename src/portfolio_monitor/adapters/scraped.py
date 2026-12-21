@@ -25,6 +25,7 @@ CATEGORIES = {"domestic_stock", "foreign_stock", "fund", "retirement", "financia
 NUMBER_RE = re.compile(r"([+-]?)((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?)")
 KRW_UNITS = ("원", "KRW")
 QUANTITY_UNITS = ("주", "좌")
+UNIT_RE = re.compile(r"(.*?)\s*([^\d\s(),.+\-]+)")
 KR_CODE_RE = re.compile(r"A?([0-9A-Z]{6})")
 US_CODE_RE = re.compile(r"[A-Z][A-Z0-9.\-]{0,11}")
 CURRENCY_RE = re.compile(r"[A-Z0-9]{2,10}")
@@ -40,10 +41,11 @@ def parse_amount(raw, field: str, units: tuple[str, ...] = ()) -> Decimal:
     prefixed = bool(units) and "원" in units and text.startswith("₩")
     if prefixed:
         text = text[1:]
-    for unit in units:
-        if text.endswith(unit) and not prefixed:
-            text = text[: -len(unit)].rstrip()
-            break
+    suffix = UNIT_RE.fullmatch(text)
+    if suffix and not prefixed:
+        if suffix.group(2) not in units:
+            raise ParseError("bad_number", field)
+        text = suffix.group(1)
     negative = text.startswith("(") and text.endswith(")")
     if negative:
         text = text[1:-1]

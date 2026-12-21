@@ -275,6 +275,31 @@ def test_regression_unlisted_scraped_cash_currency_stays_unknown():
     assert fetch.status is FetchStatus.OK and fetch.cash.get("USDT") == Decimal("100.00")
 
 
+def test_regression_overlapping_alias_units_parse_whole_suffixes():
+    from portfolio_monitor.models import CURRENCIES, configure_currencies
+    saved = (tuple(CURRENCIES["fiat"]), dict(CURRENCIES["aliases"]))
+    try:
+        configure_currencies(saved[0], {"XKRW": "KRW", "SD": "USD"})
+        plain = json.loads(json.dumps(HOLDINGS))
+        for h in plain["holdings"]:
+            if h["category"] == "cash" and not h.get("currency"):
+                h["currency"] = "KRW"
+        base = run(make(fake_call(holdings=plain)))
+        holdings = json.loads(json.dumps(plain))
+        for h in holdings["holdings"]:
+            if h["category"] == "domestic_stock":
+                h["currency"], h["currentPriceRaw"] = "XKRW", "35,000 XKRW"
+            if h["category"] == "foreign_stock":
+                h["currency"] = "SD"
+                h["currentPriceRaw"], h["nativeEvaluationAmountRaw"] = "170.50 USD", "1,705.00 USD"
+        aliased = run(make(fake_call(holdings=holdings)))
+        assert aliased.status is base.status
+        assert {p.position_key: (p.currency, p.price, p.market_value) for p in aliased.positions} == \
+            {p.position_key: (p.currency, p.price, p.market_value) for p in base.positions}
+    finally:
+        configure_currencies(*saved)
+
+
 def test_regression_scraped_rows_apply_configured_aliases():
     from portfolio_monitor.models import CURRENCIES, configure_currencies
     saved = (tuple(CURRENCIES["fiat"]), dict(CURRENCIES["aliases"]))
