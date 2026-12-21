@@ -91,7 +91,7 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
     futures_valued = all(d.get("notional_krw") is not None for d in futures)
     return {
         "currencies": {key: {**row, "pct_nav": None if row["krw"] is None or row.get("excluded")
-                             else _ratio(row["krw"], ratio_nav)}
+                             or row.get("krw_partial") else _ratio(row["krw"], ratio_nav)}
                        for key, row in sorted((currencies or {}).items())},
         "currency_complete": currency_complete and nav_complete,
         "fx_legs": list(fx_legs),

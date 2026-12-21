@@ -128,7 +128,8 @@ def _add_currency(result: AccountValuation, code: str, kind: str, native: Decima
     if krw is None or (native is None or ckind is None) and kind != "unattributed":
         result.currency_complete = False
     add_known(row, "krw", krw)
-    add_known(row, "native", native if kind != "unattributed" else Decimal(0))
+    if kind != "unattributed":
+        add_known(row, "native", native)
 
 
 def add_known(row: dict, name: str, value: Decimal | None, partial: bool = False) -> None:
@@ -267,7 +268,9 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
     account = fetch.account_id
     if fetch.status is not FetchStatus.OK:
         return AccountValuation(account, None, "missing")
-    cash_values = [market.to_krw(a, c) for c, a in fetch.cash.items()]
+    reported_cash = {c: Decimal(str(v)) for c, v in (fetch.detail.get("cash_krw") or {}).items()}
+    cash_values = [market.to_krw(a, c) if market.to_krw(a, c) is not None else reported_cash.get(c)
+                   for c, a in fetch.cash.items()]
     debt_values = [None if (v := market.to_krw(a, c)) is None else -v for c, a in fetch.liabilities.items()]
     nav_positions = [p for p in fetch.positions if _in_nav(p)]
     unconverted = {code: Decimal(str(krw)) for code, krw in (fetch.detail.get("unconverted_cash") or {}).items()}

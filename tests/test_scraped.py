@@ -383,6 +383,14 @@ def test_regression_reconciled_sub_unit_fx_rates_are_accepted():
                                  "fxRateRaw": "0.10"})
     fetch = run(make(fake_call(holdings=holdings)))
     assert fetch.status is FetchStatus.OK and fetch.cash.get("IDR") == Decimal(100000)
+    from portfolio_monitor.classification.resolver import Classifier
+    from portfolio_monitor.exposure.valuation import Market, value_account
+    result = value_account(fetch, Market({}, {"KRW": Decimal(1), "USD": Decimal(1400)}), Classifier({}),
+                           lambda k: None)
+    assert result.currencies["IDR|fiat"]["krw"] == Decimal(10000)
+    zero = json.loads(json.dumps(holdings))
+    zero["holdings"][-1].update({"evaluationAmountRaw": "900", "nativeEvaluationAmountRaw": "0", "fxRateRaw": "0.055"})
+    assert "IDR" not in run(make(fake_call(holdings=zero))).cash
     placeholder = json.loads(json.dumps(holdings))
     placeholder["holdings"][-1].update({"nativeEvaluationAmountRaw": "10,000", "fxRateRaw": "1"})
     assert "IDR" not in run(make(fake_call(holdings=placeholder))).cash

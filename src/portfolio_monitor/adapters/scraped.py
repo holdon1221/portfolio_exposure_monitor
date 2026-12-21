@@ -137,6 +137,7 @@ class ScrapedAdapter:
         foreign_ok = True
         cash: dict[str, Decimal] = {}
         unconverted: dict[str, Decimal] = {}
+        cash_krw: dict[str, Decimal] = {}
         positions: list[Position] = []
         cash_reported = True
         unreported_cash = Decimal(0)
@@ -163,6 +164,7 @@ class ScrapedAdapter:
             if category == "cash":
                 if native is not None and not ambiguous:
                     cash[currency] = cash.get(currency, Decimal(0)) + native
+                    cash_krw[currency] = cash_krw.get(currency, Decimal(0)) + value
                 elif not ambiguous:
                     unconverted[currency] = unconverted.get(currency, Decimal(0)) + value
                 raw_items.append({"category": category, "currency": currency, "value_krw": str(value)})
@@ -225,6 +227,7 @@ class ScrapedAdapter:
             detail={
                 "cash_currency_reported": cash_reported,
                 "unconverted_cash": {code: str(krw) for code, krw in unconverted.items()},
+                "cash_krw": {code: str(krw) for code, krw in cash_krw.items()},
                 "reconciliation": checks,
                 "non_holding_remainder_krw": remainder,
                 "nav_rule_confirmed": self.nav_confirmed,
@@ -243,7 +246,8 @@ class ScrapedAdapter:
             return None
         native = parse_amount(native_raw, "nativeEvaluationAmountRaw", units)
         fx = parse_amount(fx_raw, "fxRateRaw", krw_units())
-        if fx <= 0 or fx == 1 or abs(native * fx - value_krw) > max(TOLERANCE, abs(value_krw) * REL_TOLERANCE):
+        if fx <= 0 or fx == 1 or (native == 0) != (value_krw == 0) or native * value_krw < 0 \
+                or abs(native * fx - value_krw) > max(TOLERANCE, abs(value_krw) * REL_TOLERANCE):
             return None
         return native
 
