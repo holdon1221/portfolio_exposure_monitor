@@ -158,7 +158,8 @@ def _derivative_row(p: Position, leaf: Leaf | None, market: Market) -> dict:
     assigned = None if cross else p.margin
     requirement = p.extra.get("imr") if p.extra.get("imr") is not None else (
         p.margin if cross and p.margin is not None else None)
-    currency = p.currency or (p.extra.get("spec") or {}).get("settleCcy") or None
+    fallback = (p.extra.get("spec") or {}).get("settleCcy")
+    currency = p.currency or (fallback if isinstance(fallback, str) and fallback else None)
     isolated = p.extra.get("mgnMode") == "isolated"
     try:
         margin = _collateral_krw(assigned, currency, market)[0] if assigned is not None else None

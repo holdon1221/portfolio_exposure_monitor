@@ -623,6 +623,13 @@ def test_regression_overflowing_contract_values_margin_currency_and_futures_comp
     rows = {d["position"]: d for d in result.derivatives}
     assert "pos:big" in result.unvalued and rows["pos:big"]["notional_krw"] is None
     assert rows["pos:c"]["margin_currency"] == "USDC" and rows["pos:c"]["position_leverage"] == D(10)
+    inverse = {"ctVal": "100", "ctMult": "1", "ctValCcy": "USD", "ctType": "inverse", "settleCcy": ["BTC"]}
+    odd = Position("pos:i", K("swap", "OKX", "BTC-USD-SWAP"), D(1), None, D(100_000), margin=D("0.01"),
+                   extra={"instType": "SWAP", "spec": inverse, "mgnMode": "isolated"})
+    usd = Market({}, {"KRW": ONE, "USD": D(1400)})
+    oddrow = value_account(fetch([odd]), usd, classify, compose).derivatives[0]
+    assert oddrow["notional_krw"] == D(140_000) and oddrow["margin_currency"] is None
+    assert oddrow["position_leverage"] is None
     valued = [d for d in result.derivatives if d["position"] == "pos:c"]
     agg = aggregate(result.leaves, D(1_000_000), False, [], valued, False, True)
     assert agg["futures_complete"] is True and agg["futures_gross"] == abs(rows["pos:c"]["notional_krw"])
