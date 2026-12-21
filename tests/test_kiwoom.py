@@ -321,6 +321,23 @@ def test_regression_krw_alias_rows_are_not_counted_twice():
         configure_currencies(*saved)
 
 
+def test_regression_holding_currency_aliases_resolve_before_validation():
+    from portfolio_monitor.models import CURRENCIES, configure_currencies
+    saved = (tuple(CURRENCIES["fiat"]), dict(CURRENCIES["aliases"]))
+    try:
+        configure_currencies(saved[0], {"USD2": "USD"})
+        fake = Fake()
+        rows = json.loads(json.dumps(UST21070))
+        for row in rows["result_list"]:
+            row["crnc_code"] = "USD2"
+        fake.overrides["ust21070"] = lambda r: httpx.Response(200, json=rows)
+        fetch = run(make(fake))
+        assert fetch.status is FetchStatus.OK
+        assert {p.currency for p in fetch.positions if p.instrument.venue == "US"} == {"USD"}
+    finally:
+        configure_currencies(*saved)
+
+
 def test_http_429_is_rate_limited_and_retry_codes_documented():
     fake = Fake()
     fake.overrides["kt00001"] = lambda r: httpx.Response(429, json={"return_code": 1999, "return_msg": "x"})

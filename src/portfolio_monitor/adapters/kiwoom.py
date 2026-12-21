@@ -273,6 +273,7 @@ class KiwoomAdapter:
             for row in us_rows:
                 symbol = str(row.get("stk_cd", "")).strip()
                 currency = str(row.get("crnc_code", "")).strip()
+                currency = fiat_code(currency) or currency
                 if not US_SYMBOL_RE.fullmatch(symbol) or not CURRENCY_RE.fullmatch(currency):
                     raise ParseError("unexpected_item")
                 qty = _num(row.get("poss_qty"), "poss_qty")

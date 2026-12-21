@@ -1037,3 +1037,27 @@ def test_regression_currency_subtotals_keep_known_parts():
     _add_currency(result, "unattributed", "unattributed", None, D(1000))
     rest = result.currencies["unattributed|unattributed"]
     assert rest["native"] is None and rest["native_partial"] is False and rest["krw"] == D(1000)
+
+
+def test_regression_stored_alias_currencies_and_merged_unattributed_rows():
+    from types import SimpleNamespace
+    from portfolio_monitor.models import CURRENCIES, configure_currencies
+    from portfolio_monitor.snapshot import merge_currencies
+    saved = (tuple(CURRENCIES["fiat"]), dict(CURRENCIES["aliases"]))
+    try:
+        configure_currencies(saved[0], {"USX": "USD"})
+        aapl = K("stock", "US", "AAPL")
+        stored = Position("s", aapl, D(10), "USX", D(170), D(1700))
+        result = value_account(fetch([stored], cash={"KRW": D(0)}),
+                               Market({aapl: Quote(D(170), "USD", "live")}, {"KRW": ONE, "USD": D(1400)}), classify,
+                               compose)
+        assert result.currencies["USD|security"]["native"] == D(1700)
+    finally:
+        configure_currencies(*saved)
+    rest = {"currency": "unattributed", "kind": "unattributed", "peg": None, "iso": None, "currency_kind": None,
+            "native": None, "krw": D(100), "native_partial": False, "krw_partial": False}
+    merged, _ = merge_currencies({"a": SimpleNamespace(currencies={"unattributed|unattributed": rest},
+                                                       currency_complete=True)},
+                                 {"a": {"nav_krw": D(100), "nav_quality": "exact"}})
+    assert merged["unattributed|unattributed"]["native"] is None
+    assert merged["unattributed|unattributed"]["native_partial"] is False

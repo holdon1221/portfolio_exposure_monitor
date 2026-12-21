@@ -52,7 +52,7 @@ def merge_currencies(valuations: dict, states: dict) -> tuple[dict, bool]:
             merged = currencies.setdefault(f"{key}|excluded" if excluded else key,
                                            {**row, "native": None, "krw": None, "native_partial": False,
                                             "krw_partial": False, "excluded": excluded})
-            for field_name in ("krw", "native"):
+            for field_name in ("krw", "native") if row["kind"] != "unattributed" else ("krw",):
                 add_known(merged, field_name, row[field_name], row.get(f"{field_name}_partial", False))
     complete = included == set(states) and all(valuations[a].currency_complete for a in included)
     return currencies, complete
