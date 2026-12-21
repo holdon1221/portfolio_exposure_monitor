@@ -58,18 +58,19 @@ def test_mapping_conflicts_and_unknowns(tmp_path):
             K("stock", "US", "MU"), K("stock", "US", "NOPE"), K("asset", "CRYPTO", "BTC")]
     rows, problems = toss_rows(taxonomy, sectors, members, mapping, held, NOW)
     assert {k.symbol: r["sub_industry"] for k, r in rows.items()} == {"005930": "Memory", "105560": "Commercial Banks",
-                                                                       "MU": "Memory", "000660": "Memory"}
-    assert problems == {K("stock", "US", "NOPE"): "not_in_toss_sectors"}
+                                                                       "MU": "Memory"}
+    assert problems == {K("stock", "US", "NOPE"): "not_in_toss_sectors",
+                        K("stock", "XKRX", "000660"): "conflicting_toss_sectors"}
     rows2, problems2 = toss_rows(taxonomy, sectors, members, {"Tech/Chips/Memory": None}, held[:1], NOW)
     assert rows2 == {} and problems2 == {K("stock", "XKRX", "005930"): "toss_sector_outside_taxonomy"}
     rows3, problems3 = toss_rows(taxonomy, sectors, members, {}, held[:1], NOW)
     assert problems3 == {K("stock", "XKRX", "005930"): "unmapped_toss_sector"}
     conn = connect(tmp_path / "t.db")
     migrate(conn)
-    assert sync_toss(conn, rows, problems, NOW, taxonomy.version) == 4
+    assert sync_toss(conn, rows, problems, NOW, taxonomy.version) == 3
     assert sync_toss(conn, rows, problems, NOW, taxonomy.version) == 0
     queued = {r[0] for r in conn.execute("SELECT reason FROM reclassification_queue")}
-    assert queued == {"not_in_toss_sectors"}
+    assert queued == {"not_in_toss_sectors", "conflicting_toss_sectors"}
     current = repo.latest_by_source(conn, "toss")
     assert json.loads(current[("stock", "XKRX", "005930")]["evidence"]) == {"toss_sectors": ["Tech/Chips/Memory"]}
 
@@ -165,7 +166,10 @@ def test_market_symbols_empty_catalog_and_mapping_shape(tmp_path):
 def test_shipped_mapping_targets_exist_in_taxonomy():
     from portfolio_monitor.classification.resolver import load_toss_mapping
     mapping = load_toss_mapping(load_taxonomy())
-    assert len(mapping) >= 20 and all(v is not None for v in mapping.values())
+    assert len(mapping) >= 20
+    assert {k for k, v in mapping.items() if v is None} == {
+        "IT/양자컴퓨터", "IT/인공지능", "기계/로봇", "반도체/반도체부품소재/반도체 전공정 소재", "반도체/종합반도체",
+        "의료/제약/일반의약품", "전력에너지/신재생에너지/태양광에너지"}
 
 
 def test_listings_build_isin_map_and_constituents_resolve(tmp_path):
@@ -201,7 +205,7 @@ def test_listings_build_isin_map_and_constituents_resolve(tmp_path):
     assert sorted(c.key.symbol for c in comp.components) == ["MU", "XX0000000001"]
 
 
-def test_deepest_toss_path_breaks_ties():
+def test_independent_toss_paths_conflict_and_lineages_walk_up():
     taxonomy = load_taxonomy()
     sectors = {"1": ("IT", None), "2": ("AI", "1"), "3": ("Chips", None), "4": ("Fabless", "3"), "5": ("Design", "4"),
                "6": ("Memory", "3"), "7": ("DRAM", "6")}
@@ -209,12 +213,15 @@ def test_deepest_toss_path_breaks_ties():
                "Chips/Memory/DRAM": "Memory"}
     key = K("stock", "US", "NVDA")
     rows, problems = toss_rows(taxonomy, sectors, {("US", "NVDA"): {"2", "5"}}, mapping, [key], NOW)
+    assert rows == {} and problems == {key: "conflicting_toss_sectors"}
+    rows, problems = toss_rows(taxonomy, sectors, {("US", "NVDA"): {"4", "5"}},
+                               {"Chips/Fabless": "Logic & Processors"}, [key], NOW)
     assert rows[key]["sub_industry"] == "Logic & Processors" and problems == {}
     rows, problems = toss_rows(taxonomy, sectors, {("US", "NVDA"): {"5", "7"}}, mapping, [key], NOW)
     assert rows == {} and problems == {key: "conflicting_toss_sectors"}
     rows, problems = toss_rows(taxonomy, sectors, {("US", "NVDA"): {"2", "5"}}, {"IT/AI": "Enterprise Applications"},
                                [key], NOW)
-    assert problems == {key: "unmapped_toss_sector"}
+    assert rows[key]["sub_industry"] == "Enterprise Applications" and problems == {}
 
 
 def test_isin_map_is_point_in_time_and_ambiguity_deactivates(tmp_path):
