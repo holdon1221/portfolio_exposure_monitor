@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -22,6 +23,7 @@ from portfolio_monitor.adapters.common import (
     opt_num,
     provider_code,
     prune,
+    valid_swap_spec,
 )
 from portfolio_monitor.models import (
     AccountFetch,
@@ -47,6 +49,7 @@ TIMEOUT_CODES = {"50004"}
 VALUATION_CCY = "USDT"
 DERIVATIVES = {"SWAP", "FUTURES", "OPTION"}
 SPEC_TTL = timedelta(hours=24)
+SPEC_MISS_RETRY = timedelta(minutes=5)
 SPEC_FIELDS = ("ctVal", "ctMult", "ctValCcy", "ctType", "settleCcy", "uly", "instFamily")
 REL_TOLERANCE = Decimal("0.0005")
 ABS_TOLERANCE = Decimal("1")
@@ -70,26 +73,30 @@ FIAT = frozenset({
 })
 
 
-def _inst_family(inst_id: str) -> str:
-    parts = inst_id.split("-")
-    if len(parts) < 2:
-        raise ParseError("bad_inst_id")
-    return "-".join(parts[:2])
-
-
 def _close(a: Decimal, b: Decimal) -> bool:
     return abs(a - b) <= max(ABS_TOLERANCE, abs(b) * REL_TOLERANCE)
 
 
-def _valid_spec(inst_type: str, spec: dict | None) -> bool:
-    if not spec or not spec.get("ctValCcy"):
-        return False
+def _imr(value) -> tuple[Decimal | None, bool]:
     try:
-        if num(spec.get("ctVal")) <= 0 or num(spec.get("ctMult")) <= 0:
-            return False
+        return opt_num(value, "imr"), False
     except ParseError:
-        return False
-    return inst_type == "OPTION" or spec.get("ctType") in ("linear", "inverse")
+        return None, True
+
+
+def _code(value) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _reported_quantity(p: dict) -> Decimal | None:
+    try:
+        pos = num(p.get("pos"), "pos")
+    except ParseError:
+        return None
+    side = p.get("posSide") or "net"
+    if side == "net":
+        return pos
+    return pos.copy_abs() if side == "long" else pos.copy_abs().copy_negate() if side == "short" else None
 
 
 class OkxAdapter:
@@ -106,13 +113,17 @@ class OkxAdapter:
         self.spacing = Spacing(0.2)
         self.public_spacing = PUBLIC_SPACING
         self.clock = clock
-        self._specs: dict[tuple[str, str | None], tuple[datetime, dict[str, dict]]] = {}
+        self._specs: dict[str, tuple[datetime, dict[str, dict]]] = {}
+        self._spec_missing = False
+        self._miss_refresh: datetime | None = None
+        self._spec_task: asyncio.Task | None = None
 
     def sign(self, timestamp: str, method: str, request_path: str, body: str = "") -> str:
         digest = hmac.new(self._secret, f"{timestamp}{method}{request_path}{body}".encode(), hashlib.sha256).digest()
         return base64.b64encode(digest).decode()
 
-    async def _get(self, path: str, params: dict | None = None, signed: bool = True) -> tuple[list, dict]:
+    async def _get(self, path: str, params: dict | None = None, signed: bool = True,
+                   strict: bool = True) -> tuple[list, dict]:
         headers = {}
         if signed:
             query = urlencode(params) if params else ""
@@ -146,23 +157,41 @@ class OkxAdapter:
                 raise AuthError(mapped)
             raise ProviderError(mapped)
         data = body.get("data")
-        if not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
+        if not isinstance(data, list) or (strict and not all(isinstance(item, dict) for item in data)):
             raise ParseError("unexpected_shape")
         return data, body
 
-    async def _specs_for(self, inst_type: str, family: str | None) -> dict[str, dict]:
-        cached = self._specs.get((inst_type, family))
+    async def _load_swap_specs(self) -> None:
+        data, _ = await self._get(INSTRUMENTS, {"instType": "SWAP"}, signed=False, strict=False)
+        specs = {item["instId"]: {k: item.get(k) for k in SPEC_FIELDS} for item in data
+                 if isinstance(item, dict) and isinstance(item.get("instId"), str)}
+        if specs:
+            self._specs["SWAP"] = (self.clock(), specs)
+
+    def _refresh_specs(self) -> None:
+        cached = self._specs.get("SWAP")
+        now = self.clock()
+        retry = self._spec_missing and (self._miss_refresh is None or now - self._miss_refresh >= SPEC_MISS_RETRY)
+        if (not cached or now - cached[0] >= SPEC_TTL or retry) and (self._spec_task is None or self._spec_task.done()):
+            if retry:
+                self._miss_refresh, self._spec_missing = now, False
+            self._spec_task = asyncio.create_task(self._load_swap_specs())
+            self._spec_task.add_done_callback(lambda task: task.cancelled() or task.exception())
+
+    def _swap_specs(self) -> tuple[dict[str, dict], str | None]:
+        cached = self._specs.get("SWAP")
         if cached and self.clock() - cached[0] < SPEC_TTL:
-            return cached[1]
-        params = {"instType": inst_type}
-        if family:
-            params["instFamily"] = family
-        data, _ = await self._get(INSTRUMENTS, params, signed=False)
-        specs = {item["instId"]: {k: item.get(k) for k in SPEC_FIELDS} for item in data}
-        self._specs[(inst_type, family)] = (self.clock(), specs)
-        return specs
+            return cached[1], None
+        task = self._spec_task
+        if cached and (task is None or task.done()):
+            return {}, "catalog_expired"
+        if task is None or not task.done():
+            return {}, "catalog_pending"
+        exc = None if task.cancelled() else task.exception()
+        return {}, (getattr(exc, "code", None) or type(exc).__name__) if exc else "missing_contract_spec"
 
     async def fetch(self, requested_at: datetime) -> AccountFetch:
+        self._refresh_specs()
         raws = []
         results = {}
         for name, path, params in (
@@ -175,15 +204,18 @@ class OkxAdapter:
             data, body = await self._get(path, params)
             results[name] = data
             raws.append(RawResponse(path, prune(body, RAW_KEEP, RAW_NUMERIC)))
-        specs = {}
+        specs, catalog, failure = {}, None, None
         for p in results["positions"]:
-            inst_type = p["instType"]
-            if inst_type in DERIVATIVES:
-                family = _inst_family(p["instId"]) if inst_type == "OPTION" else None
-                spec = (await self._specs_for(inst_type, family)).get(p["instId"])
-                if not _valid_spec(inst_type, spec):
-                    self._specs.pop((inst_type, family), None)
-                    raise ParseError("missing_contract_spec")
+            if p.get("instType") == "SWAP" and isinstance(p.get("instId"), str):
+                if catalog is None and failure is None:
+                    catalog, failure = self._swap_specs()
+                spec = (catalog or {}).get(p["instId"])
+                if failure is None and spec is None:
+                    self._spec_missing = True
+                if failure is not None:
+                    spec = {"unavailable": failure}
+                elif not valid_swap_spec(spec):
+                    spec = {"unavailable": "missing_contract_spec"}
                 specs[p["instId"]] = spec
         received_at = self.clock()
         return self._build(results, specs, raws, requested_at, received_at)
@@ -228,7 +260,18 @@ class OkxAdapter:
             asset(f"funding:{d['ccy']}", d["ccy"], num(d["bal"], "bal"), {"wallet": "funding"})
         for d in results["savings"]:
             asset(f"earn:savings:{d['ccy']}", d["ccy"], num(d["amt"], "amt"), {"wallet": "earn_savings"})
-        for p in results["positions"]:
+        for index, p in enumerate(results["positions"]):
+            inst_type = p.get("instType")
+            if not isinstance(inst_type, str) or inst_type in DERIVATIVES and inst_type != "SWAP":
+                inst_id = p.get("instId") if isinstance(p.get("instId"), str) and p.get("instId") else f"row{index}"
+                kind = inst_type.lower() if isinstance(inst_type, str) else "unsupported"
+                qty = _reported_quantity(p)
+                positions.append(Position(f"unsupported:{index}:{kind}:{inst_id}", InstrumentKey(kind, "OKX", inst_id),
+                                          qty if qty is not None else Decimal(0),
+                                          extra={"instType": inst_type if isinstance(inst_type, str) else None,
+                                                 "unsupported": True, "quantity_reported": qty is not None,
+                                                 "posId": _code(p.get("posId"))}))
+                continue
             positions.append(self._position(p, specs.get(p["instId"])))
 
         total = num(valuation["totalBal"], "totalBal")
@@ -278,9 +321,9 @@ class OkxAdapter:
         if side == "net":
             qty = pos
         elif side == "long":
-            qty = abs(pos)
+            qty = pos.copy_abs()
         elif side == "short":
-            qty = -abs(pos)
+            qty = pos.copy_abs().copy_negate()
         else:
             raise ParseError("bad_pos_side")
         inst_type = p["instType"]
@@ -289,10 +332,10 @@ class OkxAdapter:
             position_key=f"pos:{p['posId']}",
             instrument=InstrumentKey(inst_type.lower(), "OKX", p["instId"]),
             quantity=qty,
-            currency=(p.get("posCcy") or p.get("ccy")) if margin_leg else p.get("ccy"),
+            currency=_code(p.get("posCcy")) or _code(p.get("ccy")) if margin_leg else _code(p.get("ccy")),
             price=opt_num(p.get("markPx"), "markPx"),
             notional=opt_num(p.get("notionalUsd"), "notionalUsd"),
-            margin=opt_num(p.get("imr") if p.get("mgnMode") == "cross" else p.get("margin"), "margin"),
+            margin=opt_num(p.get("margin"), "margin") if p.get("mgnMode") == "isolated" else None,
             upnl=opt_num(p.get("upl"), "upl"),
             extra={
                 "instType": inst_type,
@@ -303,8 +346,8 @@ class OkxAdapter:
                 "liab": p.get("liab"),
                 "liabCcy": p.get("liabCcy"),
                 "lever": p.get("lever"),
-                "deltaBS": p.get("deltaBS"),
-                "deltaPA": p.get("deltaPA"),
+                "imr": _imr(p.get("imr"))[0],
+                "imr_invalid": _imr(p.get("imr"))[1],
                 "notionalUsd": p.get("notionalUsd"),
                 "spec": spec,
                 "balance_reflected": margin_leg,

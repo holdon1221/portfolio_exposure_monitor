@@ -134,20 +134,32 @@ async function overview() {
   const noData = states.length > 0 && fresh === 0 && t.nav_krw === null;
   const unvalued = latest.coverage.unvalued_positions;
   const amount = (v) => (noData ? "자료 없음" : money(v, rate));
-  const exposureNote = unvalued ? `미평가 ${unvalued}건 제외` : "";
+  const missing = (latest.missing_accounts || []).length;
+  const exposureNote = [missing ? `누락 계좌 ${missing}개 — 부분 값` : "", unvalued ? `미평가 ${unvalued}건 제외` : ""]
+    .filter(Boolean).join(" · ");
   $("overview-cards").replaceChildren(
     card("NAV", money(t.nav_krw, rate), partialNote, "card primary"),
     card("현금", amount(latest.cash_total), cashDetails(latest, amount, partialNote)),
     card("Gross", amount(t.gross), `${pct(latest.totals_pct.gross)} NAV ${exposureNote}`.trim()),
     card("Net", amount(t.net), `${pct(latest.totals_pct.net)} NAV ${exposureNote}`.trim()),
     card("Long / Short", `${amount(t.long)}`, `Short ${amount(t.short)}`),
+    card("실배율", latest.effective_leverage === null || latest.effective_leverage === undefined ? "산출 불가"
+      : `${Number(latest.effective_leverage).toFixed(2)}배${latest.effective_leverage_complete ? "" : " (근사·부분)"}`,
+      "Gross ÷ NAV · 현금성 자산 제외"),
     card("계좌", `${fresh}/${states.length}`, "최신 수집"),
     card(latest.coverage.partial ? "분류 커버리지 (평가분 기준)" : "분류 커버리지",
       latest.coverage.ratio === null ? "—" : pct(Number(latest.coverage.ratio) * 100),
       `분모: 평가된 리스크 Gross ${amount(latest.coverage.total_abs)} · 미분류 `
         + amount(Number(latest.coverage.total_abs) - Number(latest.coverage.classified_abs))
         + (unvalued ? ` · 미평가 ${unvalued}건 제외` : "") + (latest.missing_accounts.length ? " · 누락 계좌 제외" : "")));
-  $("overview-meta").textContent = `계산 ${utc(latest.retrieved_at)} UTC · rev ${latest.revision} (${latest.revision_kind})`;
+  if ((latest.derivatives || []).some((d) => d.type === "SWAP")) {
+    const futures = latest.futures_gross === null || latest.futures_gross === undefined ? "산출 불가"
+      : amount(latest.futures_gross);
+    $("overview-cards").append(card("선물 Gross", futures, latest.futures_complete === false
+      ? "부분 값 — 미평가 선물 또는 누락 계좌" : "명목금액 기준"));
+  }
+  $("overview-meta").textContent = `계산 ${utc(latest.retrieved_at)} UTC · rev ${latest.revision} (${latest.revision_kind})`
+    + ` · 계산 기준 ${latest.calculation_version || "이전 기준"}`;
   const failed = (await Promise.allSettled([history(), industries()])).find((r) => r.status === "rejected");
   if (failed) throw failed.reason;
 }
@@ -273,12 +285,32 @@ async function exposure() {
     if (open) table.append(el("tr", { class: "detail-row" }, el("td", { colspan: "9" }, details(r, rate))));
   }
   const d = data.denominators || {};
+  const lev = data.effective_leverage === null || data.effective_leverage === undefined ? "산출 불가"
+    : `${Number(data.effective_leverage).toFixed(2)}배${data.effective_leverage_complete ? "" : " (근사·부분)"}`;
   const note = data.status === "missing" ? "이 계좌는 해당 시각에 누락 상태입니다."
     : [`기준 ${utc(data.as_of)} UTC`, data.completeness === "partial" ? "부분 값" : "",
       `% NAV 분모 ${d.nav_ratios_defined ? money(d.nav, rate) : "미확정"}`, `구성비 분모 리스크 Gross ${money(d.gross, rate)}`,
-      "현금성 자산 제외", data.coverage && data.coverage.unvalued_positions ? `미평가 ${data.coverage.unvalued_positions}건 제외` : ""]
+      "현금성 자산 제외", `실배율 ${lev}`,
+      data.coverage && data.coverage.unvalued_positions ? `미평가 ${data.coverage.unvalued_positions}건 제외` : ""]
       .filter(Boolean).join(" · ");
-  $("exposure-table").replaceChildren(el("p", { class: "muted" }, note), table);
+  const parts = [el("p", { class: "muted" }, note), table];
+  if ((data.derivatives || []).length) {
+    const fmt = (v, suffix = "") => (v === null || v === undefined ? "산출 불가" : `${Number(v).toFixed(2)}${suffix}`);
+    const dt = el("table", {}, el("tr", {}, ...["포지션", "종류", "방향", "명목", "설정 레버리지", "배정 증거금",
+      "개시증거금 요구액", "마진 방식", "포지션 실배율", "미실현손익"].map((h) => el("th", {}, h))));
+    for (const d of data.derivatives) {
+      dt.append(el("tr", {}, el("td", {}, d.position), el("td", {}, d.type || "—"),
+        el("td", {}, d.side === "long" ? "매수" : d.side === "short" ? "매도" : "미평가"),
+        el("td", {}, d.notional_krw === null ? "미평가" : money(d.notional_krw, rate)),
+        el("td", {}, d.configured_leverage ? `${d.configured_leverage}배` : "—"),
+        el("td", {}, d.margin === null ? "—" : `${d.margin} ${d.margin_currency || ""}`),
+        el("td", {}, d.initial_margin_requirement ? `${d.initial_margin_requirement} ${d.margin_currency || ""}` : "—"),
+        el("td", {}, d.margin_mode === "isolated" ? "격리" : d.margin_mode === "cross" ? "교차" : "—"),
+        el("td", {}, fmt(d.position_leverage, "배")), el("td", {}, d.upnl === null ? "—" : `${d.upnl} ${d.margin_currency || ""}`.trim())));
+    }
+    parts.push(el("h3", {}, "선물·파생 포지션"), dt);
+  }
+  $("exposure-table").replaceChildren(...parts);
   await drawPeriod();
 }
 

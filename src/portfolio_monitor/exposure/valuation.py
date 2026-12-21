@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from portfolio_monitor.adapters.common import ParseError, num
+from portfolio_monitor.adapters.common import ParseError, num, valid_swap_spec
 from portfolio_monitor.exposure.lookthrough import (
     CASH,
     CRYPTO,
@@ -18,8 +18,9 @@ from portfolio_monitor.exposure.lookthrough import (
 )
 from portfolio_monitor.models import AccountFetch, FetchStatus, InstrumentKey, Position
 
-DERIVATIVES = frozenset({"swap", "futures", "option"})
+DERIVATIVES = frozenset({"swap", "futures", "option", "unsupported"})
 NOTIONAL_TOLERANCE = Decimal("0.005")
+MAX_NOTIONAL_KRW = Decimal(10) ** 18
 REMAINDER_TOLERANCE = Decimal("1000")
 PROVIDER_REL_TOLERANCE = Decimal("0.0005")
 REVALUED_REL_TOLERANCE = Decimal("0.005")
@@ -52,7 +53,9 @@ class AccountValuation:
     residuals: list[tuple[tuple[str, ...], Decimal]] = field(default_factory=list)
     unvalued: list[str] = field(default_factory=list)
     flags: list[str] = field(default_factory=list)
+    derivatives: list[dict] = field(default_factory=list)
     products: set[str] = field(default_factory=set)
+    nav_inputs_exact: bool = True
 
 
 def _crypto_key(code: str) -> InstrumentKey:
@@ -107,36 +110,25 @@ def _derivative_leaf(account: str, p: Position, market: Market,
     inst_type = p.extra.get("instType", p.instrument.kind.upper())
     family = str(spec.get("instFamily") or spec.get("uly") or p.instrument.symbol)
     underlying = _crypto_key(family.split("-")[0])
-    if inst_type == "OPTION":
-        delta_usd, delta_coin = p.extra.get("deltaBS"), p.extra.get("deltaPA")
-        exposure = None
-        try:
-            if delta_usd not in (None, ""):
-                exposure = market.to_krw(num(delta_usd, "deltaBS"), "USD")
-            if exposure is None and delta_coin not in (None, "") and underlying in market.prices:
-                quote = market.prices[underlying]
-                exposure = market.to_krw(num(delta_coin, "deltaPA") * quote.price, quote.currency)
-        except ParseError:
-            exposure = None
-        if exposure is None:
-            return None, [f"option_without_delta:{p.position_key}"]
-        return classified_leaf(account, underlying, _risk_class(classify, underlying), exposure, "estimated",
-                               (p.instrument.symbol,)), []
+    if inst_type != "SWAP":
+        return None, [f"unsupported_product:{p.position_key}"]
+    if not valid_swap_spec(spec):
+        return None, [f"missing_contract_spec:{p.position_key}"]
+    if spec["ctType"] == "linear" and p.price is None:
+        return None, [f"missing_mark:{p.position_key}"]
     try:
         size = p.quantity * num(spec["ctVal"], "ctVal") * num(spec["ctMult"], "ctMult")
-    except (KeyError, ParseError):
-        return None, [f"missing_contract_spec:{p.position_key}"]
-    if spec.get("ctType") == "linear":
-        if p.price is None:
-            return None, [f"missing_mark:{p.position_key}"]
-        exposure = market.to_krw(size * p.price, str(spec.get("settleCcy") or family.split("-")[-1]))
-    elif spec.get("ctType") == "inverse":
-        exposure = market.to_krw(size, str(spec.get("ctValCcy") or "USD"))
-    else:
-        return None, [f"unsupported_contract:{p.position_key}"]
+        if spec["ctType"] == "linear":
+            exposure, quality = _collateral_krw(size * p.price, spec["settleCcy"], market)
+        else:
+            exposure, quality = _collateral_krw(size, spec["ctValCcy"], market)
+    except ArithmeticError:
+        return None, [f"invalid_contract_value:{p.position_key}"]
+    if exposure is not None and (abs(exposure) > MAX_NOTIONAL_KRW or (exposure == 0 and p.quantity != 0)):
+        return None, [f"invalid_contract_value:{p.position_key}"]
     if exposure is None:
         return None, [f"missing_fx:{p.position_key}"]
-    quality, flags = "exact", []
+    flags = []
     reported, usd_rate = p.extra.get("notionalUsd"), market.fx.get("USD")
     try:
         reported = None if reported in (None, "") else num(reported, "notionalUsd")
@@ -144,14 +136,51 @@ def _derivative_leaf(account: str, p: Position, market: Market,
         reported = None
         flags.append(f"notional_unparsed:{p.position_key}")
     if reported is not None and reported != 0:
-        if usd_rate is None:
-            quality = "estimated"
+        try:
+            mismatch = None if usd_rate is None else \
+                abs(abs(exposure / usd_rate) - abs(Decimal(reported))) > abs(Decimal(reported)) * NOTIONAL_TOLERANCE
+        except ArithmeticError:
+            mismatch = None
+        if mismatch is None:
             flags.append(f"notional_unchecked:{p.position_key}")
-        elif abs(abs(exposure / usd_rate) - abs(Decimal(reported))) > abs(Decimal(reported)) * NOTIONAL_TOLERANCE:
+        elif mismatch:
             quality = "estimated"
             flags.append(f"notional_mismatch:{p.position_key}")
     return classified_leaf(account, underlying, _risk_class(classify, underlying), exposure, quality,
                            (p.instrument.symbol,)), flags
+
+
+def _collateral_krw(amount: Decimal, currency: str | None, market: Market) -> tuple[Decimal | None, str]:
+    if currency is None:
+        return None, "exact"
+    direct = market.to_krw(amount, currency)
+    quote = market.prices.get(_crypto_key(currency))
+    if direct is not None or quote is None:
+        return direct, "exact"
+    return market.to_krw(amount * quote.price, quote.currency), "exact" if quote.quality in ("live", "nav") else "estimated"
+
+
+def _derivative_row(p: Position, leaf: Leaf | None, market: Market) -> dict:
+    notional = leaf.exposure if leaf is not None else None
+    cross = p.extra.get("mgnMode") == "cross"
+    assigned = None if cross else p.margin
+    requirement = p.extra.get("imr") if p.extra.get("imr") is not None else (
+        p.margin if cross and p.margin is not None else None)
+    currency = next((c for c in (p.currency, (p.extra.get("spec") or {}).get("settleCcy"))
+                     if isinstance(c, str) and c), None)
+    isolated = p.extra.get("mgnMode") == "isolated"
+    try:
+        margin = _collateral_krw(assigned, currency, market)[0] if assigned is not None else None
+        leverage = abs(notional) / margin if isolated and notional is not None and margin is not None and margin > 0 \
+            else None
+    except ArithmeticError:
+        margin = leverage = None
+    return {"position": p.position_key, "type": p.extra.get("instType", p.instrument.kind.upper()),
+            "side": None if p.quantity == 0 else ("long" if p.quantity > 0 else "short"),
+            "notional_krw": notional, "configured_leverage": p.extra.get("lever"), "margin": assigned,
+            "margin_currency": currency, "margin_krw": margin, "margin_mode": p.extra.get("mgnMode"),
+            "initial_margin_requirement": requirement,
+            "upnl": p.upnl, "position_leverage": leverage}
 
 
 def value_account(fetch: AccountFetch, market: Market, classify: Callable[[InstrumentKey], Classification | None],
@@ -163,13 +192,15 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
     cash_values = [market.to_krw(a, c) for c, a in fetch.cash.items()]
     debt_values = [None if (v := market.to_krw(a, c)) is None else -v for c, a in fetch.liabilities.items()]
     nav_positions = [p for p in fetch.positions if _in_nav(p)]
-    revalued = _sum([_first(_valuations(p, market))[0] for p in nav_positions] + cash_values + debt_values)
+    nav_values = [_first(_valuations(p, market)) for p in nav_positions]
+    revalued = _sum([value for value, _ in nav_values] + cash_values + debt_values)
     provider = _sum([_first(_provider_values(p, market))[0] for p in nav_positions] + cash_values + debt_values)
     if fetch.equity_reported:
         nav = _sum([market.to_krw(a, c) for c, a in fetch.equity_reported.items()])
     else:
         nav = revalued
     result = AccountValuation(account, nav, fetch.nav_quality.value if nav is not None else "missing")
+    result.nav_inputs_exact = bool(fetch.equity_reported) or all(q == "exact" for _, q in nav_values)
     for currency, value in zip(fetch.cash, cash_values):
         if value is None:
             result.unvalued.append(f"cash:{currency}")
@@ -182,6 +213,7 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
         if p.instrument.kind in DERIVATIVES:
             leaf, flags = _derivative_leaf(account, p, market, classify)
             result.flags.extend(flags)
+            result.derivatives.append(_derivative_row(p, leaf, market))
             if leaf is None:
                 result.unvalued.append(p.position_key)
             else:
