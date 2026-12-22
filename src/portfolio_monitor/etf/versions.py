@@ -27,6 +27,7 @@ COUNT_DROP_LIMIT = Decimal("0.2")
 JUMP_LOW, JUMP_HIGH = Decimal("0.5"), Decimal(2)
 MAX_DEPTH = 5
 UNMAPPED = "[notional not mapped] "
+IMMATERIAL = UNMAPPED + "[immaterial] "
 INDEX_SWAP = "[index swap] "
 BALANCING_KEYS = ("other-assets", "other-liabilities")
 BALANCING_SUFFIX = " not itemized (fund totals)"
