@@ -214,6 +214,36 @@ def test_an_outage_stops_the_round_after_three_failures(tmp_path):
     assert dart.calls[4:] == symbols[3:]
 
 
+def test_an_outage_pauses_companies_that_are_due_at_different_times(tmp_path):
+    symbols = [f"9100{n}0" for n in range(10)]
+    dart = Dart(dict.fromkeys(symbols, "26110"), symbols)
+    h = DartHarness(tmp_path, dart)
+    for n in range(len(symbols)):
+        h.hold(*(K("stock", "XKRX", s) for s in symbols[:n + 1]))
+        h.tick(minutes=5)
+    dart.error, outage = ProviderError("opendart_800"), len(dart.calls)
+    h.tick(days=6, hours=23)
+    for _ in range(36):
+        h.tick(minutes=10)
+    assert 0 < len(dart.calls) - outage <= 3 * 6
+    dart.error = None
+    for _ in range(12):
+        h.tick(minutes=10)
+    assert not h.collector.dart_failed and "classification:opendart" not in h.alerts()
+
+
+def test_one_failing_company_never_pauses_a_new_holding(tmp_path):
+    dart = Dart({"900020": "20119"})
+    dart.broken = {"900010": ProviderError("opendart_800")}
+    h = DartHarness(tmp_path, dart)
+    h.hold(A)
+    for _ in range(6):
+        h.tick(hours=1)
+    h.hold(A, LATER)
+    h.tick(minutes=1)
+    assert dart.calls[-1] == "900020"
+
+
 def test_code_never_withdraws_a_class_that_only_krx_gives(tmp_path):
     dart = Dart({"900030": "201"}, listed=("900030",))
     h = DartHarness(tmp_path, dart, upname(k900030="제약"))

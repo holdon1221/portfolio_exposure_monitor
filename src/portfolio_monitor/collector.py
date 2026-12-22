@@ -118,6 +118,7 @@ class Collector:
         self.dart_failed_at: datetime | None = None
         self.dart_at: dict[InstrumentKey, datetime] = {}
         self.dart_failed: dict[InstrumentKey, datetime] = {}
+        self.dart_streak: set[InstrumentKey] = set()
         self.dart_codes: dict[InstrumentKey, tuple[str, str] | None] = {}
         self.dart_changed = False
         self.corp_codes: dict[str, str] = {}
@@ -308,7 +309,7 @@ class Collector:
         return self.corp_codes.get(symbol)
 
     async def refresh_industry_codes(self, keys: list[InstrumentKey]) -> None:
-        known, failure, failures = self.industry_codes(keys), None, 0
+        known, failure = self.industry_codes(keys), None
         self.dart_failed_at = None
         for key in keys:
             stored = known.get(key, (None, None))[1]
@@ -318,14 +319,16 @@ class Collector:
                 if code is None and stored and (corp := await self.corp_code(key.symbol)) not in (None, stored):
                     code = await self.dart.industry(corp, key.symbol)
             except Exception as exc:
-                failure, failures = exc, failures + 1
+                failure = exc
                 self.dart_failed[key] = self.clock()
-                if failures == DART_FAILURES or isinstance(exc, (AuthError, RateLimitError)):
+                self.dart_streak.add(key)
+                if len(self.dart_streak) >= DART_FAILURES or isinstance(exc, (AuthError, RateLimitError)):
                     self.dart_failed_at = self.clock()
                 if self.dart_failed_at is not None:
+                    self.dart_streak.clear()
                     break
                 continue
-            failures = 0
+            self.dart_streak.clear()
             self.dart_at[key] = self.clock()
             self.dart_failed.pop(key, None)
             self.dart_codes[key] = (code, corp) if code else None
