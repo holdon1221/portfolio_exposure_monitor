@@ -8,10 +8,11 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
-from portfolio_monitor.classification.etf_names import classify_name
+from portfolio_monitor.classification.etf_names import NameFacts, classify_name
+from portfolio_monitor.classification.products import maturity_bucket
 from portfolio_monitor.classification.taxonomy import Taxonomy, TaxonomyError
 from portfolio_monitor.exposure.lookthrough import CASH, CASH_EQUIVALENT, COMMODITIES, CRYPTO, \
-    EQUITY, FIXED_INCOME, INDEX, OTHER, STABLECOINS, Classification
+    EQUITY, FIXED_INCOME, FX, INDEX, MULTI_ASSET, OTHER, STABLECOINS, UNKNOWN, Classification
 from portfolio_monitor.market.feeds import sector_path
 from portfolio_monitor.models import InstrumentKey, fiat_code, iso, parse_iso
 from portfolio_monitor.storage import repo
@@ -19,7 +20,7 @@ from portfolio_monitor.storage.db import write_tx
 
 STABLECOIN_CODES = frozenset({"USDT", "USDC", "DAI", "FDUSD", "TUSD", "USDE", "PYUSD", "USDP", "USDD", "USD1",
                               "RLUSD", "USDG"})
-ASSET_CLASSES = frozenset({EQUITY, OTHER, FIXED_INCOME, COMMODITIES, INDEX, CASH_EQUIVALENT})
+ASSET_CLASSES = frozenset({EQUITY, OTHER, FIXED_INCOME, COMMODITIES, INDEX, CASH_EQUIVALENT, FX, MULTI_ASSET})
 DEFAULT_OVERRIDES = Path(__file__).with_name("overrides.toml")
 DEFAULT_TOSS_MAPPING = Path(__file__).with_name("toss_sectors.toml")
 VENUE_MARKETS = {"XKRX": "KR", "US": "US"}
@@ -108,10 +109,13 @@ class Classifier:
         if row is None:
             return None
         self.used.add(str(row["classification_id"]))
-        multiple = json.loads(row.get("evidence") or "{}").get("multiple") if row["fund"] else None
-        return Classification(row["asset_class"], row["sector"], row["industry_group"], row["industry"],
+        evidence = json.loads(row.get("evidence") or "{}") if row["fund"] else {}
+        multiple = evidence.get("multiple")
+        unknown = row["fund"] and row["asset_class"] == EQUITY and "basis" not in evidence
+        return Classification(UNKNOWN if unknown else row["asset_class"], row["sector"], row["industry_group"], row["industry"],
                               row["sub_industry"], row["entity"], bool(row["fund"]),
-                              index=row["entity"] if row["asset_class"] == INDEX else None,
+                              country=evidence.get("country"), maturity=evidence.get("maturity"),
+                              index=evidence.get("index") or (row["entity"] if row["asset_class"] == INDEX else None),
                               multiple=Decimal(multiple) if multiple else None)
 
 
@@ -207,9 +211,20 @@ def toss_rows(taxonomy: Taxonomy, sectors: dict, members: dict, mapping: dict, h
     return rows, problems
 
 
+def _maturity(facts: NameFacts, now: datetime) -> str | None:
+    if facts.years:
+        buckets = {maturity_bucket(y) for y in facts.years}
+        return buckets.pop() if len(buckets) == 1 else None
+    if facts.matures:
+        months = (facts.matures[0] - now.year) * 12 + facts.matures[1] - now.month
+        return maturity_bucket(Decimal(max(0, months)) / 12)
+    return None
+
+
 def sync_listing_funds(conn: sqlite3.Connection, taxonomy: Taxonomy, targets: set[InstrumentKey],
                        listings: dict[InstrumentKey, bool | None], now: datetime,
-                       info: dict[InstrumentKey, tuple[str, Decimal]]) -> None:
+                       info: dict[InstrumentKey, tuple[str, Decimal | None]],
+                       profiles: dict[InstrumentKey, tuple[str | None, bool]] | None = None) -> None:
     source = "toss_listing"
     previous = repo.latest_by_source(conn, source)
     rows = {}
@@ -217,16 +232,26 @@ def sync_listing_funds(conn: sqlite3.Connection, taxonomy: Taxonomy, targets: se
         if listings.get(key) is not True:
             continue
         existing = previous.get((key.kind, key.venue, key.symbol))
-        if key not in info and existing is not None and existing["asset_class"] != repo.REVOKED:
+        active = existing is not None and existing["asset_class"] != repo.REVOKED
+        name, multiple = info.get(key, (None, None))
+        if multiple is None and active:
             continue
-        found, evidence = None, {"listing": "ETF"}
-        if key in info:
-            name, multiple = info[key]
-            found = classify_name(name, multiple) if key.venue == "XKRX" else None
-            evidence |= {"name": name, "multiple": format(multiple.normalize(), "f")}
-        asset_class, entity = found or (EQUITY, None)
-        rows[key] = classification_row(taxonomy, asset_class, source, now, Decimal("0.8") if found else Decimal(1),
-                                       entity=entity, fund=True, evidence=evidence)
+        evidence, facts = {"listing": "ETF"} | ({"name": name} if name else {}), None
+        if multiple is not None:
+            evidence["multiple"] = format(multiple.normalize(), "f")
+            stored = json.loads(existing["evidence"]) if active else {}
+            tracked, exempt = (profiles or {}).get(key) or (
+                (stored.get("tracked_index"), stored.get("tax_exempt", False)) if stored.get("name") == name
+                else (None, False))
+            evidence |= {k: v for k, v in (("tracked_index", tracked), ("tax_exempt", exempt)) if v}
+            facts = classify_name(name, multiple, tracked, exempt) if key.venue == "XKRX" else None
+        if facts is not None:
+            found = {"basis": "provider", "country": facts.country, "index": facts.index, "issuer": facts.issuer,
+                     "maturity": _maturity(facts, now)}
+            evidence |= {k: v for k, v in found.items() if v}
+        rows[key] = classification_row(taxonomy, facts.asset_class if facts else EQUITY, source, now,
+                                       Decimal("0.8") if facts else Decimal(1), entity=facts.entity if facts else None,
+                                       fund=True, evidence=evidence, prefix=facts.levels if facts else ())
     retired = {}
     for ident, row in previous.items():
         key = InstrumentKey(*ident)

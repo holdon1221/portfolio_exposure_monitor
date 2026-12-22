@@ -63,7 +63,8 @@ def test_registry_and_fund_fallback(conn, tmp_path):
     assert conn.execute("SELECT leverage FROM etf_metadata").fetchone()[0] == "-2"
     cls = classifier_at(conn, T0 + timedelta(hours=2), T0 + timedelta(hours=2))(key)
     leaves = expand("a", key, D(100), "exact", lambda k: cls, lambda k: None).leaves
-    assert [(leaf.classification.asset_class, leaf.reason) for leaf in leaves] == [("Unknown data", "holdings_missing")]
+    assert [(leaf.classification.asset_class, leaf.reason, leaf.exposure) for leaf in leaves] == \
+        [("Unknown data", "holdings_missing", -200)]
 
 
 def _q(**kw):

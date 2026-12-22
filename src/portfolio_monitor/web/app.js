@@ -1,7 +1,7 @@
 "use strict";
 
 const NON_EQUITY = new Set(["Cryptocurrency", "Stablecoins", "Fixed Income", "Commodities", "Other", "Unknown data",
-  "FX", "Index"]);
+  "FX", "Index", "Multi-Asset"]);
 const STALE_SNAPSHOT_MS = 3 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 20000;
 const state = {
@@ -153,6 +153,10 @@ async function overview() {
       latest.coverage.ratio === null ? "—" : pct(Number(latest.coverage.ratio) * 100),
       `분모: 평가된 리스크 Gross ${amount(latest.coverage.total_abs)} · 미분류·데이터 부족 `
         + amount(Number(latest.coverage.total_abs) - Number(latest.coverage.classified_abs))
+        + (latest.coverage.product_level_abs === undefined || !Number(latest.coverage.total_abs) ? "" : ` · 상품 단위 분류 ${
+          pct(Number(latest.coverage.product_level_abs) / Number(latest.coverage.total_abs) * 100)}, 구성종목 분해 ${
+          pct(Number(latest.coverage.look_through_abs) / Number(latest.coverage.total_abs) * 100)}, 직접 보유 ${
+          pct(Number(latest.coverage.direct_abs) / Number(latest.coverage.total_abs) * 100)}`)
         + (unvalued ? ` · 미평가 ${unvalued}건 제외` : "") + (latest.missing_accounts.length ? " · 누락 계좌 제외" : "")));
   if ((latest.derivatives || []).some((d) => d.type === "SWAP")) {
     const futures = latest.futures_gross === null || latest.futures_gross === undefined ? "산출 불가"

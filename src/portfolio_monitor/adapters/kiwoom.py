@@ -38,7 +38,8 @@ ORIGINS = ("https://api.kiwoom.com",)
 TOKEN = "/oauth2/token"
 DOMESTIC = "/api/dostk/acnt"
 US = "/api/us/acnt"
-TR_PATH = {"kt00018": DOMESTIC, "kt00001": DOMESTIC, "ust21070": US, "ust21120": US}
+ETF = "/api/dostk/etf"
+TR_PATH = {"kt00018": DOMESTIC, "kt00001": DOMESTIC, "ust21070": US, "ust21120": US, "ka40002": ETF}
 ALLOW = {("POST", TOKEN, None)} | {("POST", path, tr) for tr, path in TR_PATH.items()}
 KST = ZoneInfo("Asia/Seoul")
 JSON_HEADERS = {"Content-Type": "application/json;charset=UTF-8"}
@@ -173,7 +174,7 @@ class KiwoomAdapter:
             raise ParseError("invalid_json")
         return payload
 
-    async def _tr(self, tr: str, body: dict, list_key: str) -> tuple[dict, list[dict], list[dict]]:
+    async def _tr(self, tr: str, body: dict, list_key: str | None) -> tuple[dict, list[dict], list[dict]]:
         path = TR_PATH[tr]
         first, rows, pages = None, [], []
         cont, next_key = None, None
@@ -199,6 +200,8 @@ class KiwoomAdapter:
                     raise_for_status(response)
                     _raise_code(code)
                 break
+            if list_key is None:
+                return payload, [], [payload]
             page_rows = payload.get(list_key)
             if not isinstance(page_rows, list) or not all(isinstance(r, dict) for r in page_rows):
                 raise ParseError("unexpected_shape")
@@ -221,6 +224,11 @@ class KiwoomAdapter:
                 raise ParseError("repeated_cursor")
             cursors.add(next_key)
         raise ParseError("too_many_pages")
+
+    async def fund_profile(self, symbol: str) -> tuple[str | None, bool]:
+        payload, _, _ = await self._tr("ka40002", {"stk_cd": symbol}, None)
+        index = payload.get("etfobjt_idex_nm")
+        return (index.strip()[:100] or None if isinstance(index, str) else None), payload.get("etftxon_type") == "비과세"
 
     async def fetch(self, requested_at: datetime) -> AccountFetch:
         raws = []

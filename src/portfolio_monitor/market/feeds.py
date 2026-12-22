@@ -276,8 +276,8 @@ async def toss_listings(adapter: TossAdapter) -> tuple[dict[str, tuple[str, str]
 
 
 async def toss_fund_info(adapter: TossAdapter,
-                         keys: list[InstrumentKey]) -> dict[InstrumentKey, tuple[str, Decimal]]:
-    out: dict[InstrumentKey, tuple[str, Decimal]] = {}
+                         keys: list[InstrumentKey]) -> dict[InstrumentKey, tuple[str, Decimal | None]]:
+    out: dict[InstrumentKey, tuple[str, Decimal | None]] = {}
     by_symbol = {k.symbol: k for k in keys}
     symbols = sorted(by_symbol)
     for start in range(0, len(symbols), MAX_SYMBOLS):
@@ -292,9 +292,8 @@ async def toss_fund_info(adapter: TossAdapter,
             try:
                 factor = num(row.get("leverageFactor"), "leverageFactor")
             except ParseError:
-                continue
-            if factor and abs(factor) <= MAX_LEVERAGE:
-                out[key] = name.strip(), factor
+                factor = None
+            out[key] = name.strip(), factor if factor and abs(factor) <= MAX_LEVERAGE else None
     return out
 
 

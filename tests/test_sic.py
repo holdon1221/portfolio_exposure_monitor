@@ -204,7 +204,7 @@ def collector_stub(conn, monkeypatch, members, sec_client, toss_ok=True, held=()
         return {}, {}
 
     async def fund_info(_, keys):
-        return {}
+        return {k: ("Synthetic Fund", Decimal(1)) for k in keys}
     monkeypatch.setattr(collector, "toss_fund_info", fund_info)
     monkeypatch.setattr(collector, "toss_sectors", sectors)
     monkeypatch.setattr(collector, "toss_listings", listings)
@@ -212,7 +212,7 @@ def collector_stub(conn, monkeypatch, members, sec_client, toss_ok=True, held=()
     monkeypatch.setattr(collector, "load_toss_mapping", lambda taxonomy: mapping or MAPPING3)
     monkeypatch.setattr(repo, "latest_position_keys", lambda c, ids, now: set(held))
     stub = SimpleNamespace(conn=conn, taxonomy=TAX, clock=lambda: NOW, accounts=[], sec=sec_client,
-                           toss_market=object())
+                           toss_market=object(), adapters={})
     for name, fn in vars(collector.Collector).items():
         if callable(fn) and not name.startswith("__"):
             setattr(stub, name, MethodType(fn, stub))
