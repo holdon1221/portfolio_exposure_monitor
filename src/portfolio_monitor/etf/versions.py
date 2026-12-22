@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 import tomllib
 from collections.abc import Callable
@@ -105,9 +106,11 @@ def sync_registry(conn: sqlite3.Connection, registry: dict[InstrumentKey, Regist
                 (instrument, entry.issuer, entry.index_id, None if entry.leverage is None else str(entry.leverage),
                  entry.source, entry.source_ref, iso(now)))
         existing = current.get((key.kind, key.venue, key.symbol))
-        if existing is None or not existing["fund"] or existing["asset_class"] == REVOKED:
+        evidence = {"registry": entry.source} | ({} if entry.leverage is None else {"multiple": str(entry.leverage)})
+        if existing is None or not existing["fund"] or existing["asset_class"] == REVOKED \
+                or json.loads(existing["evidence"]).get("multiple") != evidence.get("multiple"):
             row = {"taxonomy_version": taxonomy.version, "asset_class": "Equity", "source": "issuer",
-                   "evidence": {"registry": entry.source}, "confidence": ONE, "valid_from": now,
+                   "evidence": evidence, "confidence": ONE, "valid_from": now,
                    "entity": f"{entry.issuer} {key.symbol}", "fund": True, "themes": ()}
             repo.insert_classification(conn, instrument, row, now)
 
