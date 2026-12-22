@@ -207,6 +207,23 @@ def test_observed_changes_never_upgrade(conn):
     assert st[("S&P 500", "unscheduled", "2027-02-02T23:00:00.000000Z")] == "observed_change"
 
 
+def test_corrected_filing_repeats_no_observation(conn):
+    def store(day, names, revision, hours):
+        at = datetime(2027, 2, 3, tzinfo=timezone.utc) + timedelta(hours=hours)
+        rows = [Holding(n, "security", K("stock", "US", n), weight=D(1) / len(names)) for n in names]
+        assert store_version(conn, FUND, Parsed(day, "issuer_full", rows, effective_at=at, parser_revision=revision),
+                             None, at, [], at)[1] in ("new", "correction")
+        observe_changes(conn, at)
+        return [json.loads(r["evidence"])["added"] for r in conn.execute(
+            "SELECT evidence FROM rebalance_observations WHERE kind = 'observed_change' ORDER BY observation_id")]
+    first, second = date(2027, 1, 4), date(2027, 2, 1)
+    assert store(first, ["AAA", "BBB"], "r1", 0) == store(first, ["AAA", "BBB"], "r2", 1) == []
+    for hours, revision in enumerate(("r2", "r3", "r4"), 2):
+        assert store(second, ["AAA", "CCC"], revision, hours) == [["stock:US:CCC"]]
+    assert store(first, ["AAA", "BBB"], "r4", 5) == [["stock:US:CCC"]]
+    assert store(second, ["AAA", "DDD"], "r5", 6) == [["stock:US:CCC"], ["stock:US:DDD"]]
+
+
 def test_collector_runs_maintenance_hourly(conn, tmp_path):
     from portfolio_monitor.collector import Collector
     from portfolio_monitor.config import Settings
