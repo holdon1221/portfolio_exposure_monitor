@@ -222,6 +222,7 @@ class Collector:
                     funds = [k for k in seen | known if listings.get(k) is True]
                     if funds:
                         info = await toss_fund_info(self.toss_market, funds)
+                    seen -= set(funds) - set(info)
                     repo.resolve_alert(self.conn, "listings:toss", now)
                 except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError, sqlite3.Error) as exc:
                     complete = False

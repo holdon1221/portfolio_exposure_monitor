@@ -9,8 +9,7 @@ from decimal import Decimal
 
 import httpx
 
-from portfolio_monitor.adapters.common import ParseError, ProviderError, ReadOnlyClient, Spacing, num, opt_num, \
-    provider_code
+from portfolio_monitor.adapters.common import ParseError, ProviderError, ReadOnlyClient, Spacing, num, provider_code
 from portfolio_monitor.adapters.toss import CALENDARS, EXCHANGE_RATE, PRICES, SECTORS, STOCKS, STOCKS_ALL, TossAdapter
 from portfolio_monitor.models import InstrumentKey, utc_now
 
@@ -277,8 +276,8 @@ async def toss_listings(adapter: TossAdapter) -> tuple[dict[str, tuple[str, str]
 
 
 async def toss_fund_info(adapter: TossAdapter,
-                         keys: list[InstrumentKey]) -> dict[InstrumentKey, tuple[str, Decimal | None]]:
-    out: dict[InstrumentKey, tuple[str, Decimal | None]] = {}
+                         keys: list[InstrumentKey]) -> dict[InstrumentKey, tuple[str, Decimal]]:
+    out: dict[InstrumentKey, tuple[str, Decimal]] = {}
     by_symbol = {k.symbol: k for k in keys}
     symbols = sorted(by_symbol)
     for start in range(0, len(symbols), MAX_SYMBOLS):
@@ -290,8 +289,12 @@ async def toss_fund_info(adapter: TossAdapter,
             if key is None or LISTING_MARKETS.get(row.get("market")) != key.venue \
                     or row.get("securityType") not in ETF_TYPES or not isinstance(name, str) or not name.strip():
                 continue
-            factor = opt_num(row.get("leverageFactor"), "leverageFactor")
-            out[key] = name.strip(), factor if factor and abs(factor) <= MAX_LEVERAGE else None
+            try:
+                factor = num(row.get("leverageFactor"), "leverageFactor")
+            except ParseError:
+                continue
+            if factor and abs(factor) <= MAX_LEVERAGE:
+                out[key] = name.strip(), factor
     return out
 
 
