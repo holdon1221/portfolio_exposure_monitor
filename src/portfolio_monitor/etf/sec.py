@@ -17,8 +17,8 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from portfolio_monitor.adapters.common import ProviderError, ReadOnlyClient, Spacing
-from portfolio_monitor.etf.versions import BALANCING_KEYS, BALANCING_SUFFIX, INDEX_SWAP, UNMAPPED, Holding, Parsed, \
-    RegistryEntry, store_version
+from portfolio_monitor.etf.versions import BALANCING_KEYS, BALANCING_SUFFIX, IMMATERIAL, INDEX_SWAP, UNMAPPED, \
+    Holding, Parsed, RegistryEntry, store_version
 from portfolio_monitor.market.feeds import Session
 from portfolio_monitor.models import InstrumentKey, iso, parse_iso
 
@@ -44,7 +44,9 @@ CASH_CATEGORIES = ("STIV", "RA")
 DERIVATIVE_CATEGORIES = ("DCO", "DCR", "DE", "DFE", "DIR", "DO")
 NEW_YORK = ZoneInfo("America/New_York")
 MAX_OTHER_ASSETS = Decimal("0.05")
-PARSER_REVISION = "nport-3"
+PARSER_REVISION = "nport-4"
+WITHOUT_NOTIONAL = "derivatives without mapped notional"
+MATERIAL_SHARE = Decimal("0.001")
 FINANCING_RATES = frozenset({"FEDL01", "SOFR", "SOFRRATE", "OBFR01"})
 PLAIN = (False, None, None)
 TOTALS_TOLERANCE = Decimal("0.02")
@@ -281,6 +283,24 @@ def _notional(item: ET.Element) -> Decimal | None:
     return -abs(amount) if profile == "short" else abs(amount)
 
 
+def _unmapped_size(item: ET.Element, value: Decimal) -> Decimal | None:
+    info = _child(item, "derivativeInfo")
+    terms = next((n for n in info if _local(n.tag) in ("futrDeriv", "swapDeriv", "othDeriv")), None) \
+        if info is not None else None
+    if terms is None:
+        return None
+    listed = _child(terms, "notionalAmts")
+    amounts = [(n.get("amt"), n.get("curCd")) for n in listed] if listed is not None else \
+        [(_text(terms, "notionalAmt"), _text(terms, "curCd"))]
+    try:
+        sizes = [_number(amount) if currency == "USD" else None for amount, currency in amounts]
+    except SecError:
+        return None
+    if not sizes or not all(sizes):
+        return None
+    return max(abs(value), sum(abs(size) for size in sizes))
+
+
 def _index_swap(item: ET.Element) -> tuple[Decimal | None, str | None]:
     amount, name, identifier = _index_swap_terms(item)
     if amount is None:
@@ -332,6 +352,7 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
     except ValueError:
         raise SecError("invalid reporting period date") from None
     merged: dict[tuple, dict] = {}
+    unmapped: list[Decimal | None] = []
     gross_assets = gross_liabilities = Decimal(0)
     items = [n for n in root.iter() if _local(n.tag) == "invstOrSec"]
     if len(items) > MAX_HOLDINGS:
@@ -362,6 +383,7 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
                     name_prefix = INDEX_SWAP + index_name + " | "
             if notional is None:
                 name_prefix = UNMAPPED
+                unmapped.append(_unmapped_size(item, value))
         else:
             kind = "cash" if category in CASH_CATEGORIES else \
                 "security" if instrument is not None or category in ("EC", "EP", "DBT", "ABS-O", "ABS-MBS") else "other"
@@ -400,6 +422,10 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
                 if amount:
                     merged[(key, "cash", None, PLAIN)] = {"value": amount, "notional": None, "quantity": None,
                                                           "name": name + BALANCING_SUFFIX}
+    if None not in unmapped and sum(unmapped) <= net_assets * MATERIAL_SHARE:
+        for row in merged.values():
+            if row["name"].startswith(UNMAPPED):
+                row["name"] = (IMMATERIAL + row["name"].removeprefix(UNMAPPED))[:200]
     holdings = []
     used: set[str] = set()
     for (identity, kind, instrument, _), row in sorted(merged.items(), key=lambda kv: str(kv[0])):
@@ -432,6 +458,11 @@ def effective_for(as_of: date, calendars: list[list]) -> tuple[datetime, str]:
     return datetime.combine(day, time(9, 30), NEW_YORK).astimezone(timezone.utc), "rule"
 
 
+def _with_unmapped(status: str, names: list[str | None]) -> str:
+    count = sum(1 for n in names if n and n.startswith(UNMAPPED) and not n.startswith(IMMATERIAL))
+    return f"{status}; {count} {WITHOUT_NOTIONAL}" if count else status
+
+
 async def collect_one(conn: sqlite3.Connection, client: SecClient, key: InstrumentKey, ticker: str,
                       clock: Callable[[], datetime]) -> str:
     series = await client.fund_id(ticker)
@@ -450,9 +481,8 @@ async def collect_one(conn: sqlite3.Connection, client: SecClient, key: Instrume
     if known is not None and known["parser_revision"] == PARSER_REVISION:
         if known["completeness"] == "failed":
             return "failed: unchanged"
-        unmapped = conn.execute("SELECT COUNT(*) FROM etf_holdings WHERE version_id = ? AND raw_name LIKE ?",
-                                (known["version_id"], UNMAPPED + "%")).fetchone()[0]
-        return f"unchanged; {unmapped} derivatives without mapped notional" if unmapped else "unchanged"
+        return _with_unmapped("unchanged", [r[0] for r in conn.execute(
+            "SELECT raw_name FROM etf_holdings WHERE version_id = ?", (known["version_id"],))])
     found, parsed = parse_nport(await client.document(filing))
     if found != series:
         raise SecError("filing belongs to a different series")
@@ -464,8 +494,7 @@ async def collect_one(conn: sqlite3.Connection, client: SecClient, key: Instrume
     parsed.origin = "sec"
     parsed.parser_revision = PARSER_REVISION
     status = store_version(conn, key, parsed, url, now, [], now)[1]
-    unmapped = sum(1 for h in parsed.holdings if h.raw_name and h.raw_name.startswith(UNMAPPED))
-    return f"{status}; {unmapped} derivatives without mapped notional" if unmapped else status
+    return _with_unmapped(status, [h.raw_name for h in parsed.holdings])
 
 
 async def discover(client: SecClient, registry: dict, held, funds=frozenset()) -> tuple[dict, str | None]:

@@ -32,7 +32,8 @@ from portfolio_monitor.classification.sic import load_sic_mapping, sic_rows
 from portfolio_monitor.classification.taxonomy import load_taxonomy
 from portfolio_monitor.etf.rebalance import load_rules, maintain as maintain_rebalance
 from portfolio_monitor.storage.backup import BackupError, publish_replica
-from portfolio_monitor.etf.sec import USER_AGENT_ENV, SecClient, SecError, collect, discover, user_agent
+from portfolio_monitor.etf.sec import USER_AGENT_ENV, WITHOUT_NOTIONAL, SecClient, SecError, collect, discover, \
+    user_agent
 from portfolio_monitor.etf.versions import component_keys, load_registry, sync_registry
 from portfolio_monitor.config import AccountConfig, ConfigError, Settings, load_secrets, load_settings
 from portfolio_monitor.market.book import QuoteBook, ReplayRequired
@@ -122,6 +123,8 @@ class Collector:
         self.corp_codes_at: datetime | None = None
         self.funds_at: dict[InstrumentKey, datetime] = {}
         self.unprofiled: set[InstrumentKey] = set()
+        self.sec_gaps: dict[str, list[str]] = {}
+        self.sec_warned: set[str] | None = None
         self.sec_at: datetime | None = None
         self.replica_at: datetime | None = None
         self.publish_task: asyncio.Task | None = None
@@ -243,6 +246,8 @@ class Collector:
             except (sqlite3.Error, ValueError, KeyError, ArithmeticError) as exc:
                 log.warning("rebalance maintenance failed (%s)", type(exc).__name__)
                 repo.raise_alert(self.conn, "rebalance", "warning", "rebalance maintenance failed", now)
+        if self.sec_gaps:
+            self.warn_sec_gaps(repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now), now)
         if (self.sec_at is None or now - self.sec_at >= SEC_INTERVAL) and \
                 (self.sec_task is None or self.sec_task.done()):
             self.sec_at = now
@@ -338,8 +343,7 @@ class Collector:
                     if isinstance(exc, (AuthError, RateLimitError, httpx.HTTPError)):
                         break
             self.unprofiled = (self.unprofiled | set(wanted)) - set(profiles)
-            self.unprofiled &= set(self.held(self.clock()))
-            if self.unprofiled and failure is not None:
+            if self.unprofiled & set(self.held(self.clock())) and failure is not None:
                 repo.raise_alert(self.conn, "funds:kiwoom", "warning", "fund profile lookup failed "
                                  f"({getattr(failure, 'code', type(failure).__name__)})", self.clock())
         return info, profiles
@@ -347,9 +351,9 @@ class Collector:
     async def refresh_new_funds(self) -> None:
         now = self.clock()
         rows = repo.classifications_at(self.conn, now, now)
-        pending = []
-        self.unprofiled &= set(self.held(now))
-        for key in self.held(now):
+        pending, held = [], self.held(now)
+        self.funds_at = {k: at for k, at in self.funds_at.items() if k in held}
+        for key in held:
             row = rows.get((key.kind, key.venue, key.symbol))
             if key.kind == "stock" and (row is None or key in self.unprofiled
                                            or row["fund"] and "multiple" not in json.loads(row["evidence"])) \
@@ -360,7 +364,7 @@ class Collector:
             info, profiles = await self.fund_details(pending)
             sync_listing_funds(self.conn, self.taxonomy, set(info), dict.fromkeys(info, True), self.clock(), info,
                                profiles)
-        if not self.unprofiled:
+        if not self.unprofiled & set(self.held(self.clock())):
             repo.resolve_alert(self.conn, "funds:kiwoom", self.clock())
 
     async def refresh_sectors(self, reuse: bool = False) -> None:
@@ -579,18 +583,30 @@ class Collector:
                 results["discovery"] = failure
         except (SecError, ProviderError, httpx.HTTPError, PermissionError, sqlite3.Error, KeyError,
                 ValueError) as exc:
+            self.sec_gaps = {}
             repo.raise_alert(self.conn, "sec:holdings", "warning",
                              f"SEC holdings collection failed ({getattr(exc, 'code', type(exc).__name__)})", now)
             return
-        bad = sorted(k for k, s in results.items() if s == "not_found" or s.startswith("failed")
-                     or "without mapped notional" in s)
+        missing = sorted(k for k, s in results.items() if s == "not_found" or s.startswith("failed"))
+        self.sec_gaps = {"unavailable or rejected": missing, "incomplete (derivatives without mapped notional)": sorted(
+            k for k, s in results.items() if s.endswith(WITHOUT_NOTIONAL) and k not in missing)}
         names = {f"{k.kind}:{k.venue}:{k.symbol}" for k in held} | {"discovery"}
-        if unheld := [k for k in bad if k not in names]:
-            log.warning("SEC holdings unavailable for reference ETFs: %s", ", ".join(unheld))
-        bad = [k for k in bad if k in names]
+        for cause, funds in self.sec_gaps.items():
+            if unheld := [k for k in funds if k not in names]:
+                log.warning("SEC holdings %s for reference ETFs: %s", cause, ", ".join(unheld))
+        self.sec_warned = None
+        self.warn_sec_gaps(held, now)
+
+    def warn_sec_gaps(self, held: set[InstrumentKey], now: datetime) -> None:
+        names = {f"{k.kind}:{k.venue}:{k.symbol}" for k in held} | {"discovery"}
+        bad = {cause: found for cause, funds in self.sec_gaps.items() if (found := [k for k in funds if k in names])}
+        warned = {k for found in bad.values() for k in found}
+        if warned == self.sec_warned:
+            return
+        self.sec_warned = warned
         if bad:
-            repo.raise_alert(self.conn, "sec:holdings", "warning",
-                             f"SEC holdings unavailable or rejected for {', '.join(bad)}", now)
+            repo.raise_alert(self.conn, "sec:holdings", "warning", "; ".join(
+                f"SEC holdings {cause} for {', '.join(found)}" for cause, found in bad.items()), now)
         else:
             repo.resolve_alert(self.conn, "sec:holdings", now)
 
