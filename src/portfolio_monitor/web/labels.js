@@ -13,7 +13,7 @@ const KO_LABELS = {
   "Commodities": "원자재",
   "Other": "기타",
   "FX": "외환",
-  "Unknown data": "미분류",
+  "Unknown data": "데이터 부족",
   "Unvalued": "미평가",
   "unspecified": "세부 미확인",
   "unassigned": "미지정",
