@@ -198,7 +198,7 @@ sudoedit /etc/portfolio-monitor/opendart_api_key       # the 40-character key on
 api_key_file = "/etc/portfolio-monitor/opendart_api_key"
 ```
 
-The unit runs with `ProtectHome=yes`, so a file under a home directory works only for a collector started by that user. Restart `pem-egress-connect` first, because `opendart.fss.or.kr:443` is a new allowed host, then `pem-collector`. The first run downloads the company list (about 4 MB, up to 20 minutes) in the background and then asks one industry code per held common share, and again weekly. An unreadable key raises the alert `opendart:key`; a failed lookup raises `classification:opendart`, keeps the stored codes and is retried hourly for that company alone. A rejected key, the request limit, a failed company list or three failures in a row pause all lookups for an hour. Account collection does not depend on either.
+The unit runs with `ProtectHome=yes`, so a file under a home directory works only for a collector started by that user. Restart `pem-egress-connect` first, because `opendart.fss.or.kr:443` is a new allowed host, then `pem-collector`. The first run downloads the company list (about 4 MB, up to 20 minutes) in the background and then asks one industry code per held common share, and again weekly. An unreadable key raises the alert `opendart:key`; a failed lookup raises `classification:opendart`, keeps the stored codes and is retried hourly for that company alone. A rejected key, the request limit, a failed company list or three different companies failing in a row pause all lookups for an hour. Account collection does not depend on either.
 
 ## 10. ETF holdings import (fallback)
 
