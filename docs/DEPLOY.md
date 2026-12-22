@@ -89,7 +89,7 @@ systemctl enable --now pem-nftables
 
 The check (also run before every collector start) requires an output-hook filter chain in which the `pem` accept rule for loopback port 3128 precedes the `pem` drop rule, with no broader accept, jump, goto or return ahead of them. `pem-nftables.service` reloads the file at boot; the file deletes and recreates only `table inet pem` atomically, so reloading it (`systemctl reload pem-nftables`, never `restart`, which removes the table first) replaces our rules in one transaction without affecting any other table. `systemctl stop pem-nftables` removes our table again.
 
-The proxy allows CONNECT to exact `host:443` pairs (OKX, Toss, Kiwoom, Upbit, SEC) and never decrypts traffic, so credentials never pass through it in clear text. Point the collector at it in `/etc/portfolio-monitor/collector.env` (create it with `install -o root -g pem -m 0640 /dev/null /etc/portfolio-monitor/collector.env`):
+The proxy allows CONNECT to exact `host:443` pairs (OKX, Toss, Kiwoom, Upbit, SEC, OpenDART) and never decrypts traffic, so credentials never pass through it in clear text. Point the collector at it in `/etc/portfolio-monitor/collector.env` (create it with `install -o root -g pem -m 0640 /dev/null /etc/portfolio-monitor/collector.env`):
 
 ```
 NO_PROXY=127.0.0.1,localhost
@@ -183,6 +183,22 @@ systemctl restart pem-collector
 ```
 
 `sec-check` prints the series, filing, holdings count and validation result without touching the database. N-PORT holdings lag the reporting date (monthly or quarterly, published weeks later); they are stored as of their reporting date and drifted with prices like any other version. A version becomes effective at the first stored US session after the reporting date, or at midnight New York time after it when no stored calendar covers that day; it is only used for minutes after it was recorded. Versions stored before this release are marked `legacy` and keep their recorded lineage; new SEC and manual versions never link to them. Futures notionals are used when reported in USD with a payoff direction; other derivatives (swaps, forwards, options) enter at their reported market value as `other` until mapped. Issuer websites are not used: BlackRock's and Invesco's terms prohibit automated access, and KRX's terms forbid automated collection from its data portal.
+
+### OpenDART industry codes (optional)
+
+Korean stocks are classified more completely with a free key from https://opendart.fss.or.kr. Keep it in its own file, readable only by the collector's user, and name the file in `secrets.toml`; without the section OpenDART stays off:
+
+```
+install -o pem -g pem -m 0600 /dev/null /etc/portfolio-monitor/opendart_api_key
+sudoedit /etc/portfolio-monitor/opendart_api_key       # the 40-character key only
+```
+
+```
+[opendart]
+api_key_file = "/etc/portfolio-monitor/opendart_api_key"
+```
+
+The unit runs with `ProtectHome=yes`, so a file under a home directory works only for a collector started by that user. Restart `pem-egress-connect` first, because `opendart.fss.or.kr:443` is a new allowed host, then `pem-collector`. The first run downloads the company list (about 4 MB, up to 20 minutes) in the background and then asks one industry code per held common share, and again weekly. An unreadable key raises the alert `opendart:key`; a failed lookup raises `classification:opendart`, keeps the stored codes and is retried hourly. Account collection does not depend on either.
 
 ## 10. ETF holdings import (fallback)
 

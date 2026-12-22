@@ -1,0 +1,630 @@
+[[industry]]
+target = "Agricultural Products"
+[industry.codes]
+01 = "농업"
+03 = "어업"
+109 = "동물용 사료 및 조제식품 제조업"
+
+[[industry]]
+target = "Exploration & Production"
+[industry.codes]
+052 = "원유 및 천연가스 채굴업"
+
+[[industry]]
+target = "Materials > Materials > Metals & Mining"
+[industry.codes]
+06 = "금속 광업"
+242 = "1차 비철금속 제조업"
+
+[[industry]]
+target = "Materials"
+[industry.codes]
+07 = "비금속광물 광업; 연료용 제외"
+
+[[industry]]
+target = "Consumer Staples > Food & Beverage > Food Products"
+[industry.codes]
+10 = "식료품 제조업"
+
+[[industry]]
+target = "Consumer Staples"
+[industry.codes]
+10897 = "건강기능식품 제조업"
+462 = "산업용 농․축산물 및 동․식물 도매업"
+463 = "음ㆍ식료품 및 담배 도매업"
+
+[[industry]]
+target = "Alcoholic Beverages"
+[industry.codes]
+111 = "알코올음료 제조업"
+
+[[industry]]
+target = "Soft Drinks"
+[industry.codes]
+112 = "비알코올음료 및 얼음 제조업"
+
+[[industry]]
+target = "Tobacco"
+[industry.codes]
+12 = "담배 제조업"
+
+[[industry]]
+sectors = ["Consumer Discretionary", "Materials"]
+[industry.codes]
+13 = "섬유제품 제조업; 의복제외"
+
+[[industry]]
+target = "Consumer Discretionary > Consumer Durables & Apparel > Apparel & Luxury"
+[industry.codes]
+14 = "의복, 의복 액세서리 및 모피제품 제조업"
+15 = "가죽, 가방 및 신발 제조업"
+331 = "귀금속 및 장신용품 제조업"
+
+[[industry]]
+sectors = ["Materials", "Industrials", "Consumer Discretionary"]
+[industry.codes]
+16 = "목재 및 나무제품 제조업; 가구 제외"
+
+[[industry]]
+target = "Materials > Materials > Containers & Paper"
+[industry.codes]
+171 = "펄프, 종이 및 판지 제조업"
+
+[[industry]]
+target = "Containers & Packaging"
+[industry.codes]
+172 = "골판지, 종이 상자 및 종이 용기 제조업"
+
+[[industry]]
+sectors = ["Materials", "Consumer Staples"]
+[industry.codes]
+179 = "기타 종이 및 판지 제품 제조업"
+
+[[industry]]
+sectors = ["Industrials", "Communication Services"]
+[industry.codes]
+18 = "인쇄 및 기록매체 복제업"
+
+[[industry]]
+target = "Energy > Energy > Oil, Gas & Fuels"
+[industry.codes]
+19 = "코크스, 연탄 및 석유정제품 제조업"
+
+[[industry]]
+target = "Materials > Materials > Chemicals"
+[industry.codes]
+201 = "기초 화학물질 제조업"
+202 = "합성고무 및 플라스틱 물질 제조업"
+203 = "비료, 농약 및 살균, 살충제 제조업"
+2041 = "잉크, 페인트, 코팅제 및 유사제품 제조업"
+
+[[industry]]
+sectors = ["Materials", "Consumer Staples", "Information Technology"]
+[industry.codes]
+204 = "기타 화학제품 제조업"
+
+[[industry]]
+target = "Personal Care & Cosmetics"
+[industry.codes]
+20423 = "화장품 제조업"
+
+[[industry]]
+sectors = ["Materials", "Consumer Discretionary"]
+[industry.codes]
+205 = "화학섬유 제조업"
+
+[[industry]]
+target = "Health Care > Pharmaceuticals & Biotechnology"
+[industry.codes]
+211 = "기초 의약 물질 제조업"
+212 = "의약품 제조업"
+
+[[industry]]
+target = "Health Care"
+[industry.codes]
+213 = "의료용품 및 기타 의약 관련제품 제조업"
+70113 = "의학 및 약학 연구개발업"
+
+[[industry]]
+sectors = ["Consumer Discretionary", "Materials", "Industrials"]
+[industry.codes]
+221 = "고무제품 제조업"
+2219 = "기타 고무제품 제조업"
+
+[[industry]]
+target = "Tires & Rubber"
+[industry.codes]
+2211 = "고무 타이어 및 튜브 제조업"
+
+[[industry]]
+sectors = ["Materials", "Industrials", "Consumer Discretionary", "Information Technology", "Consumer Staples"]
+[industry.codes]
+222 = "플라스틱제품 제조업"
+
+[[industry]]
+sectors = ["Materials", "Information Technology", "Industrials", "Consumer Staples"]
+[industry.codes]
+231 = "유리 및 유리제품 제조업"
+
+[[industry]]
+sectors = ["Materials", "Consumer Discretionary", "Information Technology", "Industrials"]
+[industry.codes]
+232 = "내화, 비내화 요업제품 제조업"
+
+[[industry]]
+target = "Construction Materials"
+[industry.codes]
+233 = "시멘트, 석회, 플라스터 및 그 제품 제조업"
+
+[[industry]]
+sectors = ["Materials", "Industrials", "Information Technology"]
+[industry.codes]
+239 = "기타 비금속 광물제품 제조업"
+
+[[industry]]
+target = "Steel"
+[industry.codes]
+241 = "1차 철강 제조업"
+
+[[industry]]
+sectors = ["Materials", "Consumer Discretionary", "Industrials"]
+[industry.codes]
+243 = "금속 주조업"
+
+[[industry]]
+sectors = ["Industrials", "Energy", "Materials"]
+[industry.codes]
+251 = "구조용 금속제품, 탱크 및 증기발생기 제조업"
+
+[[industry]]
+target = "Aerospace & Defense"
+[industry.codes]
+252 = "무기 및 총포탄 제조업"
+313 = "항공기, 우주선 및 부품 제조업"
+
+[[industry]]
+sectors = ["Industrials", "Materials", "Consumer Discretionary", "Information Technology"]
+[industry.codes]
+259 = "기타 금속 가공제품 제조업"
+
+[[industry]]
+target = "Information Technology > Semiconductors & Equipment"
+[industry.codes]
+261 = "반도체 제조업"
+
+[[industry]]
+target = "Information Technology"
+[industry.codes]
+262 = "전자부품 제조업"
+29272 = "디스플레이 제조용 기계 제조업"
+4651 = "컴퓨터 및 주변장치, 소프트웨어 도매업"
+4652 = "가전제품, 통신장비 및 부품 도매업"
+62 = "컴퓨터 프로그래밍, 시스템 통합 및 관리업"
+
+[[industry]]
+target = "Displays & Electronic Components"
+[industry.codes]
+2621 = "표시장치 제조업"
+2622 = "인쇄회로기판 및 전자부품 실장기판 제조업"
+
+[[industry]]
+sectors = ["Information Technology", "Materials", "Industrials"]
+[industry.codes]
+2629 = "기타 전자부품 제조업"
+
+[[industry]]
+target = "Information Technology > Hardware & Equipment"
+[industry.codes]
+263 = "컴퓨터 및 주변장치 제조업"
+
+[[industry]]
+target = "Information Technology > Hardware & Equipment > Communications Equipment"
+[industry.codes]
+264 = "통신 및 방송 장비 제조업"
+
+[[industry]]
+sectors = ["Consumer Discretionary", "Information Technology"]
+[industry.codes]
+265 = "영상 및 음향기기 제조업"
+
+[[industry]]
+target = "Health Care > Health Care Equipment & Services > Medical Devices"
+[industry.codes]
+271 = "의료용 기기 제조업"
+
+[[industry]]
+sectors = ["Information Technology", "Industrials", "Health Care", "Consumer Discretionary"]
+[industry.codes]
+272 = "측정, 시험, 항해, 제어 및 기타 정밀기기 제조업; 광학기기 제외"
+
+[[industry]]
+target = "Consumer Discretionary"
+[industry.codes]
+2722 = "시계 및 시계부품 제조업"
+332 = "악기 제조업"
+333 = "운동 및 경기용구 제조업"
+334 = "인형, 장난감 및 오락용품 제조업"
+45 = "자동차 및 부품 판매업"
+4641 = "생활용 섬유제품, 의복, 의복 액세서리 및 모피제품 도매업"
+474 = "섬유, 의복, 신발 및 가죽제품 소매업"
+762 = "개인 및 가정용품 임대업"
+911 = "스포츠 서비스업"
+96 = "기타 개인 서비스업"
+
+[[industry]]
+sectors = ["Information Technology", "Consumer Discretionary", "Health Care"]
+[industry.codes]
+273 = "사진장비 및 광학기기 제조업"
+
+[[industry]]
+target = "Industrials > Capital Goods > Electrical Equipment"
+[industry.codes]
+281 = "전동기, 발전기 및 전기 변환ㆍ 공급ㆍ제어 장치 제조업"
+
+[[industry]]
+sectors = ["Information Technology", "Materials"]
+[industry.codes]
+282 = "일차전지 및 이차전지 제조업"
+
+[[industry]]
+target = "Electrical Components & Equipment"
+[industry.codes]
+283 = "절연선 및 케이블 제조업"
+
+[[industry]]
+sectors = ["Industrials", "Information Technology", "Consumer Discretionary"]
+[industry.codes]
+284 = "전구 및 조명장치 제조업"
+
+[[industry]]
+target = "Home Appliances & Consumer Electronics"
+[industry.codes]
+2851 = "가정용 전기기기 제조업"
+
+[[industry]]
+sectors = ["Consumer Discretionary", "Industrials"]
+[industry.codes]
+2852 = "가정용 비전기식 조리 및 난방 기구 제조업"
+302 = "자동차 차체 및 트레일러 제조업"
+319 = "그 외 기타 운송장비 제조업"
+
+[[industry]]
+sectors = ["Industrials", "Information Technology"]
+[industry.codes]
+289 = "기타 전기장비 제조업"
+721 = "건축기술, 엔지니어링 및 관련 기술 서비스업"
+
+[[industry]]
+sectors = ["Industrials", "Information Technology", "Health Care", "Consumer Discretionary"]
+[industry.codes]
+291 = "일반 목적용 기계 제조업"
+292 = "특수 목적용 기계 제조업"
+
+[[industry]]
+target = "Construction & Farm Machinery"
+[industry.codes]
+2921 = "농업 및 임업용 기계 제조업"
+2924 = "건설 및 광업용 기계장비 제조업"
+
+[[industry]]
+target = "Information Technology > Semiconductors & Equipment > Semiconductor Equipment"
+[industry.codes]
+29271 = "반도체 제조용 기계 제조업"
+
+[[industry]]
+target = "Automobile Manufacturers"
+[industry.codes]
+301 = "자동차용 엔진 및 자동차 제조업"
+
+[[industry]]
+target = "Auto Parts"
+[industry.codes]
+303 = "자동차 신품 부품 제조업"
+304 = "자동차 재제조 부품 제조업"
+452 = "자동차 부품 및 내장품 판매업"
+
+[[industry]]
+target = "Shipbuilding"
+[industry.codes]
+311 = "선박 및 보트 건조업"
+
+[[industry]]
+target = "Industrials > Capital Goods"
+[industry.codes]
+312 = "철도장비 제조업"
+
+[[industry]]
+target = "Consumer Discretionary > Consumer Durables & Apparel > Household Durables"
+[industry.codes]
+32 = "가구 제조업"
+
+[[industry]]
+target = "Industrials"
+[industry.codes]
+34 = "산업용 기계 및 장비 수리업"
+761 = "운송장비 임대업"
+763 = "산업용 기계 및 장비 임대업"
+
+[[industry]]
+target = "Utilities > Utilities > Utilities"
+[industry.codes]
+351 = "전기업"
+353 = "증기, 냉․온수 및 공기조절 공급업"
+
+[[industry]]
+target = "Gas Utilities"
+[industry.codes]
+352 = "연료용 가스 제조 및 배관공급업"
+
+[[industry]]
+target = "Water Utilities"
+[industry.codes]
+36 = "수도업"
+
+[[industry]]
+target = "Environmental Services"
+[industry.codes]
+37 = "하수, 폐수 및 분뇨 처리업"
+381 = "폐기물 수집, 운반업"
+382 = "폐기물 처리업"
+39 = "환경 정화 및 복원업"
+
+[[industry]]
+sectors = ["Industrials", "Materials"]
+[industry.codes]
+383 = "해체, 선별 및 원료 재생업"
+466 = "건축자재, 철물 및 난방장치 도매업"
+
+[[industry]]
+target = "Construction & Engineering"
+[industry.codes]
+41 = "종합 건설업"
+
+[[industry]]
+target = "Industrials > Capital Goods > Construction & Engineering"
+[industry.codes]
+42 = "전문직별 공사업"
+
+[[industry]]
+sectors = ["Health Care", "Consumer Staples"]
+[industry.codes]
+4644 = "의약품, 의료용품 및 화장품 도매업"
+
+[[industry]]
+sectors = ["Industrials", "Information Technology", "Health Care"]
+[industry.codes]
+465 = "기계장비 및 관련 물품 도매업"
+4659 = "기타 기계 및 장비 도매업"
+
+[[industry]]
+sectors = ["Energy", "Utilities"]
+[industry.codes]
+4671 = "연료, 연료용 광물 및 관련제품 도매업"
+
+[[industry]]
+sectors = ["Materials", "Industrials"]
+[industry.codes]
+4672 = "1차 금속제품 및 금속광물 도매업"
+
+[[industry]]
+sectors = ["Consumer Discretionary", "Consumer Staples"]
+[industry.codes]
+471 = "종합 소매업"
+
+[[industry]]
+target = "Department & Specialty Stores"
+[industry.codes]
+47111 = "백화점"
+
+[[industry]]
+target = "Hypermarkets & Discount Stores"
+[industry.codes]
+47112 = "대형 마트"
+
+[[industry]]
+target = "Consumer Staples > Staples Retail > Staples Retail"
+[industry.codes]
+4712 = "음ㆍ식료품 위주 종합 소매업"
+472 = "음ㆍ식료품 및 담배 소매업"
+
+[[industry]]
+target = "Consumer Discretionary > Retail > Retail"
+[industry.codes]
+473 = "가전제품 및 정보통신장비 소매업"
+475 = "기타 생활용품 소매업"
+476 = "문화, 오락 및 여가 용품 소매업"
+479 = "무점포 소매업"
+
+[[industry]]
+target = "Energy"
+[industry.codes]
+477 = "연료 소매업"
+
+[[industry]]
+target = "Internet Retail"
+[industry.codes]
+4791 = "통신 판매업"
+
+[[industry]]
+target = "Rail & Trucking"
+[industry.codes]
+491 = "철도 운송업"
+492 = "육상 여객 운송업"
+493 = "도로 화물 운송업"
+
+[[industry]]
+target = "Air Freight & Logistics"
+[industry.codes]
+494 = "소화물 전문 운송업"
+
+[[industry]]
+target = "Marine Shipping"
+[industry.codes]
+501 = "해상 운송업"
+
+[[industry]]
+target = "Airlines"
+[industry.codes]
+511 = "항공 여객 운송업"
+
+[[industry]]
+target = "Industrials > Transportation > Transportation"
+[industry.codes]
+52 = "창고 및 운송관련 서비스업"
+
+[[industry]]
+target = "Hotels & Travel"
+[industry.codes]
+55 = "숙박업"
+752 = "여행사 및 기타 여행보조 서비스업"
+
+[[industry]]
+target = "Restaurants"
+[industry.codes]
+56 = "음식점 및 주점업"
+
+[[industry]]
+target = "Broadcasting & Publishing"
+[industry.codes]
+581 = "서적, 잡지 및 기타 인쇄물 출판업"
+
+[[industry]]
+sectors = ["Information Technology", "Communication Services"]
+[industry.codes]
+582 = "소프트웨어 개발 및 공급업"
+
+[[industry]]
+target = "Interactive Gaming"
+[industry.codes]
+5821 = "게임 소프트웨어 개발 및 공급업"
+
+[[industry]]
+target = "Information Technology > Software"
+[industry.codes]
+5822 = "시스템ㆍ응용 소프트웨어 개발 및 공급업"
+
+[[industry]]
+target = "Communication Services > Media & Entertainment"
+[industry.codes]
+591 = "영화, 비디오물, 방송프로그램 제작 및 배급업"
+60 = "방송 및 영상·오디오물 제공 서비스업"
+90 = "창작, 예술 및 여가관련 서비스업"
+
+[[industry]]
+target = "Movies & Music"
+[industry.codes]
+592 = "오디오물 출판 및 원판 녹음업"
+
+[[industry]]
+target = "Communication Services > Telecommunication > Telecom Services"
+[industry.codes]
+612 = "전기 통신업"
+
+[[industry]]
+sectors = ["Communication Services", "Information Technology"]
+[industry.codes]
+631 = "자료처리, 호스팅, 포털 및 기타 인터넷 정보매개 서비스업"
+
+[[industry]]
+target = "Information Technology > IT Services > IT Services"
+[industry.codes]
+6311 = "자료처리, 호스팅 및 관련 서비스업"
+
+[[industry]]
+target = "Internet Platforms & Search"
+[industry.codes]
+6312 = "포털 및 기타 인터넷 정보매개 서비스업"
+
+[[industry]]
+sectors = ["Communication Services", "Information Technology", "Financials"]
+[industry.codes]
+639 = "기타 정보 서비스업"
+
+[[industry]]
+target = "Financials > Banks > Banks"
+[industry.codes]
+6412 = "일반은행"
+64132 = "상호저축은행 및 기타 저축기관"
+
+[[industry]]
+sectors = ["Financials", "Real Estate"]
+[industry.codes]
+642 = "신탁업 및 집합투자업"
+
+[[industry]]
+target = "Asset Management & Exchanges"
+[industry.codes]
+64209 = "기타 금융 투자업"
+
+[[industry]]
+target = "Financials"
+[industry.codes]
+6491 = "여신금융업"
+
+[[industry]]
+target = "Life & Health Insurance"
+[industry.codes]
+6511 = "생명 보험업"
+
+[[industry]]
+target = "Property & Casualty Insurance"
+[industry.codes]
+6512 = "손해 및 보증 보험업"
+
+[[industry]]
+target = "Reinsurance & Brokers"
+[industry.codes]
+652 = "재보험업"
+
+[[industry]]
+target = "Brokerage & Investment Banking"
+[industry.codes]
+6612 = "증권 및 선물 중개업"
+
+[[industry]]
+target = "Financials > Insurance > Insurance"
+[industry.codes]
+662 = "보험 및 연금관련 서비스업"
+
+[[industry]]
+target = "Real Estate"
+[industry.codes]
+68 = "부동산업"
+
+[[industry]]
+target = "Advertising"
+[industry.codes]
+713 = "광고업"
+
+[[industry]]
+sectors = ["Industrials", "Health Care"]
+[industry.codes]
+729 = "기타 과학기술 서비스업"
+
+[[industry]]
+target = "Business Services"
+[industry.codes]
+74 = "사업시설 관리 및 조경 서비스업"
+751 = "고용알선 및 인력공급업"
+753 = "경비, 경호 및 탐정업"
+759 = "기타 사업지원 서비스업"
+
+[[industry]]
+sectors = ["Financials", "Industrials"]
+[industry.codes]
+75993 = "신용 조사 및 추심 대행업"
+
+[[industry]]
+target = "Education Services"
+[industry.codes]
+85 = "교육 서비스업"
+
+[[industry]]
+target = "Health Care Providers"
+[industry.codes]
+86 = "보건업"
+
+[[industry]]
+target = "Casinos & Leisure"
+[industry.codes]
+912 = "유원지 및 기타 오락관련 서비스업"

@@ -12,6 +12,10 @@ path = ["IT/보안", "KR:IT/클라우드", "디스플레이", "디스플레이/L
 prefix = "Information Technology"
 
 [[sector]]
+path = "KR:IT/인터넷"
+prefix = "Communication Services > Media & Entertainment > Interactive Media"
+
+[[sector]]
 path = "IT/소프트웨어"
 sub_industry = "Enterprise Applications"
 
