@@ -198,21 +198,21 @@ async def sec_check(ticker: str) -> int:
             raise SecError(f"set {USER_AGENT_ENV} first")
         client = SecClient(agent)
         try:
-            series = await client.series_for(ticker)
+            series = await client.fund_id(ticker)
             filing = await client.latest_filing(series) if series else None
             if filing is None:
-                print(f"{ticker}: no N-PORT series or filing found")
+                print(f"{ticker}: no N-PORT fund or filing found")
                 return 1
             found, parsed = parse_nport(await client.document(filing))
         finally:
             await client.aclose()
         if found != series:
-            raise SecError(f"filing belongs to series {found}, expected {series}")
+            raise SecError(f"filing belongs to fund {found}, expected {series}")
         status, coverage, problems = validate(parsed, None)
     except (SecError, ProviderError, httpx.HTTPError, PermissionError, KeyError, ValueError) as exc:
         print(f"sec-check error: {exc}", file=sys.stderr)
         return 2
-    print(f"{ticker}: series {found}, filing {filing.accession} filed {filing.filed}, as of {parsed.as_of_date}, "
+    print(f"{ticker}: fund {found}, filing {filing.accession} filed {filing.filed}, as of {parsed.as_of_date}, "
           f"{len(parsed.holdings)} holdings, coverage {coverage}, validation {status} {'; '.join(problems)}")
     return 0 if status == "complete" else 1
 
