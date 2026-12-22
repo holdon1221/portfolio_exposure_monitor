@@ -529,3 +529,21 @@ def test_product_profile_recorded_for_the_etf_takes_precedence_in_the_snapshot(e
     assert collector.snapshot(M, "timely", clock.now)
     row = conn.execute("SELECT short, long, gross FROM portfolio_snapshots WHERE minute = ?", (iso(M),)).fetchone()
     assert (D(row["short"]), D(row["long"]), D(row["gross"])) == (D(1_500_000), 0, D(1_500_000))
+
+
+def test_rebought_fund_with_a_failed_profile_is_retried_at_once(env, monkeypatch):
+    _, conn, collector, clock, fake = env
+    fake.held = [("900001", "1"), ("900002", "1")]
+    monkeypatch.setitem(FUNDS, "900001", ("SYN 인버스", "-1"))
+    monkeypatch.setitem(PROFILES, "900002", None)
+    collect(collector)
+    asyncio.run(collector.refresh_new_funds())
+    for minute, held in ((1, [("900001", "1")]), (2, [("900001", "1"), ("900002", "1")])):
+        fake.held = held
+        clock.now += timedelta(minutes=1)
+        collect(collector, M + timedelta(minutes=minute))
+        if minute == 2:
+            monkeypatch.setitem(PROFILES, "900002", ("", "비과세"))
+        asyncio.run(collector.refresh_new_funds())
+    assert classifier_at(conn, clock(), clock())(MIXED).country == "KR"
+    assert conn.execute("SELECT COUNT(*) FROM alerts WHERE resolved_at IS NULL").fetchone()[0] == 0
