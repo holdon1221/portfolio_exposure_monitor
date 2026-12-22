@@ -23,6 +23,7 @@ STABLECOIN_CODES = frozenset({"USDT", "USDC", "DAI", "FDUSD", "TUSD", "USDE", "P
 ASSET_CLASSES = frozenset({EQUITY, OTHER, FIXED_INCOME, COMMODITIES, INDEX, CASH_EQUIVALENT, FX, MULTI_ASSET})
 DEFAULT_OVERRIDES = Path(__file__).with_name("overrides.toml")
 DEFAULT_TOSS_MAPPING = Path(__file__).with_name("toss_sectors.toml")
+LEVELS = ("sector", "industry_group", "industry", "sub_industry")
 VENUE_MARKETS = {"XKRX": "KR", "US": "US"}
 
 
@@ -52,6 +53,15 @@ def classification_row(taxonomy: Taxonomy, asset_class: str, source: str, valid_
             "themes": taxonomy.themes.get(sub_industry, ()) if sub_industry else (), "source": source,
             "evidence": evidence or {}, "confidence": confidence, "valid_from": valid_from, "entity": entity,
             "fund": fund}
+
+
+def equity_row(taxonomy: Taxonomy, target: str, source: str, now: datetime, confidence: Decimal,
+               evidence: dict) -> dict:
+    levels = taxonomy.path(target)
+    if levels[3]:
+        return classification_row(taxonomy, EQUITY, source, now, confidence, levels[3], evidence=evidence)
+    return classification_row(taxonomy, EQUITY, source, now, confidence, evidence=evidence,
+                              prefix=tuple(level for level in levels if level))
 
 
 def load_overrides(taxonomy: Taxonomy, valid_from: datetime, path: Path = DEFAULT_OVERRIDES) -> dict:
@@ -145,33 +155,51 @@ def load_toss_mapping(taxonomy: Taxonomy, path: Path = DEFAULT_TOSS_MAPPING) -> 
         raise TaxonomyError("Toss sector mapping must be a list of [[sector]] tables")
     mapping = {}
     for item in entries:
-        path, target = item.get("path"), item.get("sub_industry")
-        if not isinstance(path, str) or not path or set(item) - {"path", "sub_industry"} \
+        paths, target = item.get("path"), item.get("sub_industry", item.get("prefix"))
+        paths = paths if isinstance(paths, list) else [paths]
+        if not paths or not all(isinstance(p, str) and p for p in paths) \
+                or set(item) - {"path", "sub_industry", "prefix"} or {"sub_industry", "prefix"} <= set(item) \
                 or not (target is None or isinstance(target, str)):
-            raise TaxonomyError("Toss sector mapping entries need a path and an optional sub_industry")
-        if path in mapping:
-            raise TaxonomyError(f"duplicate Toss sector mapping for {path}")
-        if target is not None:
-            taxonomy.path(target)
-        mapping[path] = target
+            raise TaxonomyError("Toss sector mapping entries need a path and an optional sub_industry or prefix")
+        if target is not None and (taxonomy.path(target)[3] is None) != ("prefix" in item):
+            raise TaxonomyError(f"{target!r} is not a {'prefix' if 'prefix' in item else 'sub-industry'}")
+        for path in paths:
+            if path in mapping:
+                raise TaxonomyError(f"duplicate Toss sector mapping for {path}")
+            mapping[path] = target
     return mapping
 
 
-def toss_targets(sectors: dict, members: dict, mapping: dict, key: InstrumentKey) -> tuple[list, list, set]:
+def deepest(taxonomy: Taxonomy, targets: set[str]) -> set[str]:
+    paths = {t: tuple(level for level in taxonomy.path(t) if level) for t in targets}
+    return {t for t, p in paths.items()
+            if not any(other != t and q[:len(p)] == p for other, q in paths.items())}
+
+
+def toss_targets(taxonomy: Taxonomy, sectors: dict, members: dict, mapping: dict,
+                 key: InstrumentKey) -> tuple[list, list, set]:
     market = VENUE_MARKETS.get(key.venue)
     paths = sorted(p for p in (sector_path(sectors, sid) for sid in members.get((market, key.symbol), ())) if p)
+    paths = [p for p in paths if not any(other.startswith(p + "/") for other in paths)]
     unknown, targets = [], set()
     for path in paths:
-        if any(other.startswith(path + "/") for other in paths):
-            continue
         node = path
-        while node and mapping.get(node) is None:
+        while node and mapping.get(f"{market}:{node}", mapping.get(node)) is None:
             node = node.rpartition("/")[0]
         if node:
-            targets.add(mapping[node])
+            targets.add(mapping.get(f"{market}:{node}", mapping.get(node)))
         elif path not in mapping:
             unknown.append(path)
-    return paths, unknown, targets
+    return paths, unknown, deepest(taxonomy, targets)
+
+
+def common_levels(paths: list[tuple]) -> tuple[str, ...]:
+    prefix = ()
+    for level in zip(*paths):
+        if len(set(level)) != 1 or level[0] is None:
+            break
+        prefix += (level[0],)
+    return prefix
 
 
 def common_rows(taxonomy: Taxonomy, problems: dict, candidates: dict, now: datetime) -> dict:
@@ -179,12 +207,7 @@ def common_rows(taxonomy: Taxonomy, problems: dict, candidates: dict, now: datet
     for key in problems:
         if len(candidates.get(key, ())) < 2:
             continue
-        paths = [taxonomy.path(t) for t in candidates[key]]
-        prefix = ()
-        for level in range(3):
-            if len({p[level] for p in paths}) != 1:
-                break
-            prefix += (paths[0][level],)
+        prefix = common_levels([taxonomy.path(t) for t in candidates[key]])
         if prefix:
             rows[key] = classification_row(taxonomy, EQUITY, "toss_common", now, Decimal("0.5"), prefix=prefix,
                                            evidence={"toss_candidates": sorted(candidates[key])})
@@ -197,7 +220,7 @@ def toss_rows(taxonomy: Taxonomy, sectors: dict, members: dict, mapping: dict, h
     for key in held:
         if key.kind != "stock" or VENUE_MARKETS.get(key.venue) is None:
             continue
-        paths, unknown, targets = toss_targets(sectors, members, mapping, key)
+        paths, unknown, targets = toss_targets(taxonomy, sectors, members, mapping, key)
         if not paths:
             problems[key] = "not_in_toss_sectors"
             continue
@@ -206,8 +229,23 @@ def toss_rows(taxonomy: Taxonomy, sectors: dict, members: dict, mapping: dict, h
         elif not targets:
             problems[key] = "unmapped_toss_sector" if unknown else "toss_sector_outside_taxonomy"
         else:
-            rows[key] = classification_row(taxonomy, EQUITY, "toss", now, Decimal("0.8"), targets.pop(),
-                                           evidence={"toss_sectors": paths})
+            rows[key] = equity_row(taxonomy, targets.pop(), "toss", now, Decimal("0.8"), {"toss_sectors": paths})
+    return rows, problems
+
+
+def share_class_rows(taxonomy: Taxonomy, commons: dict[InstrumentKey, InstrumentKey], current: dict[tuple, dict],
+                     now: datetime) -> tuple[dict, dict]:
+    rows, problems = {}, {}
+    for key, common in commons.items():
+        row = current.get((common.kind, common.venue, common.symbol))
+        if row is None or row["fund"]:
+            problems[key] = "common_share_unclassified"
+            continue
+        levels = tuple(row[level] for level in LEVELS if row[level])
+        rows[key] = classification_row(taxonomy, row["asset_class"], "share_class", now, Decimal(str(row["confidence"])),
+                                       row["sub_industry"], row["entity"] or f"{common.kind}:{common.venue}:{common.symbol}",
+                                       evidence={"common_share": common.symbol, "common_source": row["source"]},
+                                       prefix=() if row["sub_industry"] else levels)
     return rows, problems
 
 

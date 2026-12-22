@@ -17,7 +17,8 @@ SECTORS = [{"sectorId": "1", "name": "Tech", "depth": 0, "parentSectorId": None}
            {"sectorId": "2", "name": "Chips", "depth": 1, "parentSectorId": "1"},
            {"sectorId": "3", "name": "Memory", "depth": 2, "parentSectorId": "2"},
            {"sectorId": "4", "name": "Banks", "depth": 0, "parentSectorId": None}]
-STOCKS = {("3", "KR"): ["005930", "000660"], ("3", "US"): ["MU"], ("4", "KR"): ["105560", "000660"], ("4", "US"): []}
+STOCKS = {("1", "KR"): ["005930", "000660", "012345"], ("1", "US"): ["MU"], ("2", "KR"): ["005930", "000660"],
+          ("2", "US"): ["MU"], ("3", "KR"): ["005930", "000660"], ("3", "US"): ["MU"], ("4", "KR"): ["105560", "000660"], ("4", "US"): []}
 
 
 def transport(calls):
@@ -38,13 +39,13 @@ def adapter(calls):
                        transport=transport(calls))
 
 
-def test_sector_fetch_queries_leaf_sectors_only():
+def test_sector_fetch_includes_stocks_listed_only_under_a_parent():
     calls = []
     sectors, members = asyncio.run(toss_sectors(adapter(calls)))
     stock_paths = sorted({p for m, p, _ in calls if p.endswith("/stocks")})
-    assert stock_paths == ["/api/v1/sectors/3/stocks", "/api/v1/sectors/4/stocks"]
+    assert stock_paths == [f"/api/v1/sectors/{n}/stocks" for n in (1, 2, 3, 4)]
     assert all(m in ("GET", "POST") for m, _, _ in calls)
-    assert members[("KR", "000660")] == {"3", "4"} and members[("US", "MU")] == {"3"}
+    assert members[("KR", "000660")] == {"1", "2", "3", "4"} and members[("KR", "012345")] == {"1"}
     assert sector_path(sectors, "3") == "Tech/Chips/Memory"
 
 
@@ -167,9 +168,10 @@ def test_shipped_mapping_targets_exist_in_taxonomy():
     from portfolio_monitor.classification.resolver import load_toss_mapping
     mapping = load_toss_mapping(load_taxonomy())
     assert len(mapping) >= 20
-    assert {k for k, v in mapping.items() if v is None} == {
-        "IT/양자컴퓨터", "IT/인공지능", "기계/로봇", "반도체/반도체부품소재/반도체 전공정 소재", "반도체/종합반도체",
-        "의료/제약/일반의약품", "전력에너지/신재생에너지/태양광에너지"}
+    taxonomy = load_taxonomy()
+    assert taxonomy.path(mapping["반도체/종합반도체"]) == ("Information Technology", "Semiconductors & Equipment",
+                                                        "Semiconductor Devices", None)
+    assert mapping["지주사"] is None and mapping["IT/인공지능"] is None and mapping["기계/로봇"] is None
 
 
 def test_listings_build_isin_map_and_constituents_resolve(tmp_path):
@@ -193,7 +195,7 @@ def test_listings_build_isin_map_and_constituents_resolve(tmp_path):
         return httpx.Response(200, json={"result": rows[request.url.params["market"]]})
 
     a = TossAdapter("acct", {"client_id": "i", "client_secret": "s"}, transport=httpx.MockTransport(handler))
-    listing, funds = asyncio.run(toss_listings(a))
+    listing, funds, _ = asyncio.run(toss_listings(a))
     assert listing["US5951121038"] == ("US", "MU") and listing["KR7005930003"] == ("XKRX", "005930")
     assert funds == {K("stock", "US", "ABC"): None, K("stock", "US", "MU"): False, K("stock", "US", "ZZZ"): True,
                      K("stock", "XKRX", "005930"): False, K("stock", "XKRX", "012345"): True}
