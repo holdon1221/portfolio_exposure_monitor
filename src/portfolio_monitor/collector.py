@@ -104,6 +104,7 @@ class Collector:
         self.listings: tuple | None = None
         self.sectors: tuple | None = None
         self.industries: dict[str, tuple[str, ...]] = {}
+        self.industries_failed_at: datetime | None = None
         self.commons: dict[InstrumentKey, InstrumentKey] | None = None
         self.sectors_task: asyncio.Task | None = None
         self.funds_at: dict[InstrumentKey, datetime] = {}
@@ -210,7 +211,9 @@ class Collector:
                     or now - self.sectors_at >= SECTOR_RETRY and unseen:
                 self.sectors_at = now
                 self.sectors_task = asyncio.create_task(self.refresh_sectors())
-            elif self.listings and self.sectors and unseen - self.sectors_reused:
+            elif self.listings and self.sectors and (
+                    unseen - self.sectors_reused
+                    or self.industries_failed_at is not None and now - self.industries_failed_at >= SECTOR_RETRY):
                 self.sectors_task = asyncio.create_task(self.refresh_sectors(reuse=True))
         if self.rebalance_at is None or now - self.rebalance_at >= CALENDAR_INTERVAL:
             try:
@@ -232,18 +235,18 @@ class Collector:
     def kiwoom(self) -> KiwoomAdapter | None:
         return next((a for a in self.adapters.values() if isinstance(a, KiwoomAdapter)), None)
 
-    async def refresh_industries(self) -> bool:
+    async def refresh_industries(self) -> None:
         kiwoom = self.kiwoom()
         if kiwoom is None:
-            return True
+            return
         try:
             self.industries = await kiwoom.industries()
+            self.industries_failed_at = None
             repo.resolve_alert(self.conn, "classification:krx", self.clock())
-            return True
         except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError) as exc:
+            self.industries_failed_at = self.clock()
             repo.raise_alert(self.conn, "classification:krx", "warning",
                              f"KRX industry refresh failed ({getattr(exc, 'code', type(exc).__name__)})", self.clock())
-            return False
 
     async def fund_details(self, keys: list[InstrumentKey]) -> tuple[dict, dict]:
         info, profiles = await toss_fund_info(self.toss_market, keys), {}
@@ -303,13 +306,14 @@ class Collector:
                         repo.resolve_alert(self.conn, "listings:toss", now)
                 except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError, sqlite3.Error) as exc:
                     complete = False
-                    repo.raise_alert(self.conn, "listings:toss", "warning",
-                                     f"Toss listings refresh failed ({getattr(exc, 'code', type(exc).__name__)})",
-                                     self.clock())
+                    if not reuse:
+                        repo.raise_alert(self.conn, "listings:toss", "warning", "Toss listings refresh failed "
+                                         f"({getattr(exc, 'code', type(exc).__name__)})", self.clock())
                 try:
                     if not reuse:
                         self.sectors = await toss_sectors(self.toss_market)
-                        complete &= await self.refresh_industries()
+                    if not reuse or self.industries_failed_at is not None:
+                        await self.refresh_industries()
                     sectors, members = self.sectors
                 finally:
                     now = self.clock()
@@ -386,15 +390,15 @@ class Collector:
             return set(self.commons)
         return {InstrumentKey(*ident) for ident in repo.latest_by_source(self.conn, "share_class")}
 
-    def sync_share_classes(self, now: datetime) -> None:
+    def sync_share_classes(self, now: datetime, settled: Callable[[InstrumentKey], bool]) -> None:
         if self.commons is None:
             return
         known = {InstrumentKey(*ident) for ident in repo.latest_by_source(self.conn, "share_class")}
         linked = {k: self.commons[k] for k in known | set(self.held(now)) if k in self.commons}
-        for source in ("toss", "toss_common", KRX, "sec_sic"):
-            sync_toss(self.conn, {}, dict.fromkeys(linked, "share_class"), now, self.taxonomy.version, source=source,
-                      enqueue=False, tx=False)
         rows, problems = share_class_rows(self.taxonomy, linked, repo.classifications_at(self.conn, now, now), now)
+        replaced = dict.fromkeys((k for k, common in linked.items() if k in rows or settled(common)), "share_class")
+        for source in ("toss", "toss_common", KRX, "sec_sic"):
+            sync_toss(self.conn, {}, replaced, now, self.taxonomy.version, source=source, enqueue=False, tx=False)
         sync_toss(self.conn, rows, problems, now, self.taxonomy.version, source="share_class", tx=False,
                   evidence={k: {"common_share": common.symbol} for k, common in linked.items()})
         sync_toss(self.conn, {}, dict.fromkeys(known - set(linked), "common_share_unlinked"), now,
@@ -407,6 +411,7 @@ class Collector:
         else:
             scope, candidates = self.untossed_scope(now)
         agent, codes, unavailable, failure = sec_agent(), {}, set(scope), None
+        unsettled = set(scope) if agent is None else set()
         if agent is not None and scope:
             if self.sec is None:
                 self.sec = SecClient(agent)
@@ -416,6 +421,7 @@ class Collector:
                     code = await self.sec.sic_for(cik) if cik else None
                 except (SecError, ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError) as exc:
                     failure = exc
+                    unsettled.add(key)
                     continue
                 if code:
                     unavailable.discard(key)
@@ -445,7 +451,7 @@ class Collector:
                 sync_toss(self.conn, rows, {k: "sic_does_not_resolve_toss" if k in known else "no_sic_classification"
                                             for k in scope if k not in rows}, written, self.taxonomy.version,
                           source="sec_sic", enqueue=False, tx=False, evidence={k: {"sic": c} for k, c in known.items()})
-                self.sync_share_classes(written)
+                self.sync_share_classes(written, lambda common: toss is not None and common not in unsettled)
         except (ValueError, KeyError, sqlite3.Error) as exc:
             repo.raise_alert(self.conn, "classification:toss" if toss else "classification:sec_sic", "warning",
                              f"classification write failed ({type(exc).__name__})", self.clock())
