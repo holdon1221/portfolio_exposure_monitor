@@ -212,7 +212,7 @@ def collector_stub(conn, monkeypatch, members, sec_client, toss_ok=True, held=()
     monkeypatch.setattr(collector, "load_toss_mapping", lambda taxonomy: mapping or MAPPING3)
     monkeypatch.setattr(repo, "latest_position_keys", lambda c, ids, now: set(held))
     stub = SimpleNamespace(conn=conn, taxonomy=TAX, clock=lambda: NOW, accounts=[], sec=sec_client,
-                           toss_market=object(), adapters={}, industries={}, commons=None)
+                           toss_market=object(), adapters={}, industries={}, commons=None, dart_codes={})
     for name, fn in vars(collector.Collector).items():
         if callable(fn) and not name.startswith("__"):
             setattr(stub, name, MethodType(fn, stub))

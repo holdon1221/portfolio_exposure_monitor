@@ -1,0 +1,170 @@
+import asyncio
+import json
+from datetime import timedelta
+
+import pytest
+
+from portfolio_monitor.adapters.common import ParseError, ProviderError
+from portfolio_monitor.classification.krx import load_krx_mapping
+from portfolio_monitor.classification.ksic import DISAGREES, ksic_paths, ksic_rows, load_ksic_mapping
+from portfolio_monitor.classification.resolver import equity_row
+from portfolio_monitor.classification.taxonomy import TaxonomyError, load_taxonomy
+from portfolio_monitor.storage import repo
+from tests.test_krx import A, LATER, NOW, PREFERRED, Harness, levels, upname
+
+TAX = load_taxonomy()
+MAPPING = load_ksic_mapping(TAX)
+KRX = load_krx_mapping(TAX)
+CHEMICALS = ("Materials", "Materials", "Chemicals")
+SEMIS = ("Information Technology", "Semiconductors & Equipment")
+
+
+def decide(code, toss=None, candidates=(), listed=None, krx=None):
+    rows = {A: equity_row(TAX, toss, "toss", NOW, 1, {})} if toss else {}
+    filled = {A: equity_row(TAX, krx, "krx_industry", NOW, 1, {})} if krx else {}
+    found, refused = ksic_rows(TAX, rows, {A: set(candidates)} if candidates else {}, filled,
+                               {A: KRX[listed]} if listed else {}, {A: (code, "00000001")}, MAPPING, NOW)
+    return levels(found[A]) if A in found else "refused" if refused else None
+
+
+@pytest.mark.parametrize("code, expected", [
+    ("26110", SEMIS), ("261", SEMIS), ("64992", None), ("71531", None), ("99999", None)])
+def test_longest_mapped_prefix_decides_and_holding_companies_have_no_industry(code, expected):
+    paths = ksic_paths(MAPPING, code)
+    assert (paths[0] if paths else None) == expected
+
+
+@pytest.mark.parametrize("code, given, expected", [
+    ("201", {}, CHEMICALS),
+    ("201", {"krx": "Materials"}, CHEMICALS),
+    ("201", {"toss": "Steel"}, None),
+    ("201", {"toss": "Shipbuilding", "listed": "화학"}, "refused"),
+    ("201", {"toss": "Specialty Chemicals", "listed": "금속"}, None),
+    ("201", {"toss": "Steel", "listed": "금속"}, None),
+    ("201", {"listed": "제약"}, "refused"),
+    ("201", {"toss": "Specialty Chemicals"}, None),
+    ("212", {"toss": "Health Care"}, ("Health Care", "Pharmaceuticals & Biotechnology")),
+    ("192", {"candidates": ("Batteries & Energy Storage", "Specialty Chemicals", "Refining & Marketing"),
+             "listed": "화학"}, ("Energy", "Energy", "Oil, Gas & Fuels", "Refining & Marketing")),
+    ("264", {"candidates": ("Auto Parts", "Computers & Storage", "Home Appliances & Consumer Electronics")}, None),
+    ("204", {}, None),
+    ("63120", {"toss": "Movies & Music"}, None),
+    ("58221", {"toss": "Medical Devices", "listed": "IT 서비스"}, None),
+    ("64992", {"toss": "Refining & Marketing"}, None)])
+def test_industry_code_fills_deepens_settles_or_refuses(code, given, expected):
+    assert decide(code, **given) == expected
+
+
+@pytest.mark.parametrize("entry", [
+    'target = "Steel"', '[industry.codes]\n24 = "x"', 'target = "Nowhere"\n[industry.codes]\n24 = "x"',
+    'target = "Steel"\n[industry.codes]\nabc = "x"', 'target = "Steel"\n[industry.codes]\n24 = ""',
+    'sectors = ["Materials"]\n[industry.codes]\n24 = "x"',
+    'target = "Steel"\n[industry.codes]\n24 = "x"\n[[industry]]\ntarget = "Steel"\n[industry.codes]\n24 = "x"'])
+def test_ksic_mapping_is_validated(tmp_path, entry):
+    path = tmp_path / "m.toml"
+    path.write_text(f"[[industry]]\n{entry}\n", encoding="utf-8")
+    with pytest.raises(TaxonomyError):
+        load_ksic_mapping(TAX, path)
+
+
+class Dart:
+    def __init__(self, codes, listed=("900010", "900020")):
+        self.codes, self.listed, self.calls, self.error = codes, {s: f"corp{s}" for s in listed}, [], None
+
+    async def corp_codes(self):
+        self.calls.append("corp_codes")
+        if self.error:
+            raise self.error
+        return dict(self.listed)
+
+    async def industry(self, corp, symbol):
+        self.calls.append(symbol)
+        if self.error:
+            raise self.error
+        return self.codes.get(symbol) if corp == self.listed.get(symbol) else None
+
+
+class DartHarness(Harness):
+    def __init__(self, tmp_path, dart, industries=None):
+        self.dart = dart
+        super().__init__(tmp_path, industries or upname(k900010="전기/전자", k900015="전기/전자"))
+
+    def start(self, tmp_path, industries):
+        c = super().start(tmp_path, industries)
+        c.dart = self.dart
+        return c
+
+    def tick(self, **later):
+        self.now += timedelta(**later)
+
+        async def run():
+            for _ in range(3):
+                await self.collector.refresh_market()
+                for task in (self.collector.sectors_task, self.collector.dart_task):
+                    if task is not None and not task.done():
+                        await task
+        asyncio.run(run())
+
+    def source(self, key):
+        rows = repo.classifications_at(self.conn, self.now, self.now)
+        return rows.get((key.kind, key.venue, key.symbol), {}).get("source")
+
+
+def test_industry_codes_are_asked_weekly_for_common_shares_only_and_survive_a_restart(tmp_path):
+    dart = Dart({"900020": "20119"})
+    h = DartHarness(tmp_path, dart)
+    h.hold(A, PREFERRED, LATER)
+    h.tick()
+    assert dart.calls == ["corp_codes", "900010", "900020"]
+    h.tick(minutes=1)
+    h.tick(days=6)
+    assert dart.calls == ["corp_codes", "900010", "900020"]
+    h.tick(days=1, hours=1)
+    assert dart.calls.count("900020") == 2
+    dart.calls.clear()
+    h.start(tmp_path, upname(k900010="전기/전자"))
+    dart.error = ProviderError("opendart_limit")
+    before = h.classify(LATER)
+    h.tick(minutes=5)
+    assert h.classify(LATER) == before and "classification:opendart" in h.alerts()
+
+
+def test_an_outage_keeps_the_class_and_is_retried_hourly(tmp_path):
+    dart = Dart({"900010": "26110"})
+    dart.error = ProviderError("opendart_unavailable")
+    h = DartHarness(tmp_path, dart)
+    h.hold(A)
+    h.tick()
+    assert h.classify(A) is not None and "classification:opendart" in h.alerts()
+    asked = len(dart.calls)
+    h.tick(minutes=30)
+    assert len(dart.calls) == asked
+    dart.error = None
+    h.tick(minutes=31)
+    assert "900010" in dart.calls and "classification:opendart" not in h.alerts()
+
+
+def test_a_bad_corp_code_file_stops_the_round(tmp_path):
+    dart = Dart({})
+    dart.error = ParseError("corp_codes_short")
+    h = DartHarness(tmp_path, dart)
+    h.hold(A, LATER)
+    h.tick()
+    assert dart.calls == ["corp_codes"] and "classification:opendart" in h.alerts()
+
+
+def test_refused_class_is_withdrawn_and_returns_when_the_code_changes(tmp_path):
+    dart = Dart({"900020": "241"})
+    h = DartHarness(tmp_path, dart, upname(k900020="금속"))
+    h.hold(LATER)
+    h.tick()
+    assert h.classify(LATER) is None
+    state = json.loads(repo.latest_by_source(h.conn, "toss")[("stock", "XKRX", "900020")]["evidence"])
+    assert state["reason"] == DISAGREES
+    dart.codes["900020"] = "26110"
+    h.tick(days=7, hours=1)
+    assert h.classify(LATER).sector == "Information Technology"
+    dart.codes.clear()
+    h.tick(days=7, hours=1)
+    assert h.source(LATER) == "toss"
+    assert "ksic" not in json.loads(repo.latest_by_source(h.conn, "opendart")[("stock", "XKRX", "900020")]["evidence"])

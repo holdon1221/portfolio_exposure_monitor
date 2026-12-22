@@ -149,20 +149,24 @@ def load_settings(path: Path) -> Settings:
     )
 
 
-def read_private_toml(path: Path) -> dict:
+def read_private(path: Path, what: str = "secrets") -> bytes:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     except OSError as exc:
-        raise ConfigError(f"cannot open secrets file {path}: {exc.strerror}") from None
+        raise ConfigError(f"cannot open {what} file {path}: {exc.strerror}") from None
     with os.fdopen(fd, "rb") as fh:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
-            raise ConfigError(f"secrets file must be a regular file: {path}")
+            raise ConfigError(f"{what} file must be a regular file: {path}")
         if info.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
-            raise ConfigError(f"secrets file must not be accessible by group or others: {path}")
+            raise ConfigError(f"{what} file must not be accessible by group or others: {path}")
         if info.st_uid != os.getuid():
-            raise ConfigError(f"secrets file must be owned by the service user: {path}")
-        return tomllib.load(fh)
+            raise ConfigError(f"{what} file must be owned by the service user: {path}")
+        return fh.read()
+
+
+def read_private_toml(path: Path) -> dict:
+    return tomllib.loads(read_private(path).decode())
 
 
 def load_secrets(path: Path) -> dict:
