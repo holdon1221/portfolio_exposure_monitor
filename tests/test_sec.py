@@ -769,6 +769,26 @@ def test_only_material_or_unsized_unmapped_derivatives_are_reported(tmp_path, le
     assert all(("[immaterial]" in n) == (count == 0) for n in names)
 
 
+def test_amended_notional_changes_the_stored_materiality(tmp_path):
+    conn = connect(tmp_path / "s.db")
+    migrate(conn)
+    registry = {IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
+    amended = FEED.replace(b"0001752724-26-100001", b"0001752724-26-100002").replace(
+        b"000175272426100001", b"000175272426100002")
+    results = []
+    for feed, notional in ((FEED, "0.5"), (amended, "500"), (amended, "500")):
+        doc = DOC.replace(b"</invstOrSecs>", rights("0.01", notional).encode() + b"</invstOrSecs>")
+
+        def handler(request, feed=feed, doc=doc):
+            if request.url.path == "/cgi-bin/browse-edgar":
+                return httpx.Response(200, content=feed)
+            return httpx.Response(200, content=TICKERS if request.url.path.endswith(".json") else doc)
+        client = SecClient(AGENT, transport=httpx.MockTransport(handler))
+        results.append(asyncio.run(collect(conn, client, registry, lambda: NOW))["stock:US:IVV"])
+    gap = "; 1 derivatives without mapped notional"
+    assert results == ["new", "correction" + gap, "unchanged" + gap]
+
+
 @pytest.fixture
 def held_fund(tmp_path, monkeypatch):
     from portfolio_monitor.collector import Collector
@@ -799,7 +819,8 @@ def held_fund(tmp_path, monkeypatch):
 
         async def run():
             await c.refresh_market()
-            await c.sec_task
+            if c.sec_task is not None:
+                await c.sec_task
         asyncio.run(run())
         return [r[0] for r in conn.execute("SELECT message FROM alerts WHERE alert_key = 'sec:holdings' "
                                            "AND resolved_at IS NULL")]
@@ -811,6 +832,10 @@ def test_holdings_warning_names_its_cause_and_ends_with_the_position(held_fund, 
     doc = DOC.replace(b"</invstOrSecs>", swap("0", "500").encode() + b"</invstOrSecs>")
     cause = "SEC holdings incomplete (derivatives without mapped notional) for"
     assert step(doc, IVV) == [f"{cause} stock:US:IVV"]
+    c.sec_task = None
+    assert step(doc) == [] and c.sec_task is None
+    assert step(doc, IVV) == [f"{cause} stock:US:IVV"] and c.sec_task is None
+    c.sec_at = None
     assert step(doc) == []
     assert f"{cause.replace(' for', '')} for reference ETFs: stock:US:IVV" in caplog.text
     c.sec_at = None
@@ -820,7 +845,7 @@ def test_holdings_warning_names_its_cause_and_ends_with_the_position(held_fund, 
 def test_immaterial_position_of_a_held_fund_raises_nothing(held_fund):
     c, step = held_fund
     doc = DOC.replace(b"</invstOrSecs>", rights("0.01", "0.5").encode() + b"</invstOrSecs>")
-    assert step(doc, IVV) == [] and c.sec_flagged == set()
+    assert step(doc, IVV) == [] and not any(c.sec_gaps.values())
 
 
 def test_sec_check_accepts_trust_funds(monkeypatch, capsys):
@@ -829,3 +854,17 @@ def test_sec_check_accepts_trust_funds(monkeypatch, capsys):
     monkeypatch.setattr(importer, "SecClient", lambda agent: trust_client())
     assert asyncio.run(importer.sec_check("TRST")) == 0
     assert "TRST: fund 0001100663, filing 0001752724-26-100001" in capsys.readouterr().out
+
+
+def test_failed_collection_warning_outlives_a_sale(held_fund, monkeypatch):
+    import portfolio_monitor.collector as module
+    c, step = held_fund
+    doc = DOC.replace(b"</invstOrSecs>", swap("0", "500").encode() + b"</invstOrSecs>")
+    step(doc, IVV)
+
+    async def broken(*_):
+        raise SecError("x")
+    monkeypatch.setattr(module, "collect", broken)
+    c.sec_at = None
+    failed = ["SEC holdings collection failed (SecError)"]
+    assert step(doc, IVV) == failed and step(doc) == failed

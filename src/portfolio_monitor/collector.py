@@ -123,7 +123,8 @@ class Collector:
         self.corp_codes_at: datetime | None = None
         self.funds_at: dict[InstrumentKey, datetime] = {}
         self.unprofiled: set[InstrumentKey] = set()
-        self.sec_flagged: set[InstrumentKey] = set()
+        self.sec_gaps: dict[str, list[str]] = {}
+        self.sec_warned: set[str] | None = None
         self.sec_at: datetime | None = None
         self.replica_at: datetime | None = None
         self.publish_task: asyncio.Task | None = None
@@ -245,8 +246,8 @@ class Collector:
             except (sqlite3.Error, ValueError, KeyError, ArithmeticError) as exc:
                 log.warning("rebalance maintenance failed (%s)", type(exc).__name__)
                 repo.raise_alert(self.conn, "rebalance", "warning", "rebalance maintenance failed", now)
-        if self.sec_flagged - repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now):
-            self.sec_at, self.sec_flagged = None, set()
+        if self.sec_gaps:
+            self.warn_sec_gaps(repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now), now)
         if (self.sec_at is None or now - self.sec_at >= SEC_INTERVAL) and \
                 (self.sec_task is None or self.sec_task.done()):
             self.sec_at = now
@@ -582,18 +583,27 @@ class Collector:
                 results["discovery"] = failure
         except (SecError, ProviderError, httpx.HTTPError, PermissionError, sqlite3.Error, KeyError,
                 ValueError) as exc:
+            self.sec_gaps = {}
             repo.raise_alert(self.conn, "sec:holdings", "warning",
                              f"SEC holdings collection failed ({getattr(exc, 'code', type(exc).__name__)})", now)
             return
-        names = {f"{k.kind}:{k.venue}:{k.symbol}": k for k in held} | {"discovery": None}
         missing = sorted(k for k, s in results.items() if s == "not_found" or s.startswith("failed"))
-        causes = {"unavailable or rejected": missing, "incomplete (derivatives without mapped notional)": sorted(
+        self.sec_gaps = {"unavailable or rejected": missing, "incomplete (derivatives without mapped notional)": sorted(
             k for k, s in results.items() if s.endswith(WITHOUT_NOTIONAL) and k not in missing)}
-        for cause, funds in causes.items():
+        names = {f"{k.kind}:{k.venue}:{k.symbol}" for k in held} | {"discovery"}
+        for cause, funds in self.sec_gaps.items():
             if unheld := [k for k in funds if k not in names]:
                 log.warning("SEC holdings %s for reference ETFs: %s", cause, ", ".join(unheld))
-        bad = {cause: found for cause, funds in causes.items() if (found := [k for k in funds if k in names])}
-        self.sec_flagged = {names[k] for found in bad.values() for k in found} - {None}
+        self.sec_warned = None
+        self.warn_sec_gaps(held, now)
+
+    def warn_sec_gaps(self, held: set[InstrumentKey], now: datetime) -> None:
+        names = {f"{k.kind}:{k.venue}:{k.symbol}" for k in held} | {"discovery"}
+        bad = {cause: found for cause, funds in self.sec_gaps.items() if (found := [k for k in funds if k in names])}
+        warned = {k for found in bad.values() for k in found}
+        if warned == self.sec_warned:
+            return
+        self.sec_warned = warned
         if bad:
             repo.raise_alert(self.conn, "sec:holdings", "warning", "; ".join(
                 f"SEC holdings {cause} for {', '.join(found)}" for cause, found in bad.items()), now)
