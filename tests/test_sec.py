@@ -6,8 +6,8 @@ from decimal import Decimal as D
 import httpx
 import pytest
 
-from portfolio_monitor.etf.sec import ARCHIVE_RE, SecClient, SecError, collect, parse_filing_feed, parse_nport, \
-    user_agent
+from portfolio_monitor.etf.sec import ARCHIVE_RE, SecClient, SecError, collect, discover, parse_filing_feed, \
+    parse_nport, user_agent
 from portfolio_monitor.etf.versions import RegistryEntry, validate
 from portfolio_monitor.models import InstrumentKey as K, iso
 from portfolio_monitor.storage import repo
@@ -214,6 +214,8 @@ def test_one_failing_fund_does_not_stop_others(tmp_path):
     def handler(request):
         if request.url.path == "/files/company_tickers_mf.json":
             return httpx.Response(200, content=tickers)
+        if request.url.path == "/files/company_tickers.json":
+            return httpx.Response(200, content=json.dumps({"0": {"cik_str": 1, "ticker": "OTHER"}}).encode())
         return transport([]).handler(request)
 
     client = SecClient(AGENT, transport=httpx.MockTransport(handler))
@@ -659,3 +661,70 @@ def test_regression_placeholder_financing_rates_stay_unmapped(rate):
     doc = DOC.replace(b"</invstOrSecs>", swap_item("N/A", rate).encode() + b"</invstOrSecs>")
     swap = next(h for h in parse_nport(doc)[1].holdings if "TRS" in (h.raw_name or ""))
     assert swap.notional is None
+
+
+TRUST = K("stock", "US", "TRST")
+TRUST_DOC = DOC.replace(b"<seriesId>S000004310</seriesId>", b"<regCik>1100663</regCik>")
+
+
+def trust_client(doc=TRUST_DOC, feed=FEED):
+    def handler(request):
+        if request.url.path == "/files/company_tickers.json":
+            return httpx.Response(200, content=json.dumps({"0": {"cik_str": 1100663, "ticker": "TRST"},
+                                                           "1": {"cik_str": "x", "ticker": "BADC"}}).encode())
+        if request.url.path == "/cgi-bin/browse-edgar" and request.url.params["CIK"] == "0001100663":
+            assert request.url.params["type"] == "NPORT-P"
+            return httpx.Response(200, content=feed)
+        return transport([], doc).handler(request)
+    return SecClient(AGENT, transport=httpx.MockTransport(handler))
+
+
+def test_trust_without_a_series_is_collected_by_registrant(tmp_path):
+    conn = connect(tmp_path / "s.db")
+    migrate(conn)
+    registry = {TRUST: RegistryEntry(TRUST, "x", "sec_nport", "TRST")}
+    client = trust_client()
+    assert asyncio.run(collect(conn, client, registry, lambda: NOW)) == {"stock:US:TRST": "new"}
+    assert asyncio.run(collect(conn, client, registry, lambda: NOW)) == {"stock:US:TRST": "unchanged"}
+
+
+@pytest.mark.parametrize("doc", [DOC, TRUST_DOC.replace(b"1100663", b"1100664"),
+                                 TRUST_DOC.replace(b"<regCik>1100663</regCik>", b"")])
+def test_trust_filing_of_another_registrant_or_series_is_rejected(tmp_path, doc):
+    conn = connect(tmp_path / "s.db")
+    migrate(conn)
+    registry = {TRUST: RegistryEntry(TRUST, "x", "sec_nport", "TRST")}
+    assert asyncio.run(collect(conn, trust_client(doc), registry, lambda: NOW))["stock:US:TRST"].startswith("failed")
+    assert conn.execute("SELECT COUNT(*) FROM etf_versions").fetchone()[0] == 0
+
+
+def test_discovery_adds_held_trust_funds_only_when_they_report_holdings():
+    bad, held = K("stock", "US", "BADC"), [K("stock", "US", "BADC"), TRUST]
+    found, failure = asyncio.run(discover(trust_client(), {}, held, {TRUST, bad}))
+    assert list(found) == [TRUST] and failure == "failed: SecError"
+    assert asyncio.run(discover(trust_client(), {}, held, set())) == ({}, None)
+    empty = FEED.replace(b"NPORT-P", b"N-CSR")
+    assert asyncio.run(discover(trust_client(feed=empty), {}, [TRUST], {TRUST})) == ({}, None)
+
+
+@pytest.mark.parametrize("held, open_alerts", [(True, ["sec:holdings"]), (False, [])])
+def test_holdings_warning_covers_only_held_funds(tmp_path, monkeypatch, held, open_alerts):
+    from portfolio_monitor.collector import Collector
+    from portfolio_monitor.config import Settings
+    from portfolio_monitor.market.book import QuoteBook
+
+    monkeypatch.setenv("PEM_SEC_USER_AGENT", AGENT)
+    conn = connect(tmp_path / "s.db")
+    migrate(conn)
+    c = Collector(Settings(data_dir=tmp_path, secrets_file=tmp_path / "s.toml", accounts=()), conn, {}, None, None,
+                  QuoteBook(), clock=lambda: NOW)
+    c.registry = {IVV: RegistryEntry(IVV, "BlackRock", "sec_nport", "IVV")}
+    c.sec = SecClient(AGENT, transport=httpx.MockTransport(lambda r: httpx.Response(503)))
+    keys = {IVV}
+    monkeypatch.setattr(repo, "latest_position_keys", lambda *a: keys)
+    asyncio.run(c.refresh_sec(NOW))
+    assert conn.execute("SELECT COUNT(*) FROM alerts WHERE resolved_at IS NULL").fetchone()[0] == 1
+    if not held:
+        keys.clear()
+    asyncio.run(c.refresh_sec(NOW))
+    assert [r[0] for r in conn.execute("SELECT alert_key FROM alerts WHERE resolved_at IS NULL")] == open_alerts

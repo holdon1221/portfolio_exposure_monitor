@@ -154,8 +154,11 @@ class SecClient:
                                              "owner": "include", "count": "10", "output": "atom"})
         return parse_company_sic(body, cik)
 
+    async def fund_id(self, ticker: str) -> str | None:
+        return await self.series_for(ticker) or await self.cik_for(ticker)
+
     async def latest_filing(self, series: str) -> Filing | None:
-        if not SERIES_RE.fullmatch(series):
+        if not SERIES_RE.fullmatch(series) and not CIK_RE.fullmatch(series):
             raise SecError("invalid series id")
         body = await self._get(BROWSE_PATH, {"action": "getcompany", "CIK": series, "type": "NPORT-P",
                                              "dateb": "", "owner": "include", "count": "10", "output": "atom"})
@@ -318,9 +321,11 @@ def parse_nport(body: bytes) -> tuple[str, Parsed]:
     if gen is None or fund is None:
         raise SecError("not an N-PORT document")
     series = _text(gen, "seriesId")
+    if series is None and CIK_RE.fullmatch(cik := (_text(gen, "regCik") or "").zfill(10)):
+        series = cik
     period = _text(gen, "repPdDate")
     net_assets = _number(_text(fund, "netAssets"))
-    if not series or not SERIES_RE.fullmatch(series) or not period or not net_assets or net_assets <= 0:
+    if not series or not (SERIES_RE.fullmatch(series) or CIK_RE.fullmatch(series)) or not period or not net_assets or net_assets <= 0:
         raise SecError("N-PORT header lacks series, period or net assets")
     try:
         as_of = date.fromisoformat(period)
@@ -429,7 +434,7 @@ def effective_for(as_of: date, calendars: list[list]) -> tuple[datetime, str]:
 
 async def collect_one(conn: sqlite3.Connection, client: SecClient, key: InstrumentKey, ticker: str,
                       clock: Callable[[], datetime]) -> str:
-    series = await client.series_for(ticker)
+    series = await client.fund_id(ticker)
     filing = await client.latest_filing(series) if series else None
     if filing is None:
         return "not_found"
@@ -463,16 +468,18 @@ async def collect_one(conn: sqlite3.Connection, client: SecClient, key: Instrume
     return f"{status}; {unmapped} derivatives without mapped notional" if unmapped else status
 
 
-async def discover(client: SecClient, registry: dict, held) -> tuple[dict, str | None]:
+async def discover(client: SecClient, registry: dict, held, funds=frozenset()) -> tuple[dict, str | None]:
     found, failure = {}, None
     for key in held:
         if key in registry or key.kind != "stock" or key.venue != "US" or not TICKER_RE.fullmatch(key.symbol):
             continue
         try:
             series = await client.series_for(key.symbol)
+            if not series and key in funds and (cik := await client.cik_for(key.symbol)):
+                series = await client.latest_filing(cik)
         except (SecError, ProviderError, httpx.HTTPError, PermissionError) as exc:
             failure = f"failed: {getattr(exc, 'code', None) or type(exc).__name__}"
-            break
+            continue
         if series:
             found[key] = RegistryEntry(key, "SEC N-PORT", "sec_nport", key.symbol)
     return found, failure
