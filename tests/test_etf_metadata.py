@@ -1,0 +1,344 @@
+import asyncio
+import json
+import shutil
+import subprocess
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal as D
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from portfolio_monitor.adapters import common as common_module
+from portfolio_monitor.adapters.common import ParseError, ProviderError
+from portfolio_monitor.adapters.kiwoom import KiwoomAdapter
+from portfolio_monitor.adapters.toss import TossAdapter
+from portfolio_monitor.api import create_app
+from portfolio_monitor.auth import hash_password
+from portfolio_monitor.classification.etf_names import classify_name
+from portfolio_monitor.classification.products import load_products_text, record_products
+from portfolio_monitor.classification.resolver import classifier_at, sync_listing_funds
+from portfolio_monitor.classification.taxonomy import load_taxonomy
+from portfolio_monitor.collector import Collector
+from portfolio_monitor.config import AccountConfig, Settings
+from portfolio_monitor.exposure.lookthrough import Component, Composition, expand
+from portfolio_monitor.market.book import QuoteBook
+from portfolio_monitor.market.feeds import Batch, Entry, toss_fund_info
+from portfolio_monitor.models import InstrumentKey as K, iso
+from portfolio_monitor.storage import repo
+from portfolio_monitor.storage.db import connect, migrate
+
+TAX = load_taxonomy()
+M = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
+TOSS = AccountConfig(id="55555555-5555-4555-8555-555555555555", provider="toss", type="brokerage", label="T", secret="t",
+                     nav_confirmed=True)
+KIWOOM = AccountConfig(id="77777777-7777-4777-8777-777777777777", provider="kiwoom", type="general", label="K",
+                       secret="k", nav_confirmed=True)
+INVERSE, MIXED, STOCK, LATE = (K("stock", "XKRX", s) for s in ("900001", "900002", "900003", "900004"))
+FUNDS = {"900001": ("SYN 국채선물10년인버스", "-1"), "900002": ("SYN 테마채권혼합50", "1"),
+         "900004": ("SYN 국고채30년액티브", "1")}
+WEB = Path(__file__).resolve().parents[1] / "src/portfolio_monitor/web"
+
+
+@pytest.fixture(autouse=True)
+def fresh_state(monkeypatch):
+    monkeypatch.delenv("PEM_SEC_USER_AGENT", raising=False)
+    common_module._STATES.clear()
+    yield
+    common_module._STATES.clear()
+
+
+@pytest.mark.parametrize("name,multiple,expected", [
+    ("SYN 국채선물10년인버스", "-1", ("Fixed Income", None)),
+    ("SYN 국채선물10년", "1", ("Fixed Income", None)),
+    ("SYN 국채30년레버리지(합성)", "2", ("Fixed Income", None)),
+    ("SYN 28-12 회사채(AA-이상)액티브", "1", ("Fixed Income", None)),
+    ("SYN 미국30년국채커버드콜(합성)", "1", ("Fixed Income", None)),
+    ("SYN 골드선물인버스(H)", "-1", ("Commodities", None)),
+    ("SYN 3대농산물선물(H)", "1", ("Commodities", None)),
+    ("SYN 200선물인버스2X", "-2", ("Index", "KOSPI 200")),
+    ("SYN 코스닥150 레버리지", "2", ("Index", "KOSDAQ 150")),
+    ("SYN 미국S&P500(H)", "1", ("Index", "S&P 500")),
+    ("SYN 200미국채혼합50", "1", None),
+    ("SYN 팔란티어미국채커버드콜", "1", None),
+    ("SYN 리츠부동산인프라채권", "1", None),
+    ("SYN 200타겟위클리커버드콜", "1", None),
+    ("SYN 미국S&P500동일가중", "1", None),
+    ("SYN 글로벌금채굴기업", "1", None),
+    ("SYN 금은행", "1", None),
+    ("SYN 미국달러선물", "1", None),
+    ("SYN 반도체", "1", None),
+    ("SYN 선물(H)", "1", None),
+    ("국채선물10년인버스", "-1", None),
+    ("SYN 국채선물10년인버스", "1", None),
+    ("SYN 국채선물10년", "-1", None),
+    ("SYN 국채30년레버리지", "1", None),
+    ("SYN 국채선물10년", "2", None),
+    ("SYN 국채선물10년인버스", None, None),
+])
+def test_names_are_classified_only_when_every_token_and_the_factor_agree(name, multiple, expected):
+    assert classify_name(name, None if multiple is None else D(multiple)) == expected
+
+
+def ok(result):
+    return httpx.Response(200, json={"result": result})
+
+
+class TossFake:
+    def __init__(self):
+        self.held, self.fail, self.calls = [("900001", "100")], set(), []
+
+    def __call__(self, request):
+        path = request.url.path
+        self.calls.append(path)
+        if path in self.fail:
+            return httpx.Response(503)
+        if path == "/oauth2/token":
+            return httpx.Response(200, json={"access_token": "t", "token_type": "Bearer", "expires_in": 86400})
+        if path == "/api/v1/accounts":
+            return ok([{"accountNo": "1", "accountSeq": 7, "accountType": "BROKERAGE"}])
+        if path == "/api/v1/holdings":
+            return ok({"marketValue": {"amount": {"krw": str(sum(int(q) * 10000 for _, q in self.held)), "usd": "0"}},
+                       "items": [{"symbol": s, "marketCountry": "KR", "currency": "KRW", "quantity": q,
+                                  "lastPrice": "10000", "marketValue": {"amount": str(int(q) * 10000)}}
+                                 for s, q in self.held]})
+        if path == "/api/v1/buying-power":
+            currency = request.url.params["currency"]
+            return ok({"currency": currency, "cashBuyingPower": "500000" if currency == "KRW" else "0"})
+        if path == "/api/v1/stocks/all":
+            if request.url.params["market"] != "KOSPI":
+                venue = "US" if request.url.params["market"] in ("NYSE", "NASDAQ", "AMEX") else "KR"
+                return ok([{"symbol": "ZZZ" if venue == "US" else "999999", "securityType": "STOCK"}])
+            return ok([{"symbol": s, "securityType": "ETF"} for s in FUNDS]
+                      + [{"symbol": "900003", "securityType": "STOCK"}])
+        if path == "/api/v1/stocks":
+            return ok([{"symbol": s, "name": FUNDS[s][0], "market": "KOSPI", "securityType": "ETF",
+                        "leverageFactor": FUNDS[s][1]} for s in request.url.params["symbols"].split(",")])
+        if path == "/api/v1/sectors":
+            return ok({"sectors": [{"sectorId": "1", "name": "반도체", "parentSectorId": None},
+                                   {"sectorId": "2", "name": "반도체파운드리", "parentSectorId": "1"}]})
+        if path == "/api/v1/sectors/2/stocks":
+            return ok({"stocks": [{"symbol": "900003" if request.url.params["marketCountry"] == "KR" else "ZZZ"}]})
+        return httpx.Response(404)
+
+
+def kiwoom_fake(request):
+    base = {"return_code": 0, "return_msg": ""}
+    if request.url.path == "/oauth2/token":
+        return httpx.Response(200, json=dict(base, token="k", expires_dt="20261202180000"))
+    return httpx.Response(200, json=dict(base, **{
+        "kt00018": {"tot_evlt_amt": "500000", "prsm_dpst_aset_amt": "1000000", "tot_loan_amt": "0",
+                    "tot_crd_loan_amt": "0", "tot_crd_ls_amt": "0", "acnt_evlt_remn_indv_tot": [
+                        {"stk_cd": "A900001", "rmnd_qty": "50", "cur_prc": "-10000", "evlt_amt": "500000"}]},
+        "kt00001": {"entr": "500000", "d2_entra": "500000", "ch_uncla_tot": "0", "crd_int_npay": "0",
+                    "etc_loan_tot": "0", "stk_entr_prst": []}}[request.headers["api-id"]]))
+
+
+@pytest.fixture
+def env(tmp_path):
+    db = tmp_path / "m.db"
+    conn = connect(db)
+    migrate(conn)
+    clock = lambda: clock.now  # noqa: E731
+    clock.now = M + timedelta(seconds=5)
+    fake = TossFake()
+    toss = TossAdapter(TOSS.id, {"client_id": "i", "client_secret": "s"}, transport=httpx.MockTransport(fake),
+                       clock=clock, nav_confirmed=True)
+    kiwoom = KiwoomAdapter(KIWOOM.id, {"app_key": "a", "secret_key": "s", "include_us": False},
+                           transport=httpx.MockTransport(kiwoom_fake), clock=clock, nav_confirmed=True)
+    for adapter in (toss, kiwoom):
+        for spacing in adapter.state.spacing.values():
+            spacing.min_interval = 0
+    for account in (TOSS, KIWOOM):
+        repo.register_account(conn, account, M)
+    settings = Settings(data_dir=tmp_path, secrets_file=tmp_path / "s.toml", accounts=(TOSS, KIWOOM))
+    book = QuoteBook()
+    book.record(conn, Batch("fx", "toss", M, {"USD": Entry(D(1400), "KRW", M)}), M)
+    collector = Collector(settings, conn, {TOSS.id: toss, KIWOOM.id: kiwoom}, toss, None, book, clock=clock)
+    return db, conn, collector, clock, fake
+
+
+def collect(collector, minute=M):
+    for account in (TOSS, KIWOOM):
+        assert asyncio.run(collector.collect_account(account, minute)).status == "ok"
+
+
+def listing_row(conn, key, now):
+    return repo.classifications_at(conn, now, now).get((key.kind, key.venue, key.symbol))
+
+
+def test_inverse_bond_futures_etf_from_broker_responses_to_api_and_labels(env):
+    db, conn, collector, clock, _ = env
+    collect(collector)
+    asyncio.run(collector.refresh_sectors())
+    evidence = json.loads(listing_row(conn, INVERSE, clock())["evidence"])
+    assert evidence == {"listing": "ETF", "name": "SYN 국채선물10년인버스", "multiple": "-1"}
+    clock.now = M + timedelta(seconds=50)
+    assert collector.snapshot(M, "timely", clock.now)
+    assert conn.execute("SELECT COUNT(*) FROM snapshot_inputs WHERE input_kind = 'classification'").fetchone()[0] == 1
+    conn.close()
+
+    client = TestClient(create_app(db, hash_password("integration pass"), "i" * 48), base_url="https://testserver",
+                        client=("127.0.0.1", 50000))
+    assert client.post("/v1/login", json={"password": "integration pass"}).status_code == 200
+    latest = client.get("/v1/portfolio/latest").json()
+    totals = latest["totals"]
+    assert (D(totals["nav_krw"]), D(totals["cash"])) == (D(2_500_000), D(1_000_000))
+    assert (D(totals["long"]), D(totals["short"]), D(totals["net"]), D(totals["gross"])) == \
+        (0, D(1_500_000), D(-1_500_000), D(1_500_000))
+    assert D(str(latest["coverage"]["ratio"])) == 1
+    for level in ("asset_class", "category", "sector"):
+        buckets = client.get("/v1/exposures", params={"level": level}).json()["buckets"]
+        assert [(b["label"], D(b["short"]), D(b["long"]), b["quality"]) for b in buckets] == \
+            [("Fixed Income", D(1_500_000), 0, "approximated")]
+    if shutil.which("node"):
+        script = (WEB / "labels.js").read_text() + 'console.log(ko("Fixed Income"), ko("Unknown data"), ko("Other"));'
+        shown = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True, timeout=5).stdout
+        assert shown.split() == ["채권", "데이터", "부족", "기타"]
+
+
+def test_mixed_etf_stays_unknown_data_and_stock_keeps_its_sector(env):
+    _, conn, collector, clock, fake = env
+    fake.held = [("900002", "10"), ("900003", "10")]
+    collect(collector)
+    asyncio.run(collector.refresh_sectors())
+    classify = classifier_at(conn, clock(), clock())
+    leaf = expand("a", MIXED, D(100), "exact", classify, lambda k: None).leaves[0]
+    assert (leaf.classification.asset_class, leaf.reason, leaf.exposure) == ("Unknown data", "holdings_missing", 100)
+    assert classify(STOCK).sector == "Information Technology" and classify(STOCK).multiple is None
+
+
+def fund(name, multiple, key=INVERSE, conn=None, now=M):
+    sync_listing_funds(conn, TAX, {key}, {key: True}, now, {key: (name, multiple and D(multiple))})
+    return classifier_at(conn, now, now)
+
+
+@pytest.fixture
+def conn(tmp_path):
+    conn = connect(tmp_path / "c.db")
+    migrate(conn)
+    yield conn
+    conn.close()
+
+
+def test_unidentified_inverse_fund_keeps_its_sign_in_unknown_data(conn):
+    classify = fund("SYN 반도체인버스", "-1", conn=conn)
+    leaf = expand("a", INVERSE, D(100), "exact", classify, lambda k: None).leaves[0]
+    assert (leaf.classification.asset_class, leaf.reason, leaf.exposure) == ("Unknown data", "holdings_missing", -100)
+
+
+def test_multiple_is_applied_once_and_never_on_top_of_holdings_or_a_product(conn):
+    classify = fund("SYN 200선물인버스2X", "-2", conn=conn)
+    leaf = expand("a", INVERSE, D(100), "exact", classify, lambda k: None).leaves[0]
+    assert (leaf.exposure, leaf.classification.asset_class, leaf.classification.index, leaf.entity) == \
+        (-200, "Index", "KOSPI 200", "stock:XKRX:900001")
+    future = K("index", "TEST", "F")
+    held = Composition("issuer_full", (Component(future, "derivative", D(-2), D(1), mtm_weight=D(0)),
+                                       Component(K("cash", "TEST", "KRW"), "cash", D(1), D(1))), fund_return=D(1))
+    out = expand("a", INVERSE, D(100), "exact", lambda k: classify(k) if k == INVERSE else classify(INVERSE).__class__(
+        "Index", entity="KOSPI 200"), lambda k: held if k == INVERSE else None)
+    assert sorted(leaf.exposure for leaf in out.leaves) == [-200, 100]
+    products = load_products_text(TAX, '[[product]]\nkind = "etf"\nvenue = "XKRX"\nsymbol = "900001"\ntype = "bond"\n'
+                                       'multiple = "-1"\nmaturity_years = "10"\ndocument = "https://example.com/d"\n'
+                                       'statement = "s"\ndocument_date = "2026-01-01"\n')
+    leaf = expand("a", INVERSE, D(100), "exact", classify, lambda k: None,
+                  products=lambda k: products[K("etf", k.venue, k.symbol)]).leaves[0]
+    assert (leaf.exposure, leaf.classification.maturity) == (-100, "intermediate")
+
+
+def test_us_listed_funds_use_the_factor_but_not_korean_name_rules(conn):
+    key = K("stock", "US", "ZZZ")
+    classify = fund("SYN 국채선물10년인버스", "-1", key, conn)
+    leaf = expand("a", key, D(100), "exact", classify, lambda k: None).leaves[0]
+    assert (leaf.classification.asset_class, leaf.exposure) == ("Unknown data", -100)
+
+
+def test_metadata_outage_keeps_evidence_and_snapshots_replay_as_known(conn):
+    fund("SYN 국채선물10년인버스", "-1", conn=conn)
+    later = M + timedelta(days=1)
+    sync_listing_funds(conn, TAX, {INVERSE, MIXED}, {INVERSE: True, MIXED: True}, later, {})
+    assert classifier_at(conn, later, later)(INVERSE).multiple == -1
+    assert classifier_at(conn, later, later)(MIXED).multiple is None
+    fund("SYN 국채선물10년인버스", None, conn=conn, now=later)
+    current, before = classifier_at(conn, later, later)(INVERSE), classifier_at(conn, M, M)(INVERSE)
+    assert (current.asset_class, current.multiple) == ("Equity", None)
+    assert (before.asset_class, before.multiple) == ("Fixed Income", -1)
+
+
+def test_new_holding_triggers_a_refresh_without_waiting_for_the_daily_one(env):
+    _, conn, collector, clock, fake = env
+
+    async def market():
+        await collector.refresh_market()
+        if collector.sectors_task is not None:
+            await collector.sectors_task
+
+    def listings():
+        return fake.calls.count("/api/v1/stocks/all")
+
+    collect(collector)
+    asyncio.run(market())
+    first = listings()
+    assert first > 0 and listing_row(conn, LATE, clock()) is None
+    fake.held.append(("900004", "10"))
+    clock.now = M + timedelta(minutes=30)
+    collect(collector, M + timedelta(minutes=30))
+    asyncio.run(market())
+    assert listings() == first
+    clock.now = M + timedelta(minutes=61)
+    collect(collector, M + timedelta(minutes=61))
+    asyncio.run(market())
+    assert listings() == 2 * first
+    assert listing_row(conn, LATE, clock())["asset_class"] == "Fixed Income"
+    clock.now = M + timedelta(minutes=130)
+    asyncio.run(market())
+    assert listings() == 2 * first
+
+
+@pytest.mark.parametrize("path", ["/api/v1/stocks/all", "/api/v1/stocks", "/api/v1/sectors"])
+def test_failed_refresh_is_retried_within_the_hour_window(env, path):
+    _, conn, collector, clock, fake = env
+    collect(collector)
+    fake.fail = {path}
+    asyncio.run(collector.refresh_sectors())
+    assert collector.unclassified_since_refresh(clock())
+    fake.fail = set()
+    asyncio.run(collector.refresh_sectors())
+    assert not collector.unclassified_since_refresh(clock())
+    assert listing_row(conn, INVERSE, clock())["asset_class"] == "Fixed Income"
+    assert conn.execute("SELECT COUNT(*) FROM alerts WHERE resolved_at IS NULL").fetchone()[0] == 0
+
+
+def info_adapter(rows, status=200):
+    def handler(request):
+        if request.url.path == "/oauth2/token":
+            return httpx.Response(200, json={"access_token": "t", "expires_in": 86400})
+        return httpx.Response(status, json={"result": rows})
+    return TossAdapter("a", {"client_id": "i", "client_secret": "s"}, transport=httpx.MockTransport(handler))
+
+
+def test_fund_info_accepts_only_matching_etf_rows():
+    row = {"symbol": "900001", "name": " SYN 200 ", "market": "KOSPI", "securityType": "ETF", "leverageFactor": "-1.0"}
+    rows = [row, {**row, "symbol": "900002", "market": "NYSE"}, {**row, "symbol": "900003", "securityType": "STOCK"},
+            {**row, "symbol": "900004", "leverageFactor": "50"}, {**row, "symbol": "900005"}]
+    info = asyncio.run(toss_fund_info(info_adapter(rows), [INVERSE, MIXED, STOCK, LATE]))
+    assert info == {INVERSE: ("SYN 200", D("-1.0")), LATE: ("SYN 200", None)}
+    with pytest.raises(ParseError):
+        asyncio.run(toss_fund_info(info_adapter({"stocks": []}), [INVERSE]))
+    with pytest.raises(ProviderError):
+        asyncio.run(toss_fund_info(info_adapter([], 503), [INVERSE]))
+
+
+def test_product_profile_recorded_for_the_etf_takes_precedence_in_the_snapshot(env):
+    _, conn, collector, clock, _ = env
+    collect(collector)
+    asyncio.run(collector.refresh_sectors())
+    record_products(conn, load_products_text(TAX, '[[product]]\nkind = "stock"\nvenue = "XKRX"\nsymbol = "900001"\n'
+                                                  'type = "bond"\nmultiple = "-1"\nmaturity_years = "10"\n'
+                                                  'document = "https://example.com/d"\nstatement = "s"\n'
+                                                  'document_date = "2026-01-01"\n'), clock())
+    clock.now = M + timedelta(seconds=50)
+    assert collector.snapshot(M, "timely", clock.now)
+    row = conn.execute("SELECT short, long, gross FROM portfolio_snapshots WHERE minute = ?", (iso(M),)).fetchone()
+    assert (D(row["short"]), D(row["long"]), D(row["gross"])) == (D(1_500_000), 0, D(1_500_000))
