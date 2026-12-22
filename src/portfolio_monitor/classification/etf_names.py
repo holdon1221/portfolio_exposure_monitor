@@ -19,7 +19,7 @@ INDEXES = {
     "KOSPI 200": r"(?:코스피)?200", "KOSPI 100": r"코스피100", "KOSPI": r"코스피", "KOSDAQ 150": r"코스닥150",
     "KRX 300": r"KRX300", "S&P 500": r"미국S&P500", "NASDAQ 100": r"미국나스닥100", "CSI 300": r"(?:차이나|중국본토)CSI300",
     "KRX 100": r"KRX100", "Dow Jones Industrial Average": r"미국다우존스30", "Russell 2000": r"미국러셀2000",
-   
+
     "Nikkei 225": r"일본(?:니케이|Nikkei)225", "EURO STOXX 50": r"유로스탁스50",
 }
 
