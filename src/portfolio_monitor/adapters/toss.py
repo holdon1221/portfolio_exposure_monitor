@@ -40,9 +40,10 @@ EXCHANGE_RATE = "/api/v1/exchange-rate"
 CALENDARS = {"KR": "/api/v1/market-calendar/KR", "US": "/api/v1/market-calendar/US"}
 SECTORS = "/api/v1/sectors"
 STOCKS_ALL = "/api/v1/stocks/all"
+STOCKS = "/api/v1/stocks"
 SECTOR_STOCKS_RE = re.compile(r"/api/v1/sectors/\d{1,10}/stocks")
 ALLOW = {("POST", TOKEN, None), ("GET", SECTOR_STOCKS_RE, None)} | {
-    ("GET", p, None) for p in (ACCOUNTS, HOLDINGS, BUYING_POWER, PRICES, EXCHANGE_RATE, SECTORS, STOCKS_ALL,
+    ("GET", p, None) for p in (ACCOUNTS, HOLDINGS, BUYING_POWER, PRICES, EXCHANGE_RATE, SECTORS, STOCKS, STOCKS_ALL,
                                *CALENDARS.values())}
 TOKEN_MARGIN = timedelta(seconds=60)
 OAUTH_ERRORS = {"invalid_request", "invalid_client", "invalid_grant", "unauthorized_client",
@@ -52,9 +53,9 @@ ERROR_CODE_RE = re.compile(r"[a-z][a-z-]{0,39}")
 ACCOUNT_TYPES = {"BROKERAGE", "OVERSEAS_DERIVATIVES", "PENSION_SAVINGS", "RESHORING_INVESTMENT"}
 TOKEN_RETRY_CODES = {"expired-token", "token-revoked", "invalid-token"}
 GROUP_INTERVALS = {"AUTH": 0.25, "ACCOUNT": 1.1, "ASSET": 0.25, "ORDER_INFO": 0.4, "MARKET_DATA": 0.08,
-                   "MARKET_INFO": 0.4, "SECTOR": 0.25, "STOCK_ALL": 1.1}
+                   "MARKET_INFO": 0.4, "SECTOR": 0.25, "STOCK": 0.4, "STOCK_ALL": 1.1}
 PATH_GROUP = {TOKEN: "AUTH", ACCOUNTS: "ACCOUNT", HOLDINGS: "ASSET", BUYING_POWER: "ORDER_INFO", PRICES: "MARKET_DATA",
-              EXCHANGE_RATE: "MARKET_INFO", SECTORS: "SECTOR", STOCKS_ALL: "STOCK_ALL",
+              EXCHANGE_RATE: "MARKET_INFO", SECTORS: "SECTOR", STOCKS: "STOCK", STOCKS_ALL: "STOCK_ALL",
               **{p: "MARKET_INFO" for p in CALENDARS.values()}}
 VENUES = {("KR", "KRW"): "XKRX", ("US", "USD"): "US"}
 TOLERANCE = Decimal("0.01")

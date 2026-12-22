@@ -16,6 +16,7 @@ OTHER = "Other"
 FX = "FX"
 INDEX = "Index"
 FIXED_INCOME = "Fixed Income"
+COMMODITIES = "Commodities"
 CASH_EQUIVALENT = "Cash equivalents"
 UNKNOWN = "Unknown data"
 NON_RISK = frozenset({CASH, ETF_CASH, ETF_UNITEMIZED, CASH_EQUIVALENT, STABLECOINS})
@@ -38,6 +39,7 @@ class Classification:
     country: str | None = None
     index: str | None = None
     maturity: str | None = None
+    multiple: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -101,7 +103,10 @@ def classified_leaf(account: str, key: InstrumentKey, cls: Classification | None
     if cls is None:
         return Leaf(account, entity, Classification(UNKNOWN), value, quality, path, "unclassified")
     if cls.fund:
-        return unknown_leaf(account, entity, value, path, "holdings_missing", quality)
+        value *= cls.multiple or ONE
+        if cls.asset_class == EQUITY:
+            return unknown_leaf(account, entity, value, path, "holdings_missing", quality)
+        return Leaf(account, symbol(key), cls, value, worst(quality, "approximated"), path)
     return Leaf(account, entity, cls, value, quality, path)
 
 

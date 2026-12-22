@@ -151,7 +151,7 @@ async function overview() {
     card("계좌", `${fresh}/${states.length}`, "최신 수집"),
     card(latest.coverage.partial ? "분류 커버리지 (평가분 기준)" : "분류 커버리지",
       latest.coverage.ratio === null ? "—" : pct(Number(latest.coverage.ratio) * 100),
-      `분모: 평가된 리스크 Gross ${amount(latest.coverage.total_abs)} · 미분류 `
+      `분모: 평가된 리스크 Gross ${amount(latest.coverage.total_abs)} · 미분류·데이터 부족 `
         + amount(Number(latest.coverage.total_abs) - Number(latest.coverage.classified_abs))
         + (unvalued ? ` · 미평가 ${unvalued}건 제외` : "") + (latest.missing_accounts.length ? " · 누락 계좌 제외" : "")));
   if ((latest.derivatives || []).some((d) => d.type === "SWAP")) {
@@ -386,7 +386,7 @@ async function etf() {
   const [data, events] = await Promise.all([api("/v1/etfs"), api("/v1/rebalance-events")]);
   state.events = events.events;
   if (!data.etfs.length) {
-    $("etf-list").replaceChildren(el("p", {}, "등록된 ETF 구성 데이터가 없습니다. 보유 ETF는 구성 확보 전까지 Unknown data로 표시됩니다."));
+    $("etf-list").replaceChildren(el("p", {}, "등록된 ETF 구성 데이터가 없습니다. 상품 정보로도 자산군을 확인할 수 없는 ETF는 데이터 부족으로 표시됩니다."));
     $("holdings").replaceChildren();
     return;
   }

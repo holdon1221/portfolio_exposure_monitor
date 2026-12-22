@@ -32,8 +32,8 @@ from portfolio_monitor.etf.sec import USER_AGENT_ENV, SecClient, SecError, colle
 from portfolio_monitor.etf.versions import component_keys, load_registry, sync_registry
 from portfolio_monitor.config import AccountConfig, ConfigError, Settings, load_secrets, load_settings
 from portfolio_monitor.market.book import QuoteBook, ReplayRequired
-from portfolio_monitor.market.feeds import PublicFeeds, toss_listings, toss_prices, toss_sectors, toss_sessions, \
-    toss_usd_krw
+from portfolio_monitor.market.feeds import PublicFeeds, toss_fund_info, toss_listings, toss_prices, toss_sectors, \
+    toss_sessions, toss_usd_krw
 from portfolio_monitor.models import AccountFetch, FetchStatus, InstrumentKey, iso, minute_floor, parse_iso, utc_now
 from portfolio_monitor.snapshot import compute_snapshot, describe, write_snapshot
 from portfolio_monitor.storage import repo
@@ -50,6 +50,7 @@ RESIDUAL_TOLERANCE = Decimal("0.01")
 SEC_INTERVAL = timedelta(hours=6)
 REPLICA_INTERVAL = timedelta(seconds=60)
 SECTOR_INTERVAL = timedelta(hours=24)
+SECTOR_RETRY = timedelta(hours=1)
 log = logging.getLogger("portfolio_monitor.collector")
 
 
@@ -95,6 +96,7 @@ class Collector:
         self.calendars_at: datetime | None = None
         self.rebalance_at: datetime | None = None
         self.sectors_at: datetime | None = None
+        self.sectors_seen: set[InstrumentKey] = set()
         self.sectors_task: asyncio.Task | None = None
         self.sec_at: datetime | None = None
         self.replica_at: datetime | None = None
@@ -185,7 +187,8 @@ class Collector:
                 repo.raise_alert(self.conn, "market:calendar", "warning",
                                  f"market calendar failed ({getattr(exc, 'code', type(exc).__name__)})", now)
         if (self.toss_market is not None or sec_agent() is not None) \
-                and (self.sectors_at is None or now - self.sectors_at >= SECTOR_INTERVAL) \
+                and (self.sectors_at is None or now - self.sectors_at >= SECTOR_INTERVAL
+                     or now - self.sectors_at >= SECTOR_RETRY and self.unclassified_since_refresh(now)) \
                 and (self.sectors_task is None or self.sectors_task.done()):
             self.sectors_at = now
             self.sectors_task = asyncio.create_task(self.refresh_sectors())
@@ -202,17 +205,27 @@ class Collector:
             self.sec_at = now
             self.sec_task = asyncio.create_task(self.refresh_sec(now))
 
+    def unclassified_since_refresh(self, now: datetime) -> bool:
+        return any(k.kind == "stock" and k not in self.sectors_seen
+                   for k in repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now))
+
     async def refresh_sectors(self) -> None:
-        toss = None
+        toss, seen, complete = None, set(self.held(self.clock())), True
         if self.toss_market is not None:
             try:
-                listings = {}
+                listings, info = {}, {}
                 try:
                     isins, listings = await toss_listings(self.toss_market)
                     now = self.clock()
                     repo.save_isin_map(self.conn, isins, now)
+                    known = {InstrumentKey(*key) for key in repo.classifications_at(self.conn, now, now)}
+                    funds = [k for k in seen | known if listings.get(k) is True]
+                    if funds:
+                        info = await toss_fund_info(self.toss_market, funds)
+                    seen -= set(funds) - set(info)
                     repo.resolve_alert(self.conn, "listings:toss", now)
                 except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError, sqlite3.Error) as exc:
+                    complete = False
                     repo.raise_alert(self.conn, "listings:toss", "warning",
                                      f"Toss listings refresh failed ({getattr(exc, 'code', type(exc).__name__)})",
                                      self.clock())
@@ -224,7 +237,7 @@ class Collector:
                     targets = set(self.held(now)) | classified
                     if listings:
                         known = {InstrumentKey(*key) for key in repo.classifications_at(self.conn, now, now)}
-                        sync_listing_funds(self.conn, self.taxonomy, targets | known, listings, now)
+                        sync_listing_funds(self.conn, self.taxonomy, targets | known, listings, now, info)
                 mapping = load_toss_mapping(self.taxonomy)
                 funds = {InstrumentKey(*key) for key, row in repo.classifications_at(self.conn, now, now).items()
                          if row["fund"]}
@@ -232,9 +245,11 @@ class Collector:
                 rows, problems = toss_rows(self.taxonomy, sectors, members, mapping, ordered, now)
                 toss = rows, problems, {k: toss_targets(sectors, members, mapping, k)[2] for k in problems}
             except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError, sqlite3.Error) as exc:
+                complete = False
                 repo.raise_alert(self.conn, "classification:toss", "warning",
                                  f"Toss sector classification failed ({getattr(exc, 'code', type(exc).__name__)})",
                                  self.clock())
+        self.sectors_seen = seen if complete else set()
         await self.refresh_sic(toss)
 
     def held(self, now: datetime) -> list[InstrumentKey]:

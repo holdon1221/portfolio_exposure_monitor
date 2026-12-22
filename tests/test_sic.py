@@ -202,6 +202,10 @@ def collector_stub(conn, monkeypatch, members, sec_client, toss_ok=True, held=()
 
     async def listings(_):
         return {}, {}
+
+    async def fund_info(_, keys):
+        return {}
+    monkeypatch.setattr(collector, "toss_fund_info", fund_info)
     monkeypatch.setattr(collector, "toss_sectors", sectors)
     monkeypatch.setattr(collector, "toss_listings", listings)
     monkeypatch.setattr(collector, "component_keys", lambda *a: set())
