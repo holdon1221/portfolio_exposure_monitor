@@ -28,7 +28,9 @@ PENDING_SESSIONS, STALE_SESSIONS = 1, 3
 TERMINAL = ("confirmed", "effective_unverifiable")
 OUTCOMES = TERMINAL + ("pending_data", "stale", "evidence_withdrawn")
 KEY_RE = re.compile(r"([a-z_]{1,16}):([A-Z0-9_]{1,16}):([A-Za-z0-9_.\-/]{1,32})")
+DUPLICATE_RE = re.compile(r"~\d+$")
 POSITION_RE = re.compile(r"(#\d+)?(~\d+)?$")
+SECURITY_ID_RE = re.compile(r"[A-Z]{2}[A-Z0-9]{9}\d|[A-Z0-9]{8}\d")
 MIN_TIME = datetime(2000, 1, 1, tzinfo=timezone.utc)
 MAX_TIME = datetime(2100, 1, 1, tzinfo=timezone.utc)
 URL_RE = re.compile(r"https://[!-~]+")
@@ -287,18 +289,30 @@ def holdings_of(conn, version) -> dict[str, Decimal]:
     return out
 
 
-def constituents(conn, version) -> dict[str, str]:
+def constituents(conn, version_id: int) -> dict[str, str]:
     out = {}
     for r in conn.execute("""SELECT h.component_key, i.kind, i.venue, i.symbol FROM etf_holdings h LEFT JOIN instruments i
                              ON i.instrument_id = h.component_instrument_id WHERE h.version_id = ? AND h.kind != 'cash'
-                             AND (h.kind != 'derivative' OR h.component_instrument_id IS NOT NULL)""",
-                          (version["version_id"],)):
-        if r["kind"]:
-            out[r["component_key"]] = f"{r['kind']}:{r['venue']}:{r['symbol']}"
-        else:
-            component = POSITION_RE.sub("", r["component_key"])
-            out[component] = f"unresolved:{component}"
+                             AND (h.kind != 'derivative' OR h.component_instrument_id IS NOT NULL)
+                             ORDER BY h.component_key""", (version_id,)):
+        base = component = (DUPLICATE_RE if r["kind"] else POSITION_RE).sub("", r["component_key"])
+        number = 1
+        while component in out:
+            number += 1
+            component = f"{base} ({number})"
+        out[component] = f"{r['kind']}:{r['venue']}:{r['symbol']}" if r["kind"] else f"unresolved:{component}"
     return out
+
+
+def constituent_change(conn, previous_id: int, version_id: int) -> tuple[list[str], list[str]]:
+    before, after = constituents(conn, previous_id), constituents(conn, version_id)
+
+    def missing(rows: dict[str, str], other: dict[str, str]) -> list[str]:
+        labels = set(other.values())
+        return sorted({label for component, label in rows.items() if label not in labels and not (
+            component in other and (SECURITY_ID_RE.fullmatch(component) or label.startswith("unresolved:")
+                                    or other[component].startswith("unresolved:")))})
+    return missing(after, before), missing(before, after)
 
 
 def match_version(changes: dict, version, held: dict[str, Decimal]) -> tuple[str, dict]:
@@ -458,7 +472,8 @@ def observe_changes(conn: sqlite3.Connection, now: datetime) -> None:
                              ORDER BY recorded_at, observation_id"""):
         evidence = json.loads(r["evidence"])
         seen.add(evidence.get("version_id"))
-        recorded[filing.get(evidence.get("version_id"))] = evidence.get("added"), evidence.get("removed")
+        recorded[filing.get(evidence.get("version_id"))] = evidence.get("previous_version_id"), \
+            evidence.get("version_id")
     for fund in funds:
         rows = conn.execute(
             """SELECT * FROM etf_versions WHERE etf_id = ? AND completeness = 'complete' AND recorded_at <= ?
@@ -471,11 +486,9 @@ def observe_changes(conn: sqlite3.Connection, now: datetime) -> None:
         for previous, version in zip(ordered, ordered[1:]):
             if version["version_id"] in seen:
                 continue
-            before, after = constituents(conn, previous), constituents(conn, version)
-            change = tuple(sorted({label for component, label in new.items()
-                                   if component not in old and label not in old.values()})
-                           for old, new in ((before, after), (after, before)))
-            if not any(change) or recorded.get((version["etf_id"], version["as_of_date"])) == change:
+            change = constituent_change(conn, previous["version_id"], version["version_id"])
+            known = recorded.get((version["etf_id"], version["as_of_date"]))
+            if not any(change) or known and constituent_change(conn, *known) == change:
                 continue
             with write_tx(conn):
                 event_id = _event_for(conn, subject, parse_iso(version["effective_at"]), now)
