@@ -444,6 +444,24 @@ def test_failed_profile_is_retried_per_symbol_and_does_not_block_others(env, mon
     assert conn.execute("SELECT COUNT(*) FROM alerts WHERE resolved_at IS NULL").fetchone()[0] == 0
 
 
+def test_profile_warning_closes_when_the_fund_is_sold(env, monkeypatch):
+    _, conn, collector, clock, fake = env
+    fake.held = [("900001", "1"), ("900002", "1")]
+    monkeypatch.setitem(FUNDS, "900001", ("SYN 인버스", "-1"))
+    monkeypatch.setitem(PROFILES, "900002", None)
+    collect(collector)
+    asyncio.run(collector.refresh_new_funds())
+    opened = "SELECT alert_key FROM alerts WHERE resolved_at IS NULL"
+    assert [r[0] for r in conn.execute(opened)] == ["funds:kiwoom"]
+    fake.held = [("900001", "1")]
+    clock.now += timedelta(minutes=1)
+    collect(collector, M + timedelta(minutes=1))
+    asyncio.run(collector.refresh_new_funds())
+    assert conn.execute(opened).fetchall() == []
+    asyncio.run(collector.refresh_sectors())
+    assert conn.execute(opened).fetchall() == []
+
+
 def test_renamed_fund_without_a_factor_does_not_keep_the_old_direction(conn):
     fund("SYN 200", "1", conn=conn)
     later = M + timedelta(days=1)
