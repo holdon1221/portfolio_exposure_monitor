@@ -3,32 +3,16 @@
     {
       "origin": "https://securities.miraeasset.com",
       "methods": [
-        "GET",
-        "POST"
-      ],
-      "types": [
-        "node"
-      ],
-      "paths": [
-        "/login/tr.do"
-      ]
-    },
-    {
-      "origin": "https://securities.miraeasset.com",
-      "methods": [
         "GET"
       ],
       "types": [
-        "node",
         "document"
       ],
       "paths": [
-        "/login/tr.do",
+        "/login/simple.do",
         "/hkd/hkd1001/r01.do",
         "/hkd/hkd1002/r01.do",
-        "/hkd/hkd1003/r01.do",
-        "/hkd/hkd1004/r02.do",
-        "/hkd/hkd1005/r01.do"
+        "/hkd/hkd1003/r01.do"
       ]
     }
   ]

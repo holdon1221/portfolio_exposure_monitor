@@ -1,41 +1,632 @@
 diff --git a/src/brokers/miraeasset/adapter.ts b/src/brokers/miraeasset/adapter.ts
-index 9283449..1ec1d49 100644
+index 9283449..b304b3f 100644
 --- a/src/brokers/miraeasset/adapter.ts
 +++ b/src/brokers/miraeasset/adapter.ts
-@@ -13,6 +13,12 @@ import {
-   extractPageSnapshot,
-   saveDebugArtifacts,
- } from "../../lib/extraction.js";
-+import {
-+  isRequestAllowed,
-+  loadRequestPolicy,
-+  logDeniedRequest,
-+  tunnelThroughProxy,
-+} from "../../lib/request-policy.js";
- import { StorageStateStore } from "../../lib/session-store.js";
- import type {
-   BrokerAssetSnapshot,
-@@ -685,11 +691,20 @@ export class MiraeAssetBroker implements BrokerAdapter {
-       cookies?: CookiePair[];
-     } = {},
-   ): Promise<HttpResponse> {
-+    const method = options.method ?? "GET";
-+    if (!isRequestAllowed(loadRequestPolicy(), method, url, "node")) {
-+      logDeniedRequest(method, url, "node");
-+      return Promise.reject(new UserVisibleError("요청 정책에 의해 차단된 요청입니다."));
+@@ -1,12 +1,8 @@
+-import { request as httpsRequest } from "node:https";
+-import { URLSearchParams } from "node:url";
+-
+ import type { Page } from "playwright";
+
+ import type { AppConfig } from "../../config.js";
+ import {
+   createBrowserSession,
+-  type BrowserSession,
+ } from "../../lib/browser.js";
+ import { UserVisibleError } from "../../lib/errors.js";
+ import {
+@@ -28,35 +24,17 @@ import type {
+ } from "../base.js";
+
+ const BASE_URL = "https://securities.miraeasset.com";
+-const LOGIN_URL = `${BASE_URL}/login/tr.do`;
++const LOGIN_URL = `${BASE_URL}/login/simple.do`;
+ const MY_ASSET_URL = `${BASE_URL}/hkd/hkd1001/r01.do`;
+ const ACCOUNT_ASSET_URL = `${BASE_URL}/hkd/hkd1002/r01.do`;
+ const PRODUCT_ASSET_URL = `${BASE_URL}/hkd/hkd1003/r01.do`;
+ const TRANSACTION_URL = `${BASE_URL}/hkd/hkd1004/r02.do`;
+ const INVESTMENT_RETURN_URL = `${BASE_URL}/hkd/hkd1005/r01.do`;
+-const HTTP_USER_AGENT =
+-  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36";
+-const EUC_KR_DECODER = new TextDecoder("euc-kr");
+-
+-type HttpResponse = {
+-  status: number;
+-  headers: Record<string, string | string[] | undefined>;
+-  body: Buffer;
+-};
+-
+-type CookiePair = {
+-  name: string;
+-  value: string;
+-};
+
+ function normalizeText(value: string | undefined | null): string {
+   return (value ?? "").replace(/\s+/g, " ").trim();
+ }
+
+-function textIncludesAny(text: string, candidates: string[]): boolean {
+-  return candidates.some((candidate) => text.includes(candidate));
+-}
+-
+ function cleanSummaryValue(value: string | undefined): string | undefined {
+   const normalized = normalizeText(value);
+
+@@ -67,53 +45,6 @@ function cleanSummaryValue(value: string | undefined): string | undefined {
+   return normalized;
+ }
+
+-function decodeHttpBody(response: HttpResponse): string {
+-  const contentType = Array.isArray(response.headers["content-type"])
+-    ? response.headers["content-type"][0]
+-    : response.headers["content-type"];
+-
+-  if (contentType?.toLowerCase().includes("charset=utf-8")) {
+-    return response.body.toString("utf8");
+-  }
+-
+-  return EUC_KR_DECODER.decode(response.body);
+-}
+-
+-function collectCookiePairs(setCookie: string | string[] | undefined): CookiePair[] {
+-  const rawValues = Array.isArray(setCookie)
+-    ? setCookie
+-    : setCookie
+-      ? [setCookie]
+-      : [];
+-
+-  return rawValues
+-    .map((value) => value.split(";")[0] ?? "")
+-    .map((value) => {
+-      const [rawName = "", ...rest] = value.split("=");
+-      return {
+-        name: rawName.trim(),
+-        value: rest.join("=").trim(),
+-      };
+-    })
+-    .filter((cookie) => cookie.name && cookie.value);
+-}
+-
+-function mergeCookiePairs(...groups: CookiePair[][]): CookiePair[] {
+-  const cookies = new Map<string, string>();
+-
+-  for (const group of groups) {
+-    for (const cookie of group) {
+-      cookies.set(cookie.name, cookie.value);
+-    }
+-  }
+-
+-  return Array.from(cookies.entries()).map(([name, value]) => ({ name, value }));
+-}
+-
+-function toCookieHeader(cookies: CookiePair[]): string {
+-  return cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; ");
+-}
+-
+ function extractSummaryFromSnapshot(snapshot: {
+   keyValues: Array<{ label: string; value: string }>;
+   rawTextPreview: string;
+@@ -183,38 +114,16 @@ export class MiraeAssetBroker implements BrokerAdapter {
+
+   async getAuthStatus(): Promise<BrokerAuthStatus> {
+     const hasSavedSession = await this.storage.exists();
+-    const hasCredentials = this.hasCredentialSet();
+-    const canAuthenticate = hasSavedSession || hasCredentials;
+-    const missingRequirements: string[] = [];
+-
+-    if (this.config.miraeasset.authMode === "manual_session" && !canAuthenticate) {
+-      missingRequirements.push(
+-        "저장된 미래에셋증권 세션이 없습니다. `npm run auth:miraeasset` 으로 먼저 로그인 세션을 저장해 주세요.",
+-      );
+-    }
+-
+-    if (this.config.miraeasset.authMode === "credentials" && !canAuthenticate) {
+-      missingRequirements.push(
+-        "자동 로그인을 쓰려면 MIRAEASSET_USER_ID, MIRAEASSET_USER_PASSWORD 가 모두 필요합니다.",
+-      );
+-    }
+-
+     return {
+-      brokerId: "miraeasset",
++      brokerId: this.id,
+       brokerName: this.name,
+-      authMode: this.config.miraeasset.authMode,
+-      sessionPath: this.config.miraeasset.storageStatePath,
++      authMode: "manual_session",
++      sessionPath: this.storage.filePath,
+       hasSavedSession,
+-      hasCredentials,
+-      ready: missingRequirements.length === 0 && canAuthenticate,
+-      missingRequirements,
+-      notes: [
+-        "확인된 조회 로그인 페이지는 /login/tr.do 이며 ID 로그인 입력 필드는 usid / pswd 입니다.",
+-        `확인된 MY자산 메뉴 경로: ${MY_ASSET_URL}, ${ACCOUNT_ASSET_URL}, ${PRODUCT_ASSET_URL}, ${TRANSACTION_URL}, ${INVESTMENT_RETURN_URL}`,
+-        "사이트맵 기준으로 MY자산 > 계좌별자산 / 상품별자산 / 거래내역 / 투자수익률 메뉴 구조를 확인했습니다.",
+-        "미래에셋은 브라우저에서 보안모듈 설치 페이지로 우회될 수 있어 credentials 모드로 로그인 쿠키를 먼저 확보한 뒤 페이지를 여는 방식을 사용합니다.",
+-        "거래내역 페이지는 ID(조회용) 로그인만으로는 재로그인/강한 인증을 요구할 수 있습니다.",
+-      ],
++      hasCredentials: false,
++      ready: hasSavedSession,
++      missingRequirements: hasSavedSession ? [] : ["미래에셋증권 브라우저에서 직접 로그인하세요."],
++      notes: [],
+     };
+   }
+
+@@ -229,7 +138,7 @@ export class MiraeAssetBroker implements BrokerAdapter {
+
+       console.log("");
+       console.log("[MiraeAsset] 브라우저가 열렸습니다.");
+-      console.log("1. 미래에셋증권 조회 로그인(ID)으로 로그인하세요.");
++      console.log("1. 미래에셋증권 공식 화면에서 QR 또는 간편인증으로 로그인하세요.");
+       console.log("2. 로그인 후 MY자산 또는 계좌별자산 페이지까지 이동해 주세요.");
+       console.log("3. 세션이 감지되면 자동으로 저장합니다.");
+       console.log("");
+@@ -376,351 +285,36 @@ export class MiraeAssetBroker implements BrokerAdapter {
+   }
+
+   private async waitUntilManualSessionReady(page: Page): Promise<void> {
+-    const deadline = Date.now() + 10 * 60_000;
+-
+-    while (Date.now() < deadline) {
+-      if (await this.tryOpenProtectedPath(page, MY_ASSET_URL, false)) {
+-        return;
+-      }
+-
+-      await page.waitForTimeout(1_500);
+-    }
+-
+-    throw new UserVisibleError(
+-      "10분 안에 미래에셋증권 로그인 세션을 확인하지 못했습니다. 로그인 후 MY자산 또는 계좌별자산 페이지까지 이동했는지 확인해 주세요.",
+-    );
++    const pages = [MY_ASSET_URL, ACCOUNT_ASSET_URL, PRODUCT_ASSET_URL];
++    await page.waitForURL((url) => pages.includes(url.origin + url.pathname), { timeout: 600_000 });
++    await page.getByText("로그아웃", { exact: true }).filter({ visible: true }).first()
++      .waitFor({ timeout: 15_000 });
+   }
+
+   private async withAuthenticatedPage<T>(
+     targetUrl: string,
+     options: FetchBrokerAssetsOptions,
+-    handler: (page: Page, browserSession: BrowserSession) => Promise<T>,
++    handler: (page: Page) => Promise<T>,
+   ): Promise<T> {
++    if (!(await this.storage.exists())) {
++      throw new UserVisibleError("미래에셋증권에 저장된 로그인 세션이 없습니다.");
 +    }
-     return new Promise((resolve, reject) => {
-       const request = httpsRequest(
-         url,
-         {
-           method: options.method ?? "GET",
-+          createConnection: (_options, done) => {
-+            tunnelThroughProxy(new URL(url), done);
-+            return undefined;
-+          },
-           headers: {
-             "User-Agent": HTTP_USER_AGENT,
-             ...(options.cookies?.length
+     const browserSession = await createBrowserSession(this.config, {
+       ...(options.headless !== undefined ? { headless: options.headless } : {}),
++      storageStatePath: this.storage.filePath,
+     });
+-
+     try {
+-      await this.installBrowserStubs(browserSession);
+       const page = await browserSession.context.newPage();
+-      await this.preparePage(page);
+-      await this.ensureAuthenticated(page, browserSession, targetUrl, options);
+-      return await handler(page, browserSession);
++      const response = await page.goto(targetUrl, { waitUntil: "domcontentloaded" });
++      const url = new URL(page.url());
++      if (!response?.ok() || url.origin + url.pathname !== targetUrl ||
++          !(await page.getByText("로그아웃", { exact: true }).filter({ visible: true }).first()
++            .waitFor({ timeout: 8_000 }).then(() => true, () => false))) {
++        throw new UserVisibleError("미래에셋증권 세션이 만료되었거나 추가 인증이 필요합니다.");
++      }
++      return await handler(page);
+     } finally {
+       await browserSession.close();
+     }
+   }
+-
+-  private async ensureAuthenticated(
+-    page: Page,
+-    browserSession: BrowserSession,
+-    targetUrl: string,
+-    options: FetchBrokerAssetsOptions,
+-  ): Promise<void> {
+-    if (this.hasCredentialSet()) {
+-      const cookies = await this.loginWithCredentialsOverHttp();
+-      await browserSession.context.addCookies(
+-        cookies.map((cookie) => ({
+-          name: cookie.name,
+-          value: cookie.value,
+-          domain: ".miraeasset.com",
+-          path: "/",
+-          httpOnly: false,
+-          secure: true,
+-        })),
+-      );
+-
+-      const authenticated = await this.tryOpenProtectedPath(page, targetUrl);
+-
+-      if (authenticated) {
+-        return;
+-      }
+-    }
+-
+-    const useSavedSession =
+-      !options.forceRefresh && (await this.storage.exists());
+-
+-    if (useSavedSession) {
+-      const fallbackSession = await createBrowserSession(this.config, {
+-        ...(options.headless !== undefined ? { headless: options.headless } : {}),
+-        storageStatePath: this.storage.filePath,
+-      });
+-
+-      try {
+-        await this.installBrowserStubs(fallbackSession);
+-        const fallbackPage = await fallbackSession.context.newPage();
+-        await this.preparePage(fallbackPage);
+-        const authenticated = await this.tryOpenProtectedPath(
+-          fallbackPage,
+-          targetUrl,
+-        );
+-
+-        if (authenticated) {
+-          await page.context().clearCookies();
+-          await page.context().addCookies(await fallbackSession.context.cookies());
+-          await this.tryOpenProtectedPath(page, targetUrl);
+-          return;
+-        }
+-      } finally {
+-        await fallbackSession.close();
+-      }
+-    }
+-
+-    throw new UserVisibleError(
+-      "미래에셋증권 인증에 실패했습니다. MIRAEASSET_USER_ID / MIRAEASSET_USER_PASSWORD 를 확인해 주세요. 일부 화면은 ID 로그인만으로 접근이 제한될 수 있습니다.",
+-    );
+-  }
+-
+-  private hasCredentialSet(): boolean {
+-    return Boolean(
+-      this.config.miraeasset.userId && this.config.miraeasset.password,
+-    );
+-  }
+-
+-  private async loginWithCredentials(page: Page): Promise<void> {
+-    const userId = this.config.miraeasset.userId;
+-    const password = this.config.miraeasset.password;
+-
+-    if (!userId || !password) {
+-      throw new UserVisibleError(
+-        "미래에셋증권 자동 로그인에 필요한 계정 정보가 부족합니다.",
+-      );
+-    }
+-
+-    await page.goto(LOGIN_URL, { waitUntil: "domcontentloaded" });
+-    await page.locator("#usid").waitFor({
+-      state: "visible",
+-      timeout: this.config.miraeasset.loginTimeoutMs,
+-    });
+-    await page.fill("#usid", userId);
+-    await page.fill("#pswd", password);
+-    await page.evaluate(() => {
+-      const maybeWindow = window as unknown as { doSubmit?: () => void };
+-      const submit = maybeWindow.doSubmit;
+-      if (typeof submit === "function") {
+-        submit();
+-      } else {
+-        (document.querySelector("#loginForm") as HTMLFormElement | null)?.submit();
+-      }
+-    });
+-    await page.waitForLoadState("networkidle", {
+-      timeout: 10_000,
+-    }).catch(() => undefined);
+-    await page.waitForTimeout(2_000);
+-
+-    if (await this.isLoginPage(page)) {
+-      const bodyText = normalizeText(
+-        await page.locator("body").innerText().catch(() => ""),
+-      );
+-      throw new UserVisibleError(
+-        textIncludesAny(bodyText, ["오류", "비밀번호", "제한", "실패"])
+-          ? bodyText.slice(0, 200)
+-          : "미래에셋증권 자동 로그인에 실패했습니다. ID/비밀번호 또는 추가 인증 여부를 확인해 주세요.",
+-      );
+-    }
+-  }
+-
+-  private async loginWithCredentialsOverHttp(): Promise<CookiePair[]> {
+-    const userId = this.config.miraeasset.userId;
+-    const password = this.config.miraeasset.password;
+-
+-    if (!userId || !password) {
+-      throw new UserVisibleError(
+-        "미래에셋증권 자동 로그인에 필요한 계정 정보가 부족합니다.",
+-      );
+-    }
+-
+-    const loginPage = await this.httpRequest(LOGIN_URL);
+-    const initialCookies = collectCookiePairs(loginPage.headers["set-cookie"]);
+-    const formBody = new URLSearchParams({
+-      emergencyFlag: "",
+-      session_time: "60",
+-      ltype: "K",
+-      flag: "0",
+-      isIntegCall: "0",
+-      usid: userId,
+-      pswd: password,
+-    }).toString();
+-    const loginResponse = await this.httpRequest(LOGIN_URL, {
+-      method: "POST",
+-      cookies: initialCookies,
+-      headers: {
+-        "Content-Type": "application/x-www-form-urlencoded",
+-      },
+-      body: formBody,
+-    });
+-    const cookies = mergeCookiePairs(
+-      initialCookies,
+-      collectCookiePairs(loginResponse.headers["set-cookie"]),
+-    );
+-    const verifyResponse = await this.httpRequest(MY_ASSET_URL, {
+-      cookies,
+-    });
+-    const verifyText = decodeHttpBody(verifyResponse);
+-
+-    if (
+-      !verifyText.includes("MY자산") ||
+-      textIncludesAny(verifyText, ["등록되지 않은 ID입니다", "로그인 실패"])
+-    ) {
+-      throw new UserVisibleError(
+-        "미래에셋증권 자동 로그인에 실패했습니다. ID/비밀번호 또는 추가 인증 여부를 확인해 주세요.",
+-      );
+-    }
+-
+-    return cookies;
+-  }
+-
+-  private async tryOpenProtectedPath(
+-    page: Page,
+-    targetUrl: string,
+-    allowRetries: boolean = true,
+-  ): Promise<boolean> {
+-    try {
+-      await page.goto(targetUrl, { waitUntil: "domcontentloaded" });
+-      await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => undefined);
+-      await page.waitForTimeout(3_500);
+-
+-      if (!(await this.isLoginPage(page))) {
+-        return true;
+-      }
+-
+-      if (allowRetries) {
+-        await page.waitForTimeout(1_000);
+-        await page.goto(targetUrl, { waitUntil: "domcontentloaded" });
+-        return !(await this.isLoginPage(page));
+-      }
+-
+-      return false;
+-    } catch {
+-      return false;
+-    }
+-  }
+-
+-  private async isLoginPage(page: Page): Promise<boolean> {
+-    const url = page.url();
+-    const title = normalizeText(await page.title().catch(() => ""));
+-
+-    if (url.includes("/login/") || title.includes("고객 로그인")) {
+-      return true;
+-    }
+-
+-    const count = await page.locator("#usid, #pswd, #loginForm").count();
+-    return count > 0;
+-  }
+-
+-  private async installBrowserStubs(browserSession: BrowserSession): Promise<void> {
+-    await browserSession.context.route(
+-      /pluginfree|astx|wizvera|veraport/i,
+-      async (route) => {
+-        const url = route.request().url();
+-
+-        if (url.endsWith(".js") || url.includes("/jsp/")) {
+-          await route.fulfill({
+-            status: 200,
+-            contentType: "application/javascript",
+-            body: [
+-              "window.nppFsStarted=true;",
+-              "window.npPfsCtrl=window.npPfsCtrl||{copy:function(){},waitSubmit:function(cb){if(cb){cb();}}};",
+-              "window.bh=window.bh||{doFocusOut:function(){}};",
+-              "window.keyInit=window.keyInit||function(){};",
+-            ].join(""),
+-          });
+-          return;
+-        }
+-
+-        await route.fulfill({
+-          status: 200,
+-          contentType: "text/html",
+-          body: "<html><body></body></html>",
+-        });
+-      },
+-    );
+-  }
+-
+-  private async preparePage(page: Page): Promise<void> {
+-    page.on("dialog", async (dialog) => {
+-      await dialog.dismiss().catch(() => undefined);
+-    });
+-    await page.addInitScript(() => {
+-      const maybeWindow = window as unknown as {
+-        nppFsStarted?: boolean;
+-        npPfsCtrl?: {
+-          copy: () => unknown;
+-          waitSubmit: (callback: (() => void) | undefined) => void;
+-        };
+-        bh?: {
+-          doFocusOut: () => unknown;
+-        };
+-        keyInit?: () => unknown;
+-      };
+-
+-      maybeWindow.nppFsStarted = true;
+-      maybeWindow.npPfsCtrl = maybeWindow.npPfsCtrl || {
+-        copy() {
+-          return undefined;
+-        },
+-        waitSubmit(callback: (() => void) | undefined) {
+-          if (callback) {
+-            callback();
+-          }
+-        },
+-      };
+-      maybeWindow.bh = maybeWindow.bh || {
+-        doFocusOut() {
+-          return undefined;
+-        },
+-      };
+-      maybeWindow.keyInit = maybeWindow.keyInit || function keyInit() {
+-        return undefined;
+-      };
+-    });
+-  }
+-
+-  private async httpRequest(
+-    url: string,
+-    options: {
+-      method?: "GET" | "POST";
+-      headers?: Record<string, string>;
+-      body?: string;
+-      cookies?: CookiePair[];
+-    } = {},
+-  ): Promise<HttpResponse> {
+-    return new Promise((resolve, reject) => {
+-      const request = httpsRequest(
+-        url,
+-        {
+-          method: options.method ?? "GET",
+-          headers: {
+-            "User-Agent": HTTP_USER_AGENT,
+-            ...(options.cookies?.length
+-              ? { Cookie: toCookieHeader(options.cookies) }
+-              : {}),
+-            ...(options.headers ?? {}),
+-          },
+-        },
+-        (response) => {
+-          const chunks: Buffer[] = [];
+-
+-          response.on("data", (chunk) => {
+-            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+-          });
+-          response.on("end", () => {
+-            resolve({
+-              status: response.statusCode ?? 0,
+-              headers: response.headers,
+-              body: Buffer.concat(chunks),
+-            });
+-          });
+-        },
+-      );
+-
+-      request.on("error", reject);
+-
+-      if (options.body) {
+-        request.write(options.body);
+-      }
+-
+-      request.end();
+-    });
+-  }
+ }
+diff --git a/src/config.ts b/src/config.ts
+index 9e6fb4c..450138d 100644
+--- a/src/config.ts
++++ b/src/config.ts
+@@ -3,7 +3,7 @@ import dotenv from "dotenv";
+
+ import type { AuthMode } from "./types.js";
+
+-dotenv.config({ quiet: true });
++dotenv.config({ quiet: true, path: process.env.DOTENV_CONFIG_PATH ?? ".env" });
+
+ export type AppConfig = {
+   rootDir: string;
+diff --git a/src/index.ts b/src/index.ts
+index 1053e9a..d2d7194 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -454,7 +454,7 @@ async function fetchNormalizedHoldingsForBroker(
+
+   if (brokerId === "miraeasset") {
+     const broker = getMiraeAssetBroker();
+-    const accountsPage = await broker.fetchAccountsPage(toFetchOptions(options));
++    const accountsPage = await broker.fetchProductAssetsPage(toFetchOptions(options));
+     const holdings = normalizeMiraeAssetHoldings(accountsPage);
+
+     return {
+diff --git a/src/lib/normalize.ts b/src/lib/normalize.ts
+index 7ddb343..67bc432 100644
+--- a/src/lib/normalize.ts
++++ b/src/lib/normalize.ts
+@@ -746,6 +746,13 @@ export function normalizeMiraeAssetAssetSummary(
+   };
+ }
+
++function miraeAccountNumber(record: Record<string, string>): string | undefined {
++  const account = Object.entries(record).find(([label]) =>
++    /^(계좌번호|계좌|상품계좌번호|종합계좌번호)$/u.test(label.replace(/\s+/gu, "")),
++  )?.[1];
++  return account && /^\d[\d-]{5,23}$/u.test(account) ? account : undefined;
++}
++
+ export function normalizeMiraeAssetAccounts(
+   snapshot: MiraeAssetPageSnapshot,
+ ): NormalizedAccount[] {
+@@ -772,7 +779,7 @@ export function normalizeMiraeAssetAccounts(
+             ]
+           : row;
+       const record = rowToRecord(table.headers, normalizedRow);
+-      const accountNumber = findAccountLikeValue(record);
++      const accountNumber = miraeAccountNumber(record);
+       const accountType = findRecordValue(record, [
+         "계좌유형",
+         "계좌구분",
+@@ -836,18 +843,14 @@ export function normalizeMiraeAssetHoldings(
+     for (const row of table.rows) {
+       const record = rowToRecord(table.headers, row);
+       const productName =
+-        findRecordValue(record, ["종목명", "상품명", "명칭", "펀드명"]) ??
+-        Object.values(record).find((value) => /[가-힣A-Za-z]/u.test(value));
++        findRecordValue(record, ["종목명", "상품명", "명칭", "펀드명"]);
+
+       if (!productName) {
+         continue;
+       }
+
+-      const accountNumber =
+-        findAccountLikeValue(record) ??
+-        snapshot.rawTextPreview.match(/\[(\d{3}-\d{4}-\d{4}-\d)\]/u)?.[1] ??
+-        snapshot.rawTextPreview.match(/(\d{3}-\d{4}-\d{4}-\d)/u)?.[1] ??
+-        "unknown";
++      const accountNumber = miraeAccountNumber(record) ?? "unknown";
++      const currency = findRecordValue(record, ["평가통화", "통화", "화폐"]);
+       const purchaseAmount = findRecordValue(record, [
+         "매입금액",
+         "매수금액",
+@@ -866,8 +869,11 @@ export function normalizeMiraeAssetHoldings(
+       const quantity = findRecordValue(record, ["수량", "잔고수량", "보유수량", "좌수"]);
+       const weight = findRecordValue(record, ["비중"]);
+       const productCode = findRecordValue(record, ["종목코드", "상품코드", "코드"]);
+-      const category = inferMiraeHoldingCategory(
+-        `${contextText} ${productName ?? ""} ${productCode ?? ""}`,
++      const productType = findRecordValue(record, ["상품유형", "상품구분", "종목구분"]);
++      const market = findRecordValue(record, ["시장구분", "거래소"]);
++      const domesticEtf = /ETF/iu.test(productType ?? productName) && /국내|KRX|코스피|코스닥/iu.test(market ?? "");
++      const category = domesticEtf ? "domestic_stock" : inferMiraeHoldingCategory(
++        [productType, productName].filter(Boolean).join(" "),
+       );
+
+       holdings.push({
+@@ -877,6 +883,7 @@ export function normalizeMiraeAssetHoldings(
+         accountNumber,
+         displayAccountNumber: accountNumber,
+         category,
++        ...(currency ? { currency } : {}),
+         ...(productName ? { productName } : {}),
+         ...(productCode ? { productCode } : {}),
+         ...(quantity ? { quantityRaw: quantity } : {}),
 diff --git a/src/lib/browser.ts b/src/lib/browser.ts
 index 2b48655..e96f159 100644
 --- a/src/lib/browser.ts

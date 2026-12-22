@@ -47,9 +47,9 @@ def fake_call(accounts=ACCOUNTS, holdings=HOLDINGS, calls=None):
     return call
 
 
-def make(call, number=ISA, confirmed=True, provider="mirae"):
+def make(call, number=ISA, confirmed=True, provider="mirae", account_type=None):
     return ScrapedAdapter(ACC, provider, {"socket": "/run/pem/mirae.sock", "account_number": number},
-                          clock=lambda: NOW, nav_confirmed=confirmed, call=call)
+                          clock=lambda: NOW, nav_confirmed=confirmed, call=call, account_type=account_type)
 
 
 def run(adapter):
@@ -96,10 +96,23 @@ def test_isa_account_itemized():
 
 
 def test_pension_account_selected_separately():
-    fetch = run(make(fake_call(), number=PENSION))
+    deposit = {"brokerId": B, "accountNumber": PENSION, "category": "cash", "currency": "KRW",
+               "evaluationAmountRaw": "0원"}
+    holdings = {"brokerId": B, "holdings": [*HOLDINGS["holdings"], deposit]}
+    fetch = run(make(fake_call(holdings=holdings), number=PENSION, account_type="pension"))
     assert [(p.position_key, p.instrument.venue) for p in fetch.positions] == [("fund:K55101BT9999:unknown", "SCRAPED")]
     assert fetch.equity_reported == {"KRW": Decimal("3000000")}
     assert fetch.detail["non_holding_remainder_krw"] == Decimal("0")
+    assert fetch.nav_quality is NavQuality.PROXY
+    missing = run(make(fake_call(), number=PENSION, account_type="pension"))
+    assert missing.nav_quality is NavQuality.INDETERMINATE and not missing.detail["reconciliation"]["deposit_reported"]
+
+
+def test_mirae_never_guesses_an_unverified_account_or_holding_owner():
+    assert run(make(fake_call(), account_type="pension")).error_code == "account_type_unverified"
+    holdings = {"brokerId": B, "holdings": [{**HOLDINGS["holdings"][0], "accountNumber": "unknown"}]}
+    fetch = run(make(fake_call(holdings=holdings), account_type="isa"))
+    assert fetch.error_code == "holding_account_unverified" and not fetch.positions
 
 
 def test_unconfirmed_rule_is_indeterminate():

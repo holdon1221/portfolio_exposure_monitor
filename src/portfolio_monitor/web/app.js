@@ -72,7 +72,7 @@ function money(value, rate, currency = state.currency) {
 }
 
 const pct = (v) => (v === null || v === undefined ? "정의되지 않음" : `${Number(v).toFixed(2)}%`);
-const badge = (text) => el("span", { class: `badge ${text}` }, text ?? "—");
+const badge = (text) => el("span", { class: `badge ${text}` }, text === "carried" ? "직전 조회값 반영" : text ?? "—");
 const errorBox = (error) => el("p", { class: "error" }, `불러오지 못했습니다: ${error.message}`);
 const convert = (value, rate) => (value === null || value === undefined ? null
   : state.currency === "USD" ? (rate ? Number(value) / Number(rate) : null) : Number(value));
@@ -108,6 +108,9 @@ function banners(offline) {
     box.append(el("div", { class: "banner bad" }, `누락/불확정 계좌 ${latest.missing_accounts.length}개 — 0으로 처리하지 않았습니다.`));
   }
   if (latest.stale_sources.length) box.append(el("div", { class: "banner info" }, `오래된 데이터 ${latest.stale_sources.length}건`));
+  if (Object.values(latest.accounts || {}).some((s) => s.status === "carried")) {
+    box.append(el("div", { class: "banner info" }, "미래에셋의 직전 조회값을 반영한 스냅샷입니다."));
+  }
 }
 
 function cashDetails(latest, amount, partialNote) {
@@ -320,7 +323,7 @@ async function exposure() {
   const note = data.status === "missing" ? "이 계좌는 해당 시각에 누락 상태입니다."
     : [`기준 ${utc(data.as_of)} UTC`, data.completeness === "partial" ? "부분 값" : "",
       `% NAV 분모 ${d.nav_ratios_defined ? money(d.nav, rate) : "미확정"}`, `구성비 분모 리스크 Gross ${money(d.gross, rate)}`,
-      "현금성 자산 제외", `실배율 ${lev}`,
+      data.status === "carried" ? "직전 조회값 반영" : "", "현금성 자산 제외", `실배율 ${lev}`,
       data.coverage && data.coverage.unvalued_positions ? `미평가 ${data.coverage.unvalued_positions}건 제외` : ""]
       .filter(Boolean).join(" · ");
   const parts = [el("p", { class: "muted" }, note), table];

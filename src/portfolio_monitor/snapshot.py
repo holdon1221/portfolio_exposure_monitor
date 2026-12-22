@@ -71,7 +71,12 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
         if run is None or age > drop_after:
             states[account.id] = {"status": "missing", "observed_at": run["observed_at"] if run else None}
             continue
-        states[account.id] = {"status": "fresh" if age <= stale_after else "stale", "observed_at": run["observed_at"],
+        status = "fresh" if age <= stale_after else "stale"
+        if account.provider == "mirae":
+            scheduled = parse_iso(run["scheduled_minute"])
+            if scheduled < minute:
+                status = "carried" if minute - scheduled < timedelta(seconds=account.poll_seconds) else "stale"
+        states[account.id] = {"status": status, "observed_at": run["observed_at"],
                               "age_seconds": int(age.total_seconds())}
         fetches[account.id] = repo.load_fetch(conn, run["run_id"])
         inputs.append(("run", run["run_id"]))
@@ -118,7 +123,7 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
     nav = sum(known, Decimal(0)) if known else None
     if not ratios_defined:
         nav_quality = "partial"
-    elif any(s["status"] == "stale" for s in states.values()):
+    elif any(s["status"] in ("stale", "carried") for s in states.values()):
         nav_quality = "stale"
     else:
         nav_quality = max((s["nav_quality"] for s in states.values()), key=QUALITY_ORDER.index, default="exact")

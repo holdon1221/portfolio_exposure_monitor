@@ -68,5 +68,6 @@ def build_adapter(account: AccountConfig, secrets: dict, transport=None):
     if account.provider in ("shinhan", "mirae"):
         from portfolio_monitor.adapters.scraped import ScrapedAdapter
 
-        return ScrapedAdapter(account.id, account.provider, creds, nav_confirmed=account.nav_confirmed)
+        return ScrapedAdapter(account.id, account.provider, creds, nav_confirmed=account.nav_confirmed,
+                              account_type=account.type)
     raise NotImplementedError(f"provider {account.provider} is not implemented yet")

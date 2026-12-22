@@ -204,6 +204,35 @@ def test_due_respects_poll_interval():
     assert due(five, M) and not due(five, M + timedelta(minutes=1)) and due(five, M + timedelta(minutes=5))
 
 
+def test_mirae_snapshot_distinguishes_new_reads_carry_and_missed_poll(env):
+    conn, _, clock = env
+    account = AccountConfig(id="cccccccc-cccc-4ccc-8ccc-cccccccccccc", provider="mirae", type="isa",
+                            label="M", secret="m", poll_seconds=300)
+    repo.register_account(conn, account, M)
+    repo.record_fetch(conn, good(account.id, 1000, clock, NavQuality.PROXY), M, 0, clock())
+    for offset, expected, quality in ((0, "fresh", "proxy"), (1, "carried", "stale"), (4, "carried", "stale"),
+                                       (5, "stale", "stale")):
+        minute = M + timedelta(minutes=offset)
+        boundary = minute + timedelta(seconds=50)
+        result = compute_snapshot(conn, [account], QuoteBook(), minute, boundary, boundary, lambda k: None,
+                                  timedelta(seconds=180), timedelta(days=1))
+        assert result.accounts[account.id]["status"] == expected
+        assert result.totals["nav_quality"] == quality
+        assert result.totals["nav_krw"] == D(1000)
+        assert bool(result.totals["stale_sources"]) == (expected == "stale")
+
+
+def test_mirae_does_not_repeat_a_failed_poll(env):
+    conn, _, clock = env
+    account = AccountConfig(id="cccccccc-cccc-4ccc-8ccc-cccccccccccc", provider="mirae", type="isa",
+                            label="M", secret="m", poll_seconds=300)
+    repo.register_account(conn, account, M)
+    collector = make(env, {account.id: FakeAdapter([ProviderError("unavailable")], clock)})
+    fetch = asyncio.run(collector.collect_account(account, M))
+    assert fetch.status is FetchStatus.FAILED
+    assert runs(conn, account.id) == [(0, "failed")]
+
+
 def test_tick_writes_timely_then_late_revision(env):
     conn, settings, _ = env
     clock = Clock(M + timedelta(seconds=1))

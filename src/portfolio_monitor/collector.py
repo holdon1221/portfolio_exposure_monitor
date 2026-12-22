@@ -136,7 +136,8 @@ class Collector:
                                  f"{account.label}: authentication failed ({fetch.error_code})", self.clock())
                 return fetch
             delay = 2 ** attempt + random.uniform(0, 1)
-            if attempt + 1 >= MAX_ATTEMPTS or self.clock() + timedelta(seconds=delay) >= self.cutoff(minute):
+            if account.provider == "mirae" or attempt + 1 >= MAX_ATTEMPTS or \
+                    self.clock() + timedelta(seconds=delay) >= self.cutoff(minute):
                 break
             await self.sleep(delay)
         repo.raise_alert(self.conn, f"fetch:{account.id}", "warning",

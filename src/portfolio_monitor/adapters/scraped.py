@@ -94,7 +94,7 @@ def _instrument(holding: dict) -> tuple[InstrumentKey, str]:
 
 class ScrapedAdapter:
     def __init__(self, account_id: str, provider: str, creds: dict, clock: Callable[[], datetime] = utc_now,
-                 nav_confirmed: bool = False, call=bridge_call):
+                 nav_confirmed: bool = False, call=bridge_call, account_type: str | None = None):
         self.account_id = account_id
         self.provider = provider
         self.broker = BROKER_IDS[provider]
@@ -105,6 +105,7 @@ class ScrapedAdapter:
         self.clock = clock
         self.nav_confirmed = nav_confirmed
         self._call = call
+        self.account_type = account_type
 
     async def fetch(self, requested_at: datetime) -> AccountFetch:
         accounts = await self._call(self.socket, "get_normalized_accounts", {}, BRIDGE_TIMEOUT)
@@ -118,12 +119,19 @@ class ScrapedAdapter:
         if len(matches) > 1:
             raise ParseError("duplicate_account")
         account = matches[0]
+        if self.provider == "mirae" and self.account_type in ("isa", "pension"):
+            kind = "".join(str(account.get("accountType") or "").casefold().split())
+            expected = "isa" if self.account_type == "isa" else "연금저축"
+            if expected not in kind:
+                raise ParseError("account_type_unverified")
         holdings = await self._call(self.socket, "get_normalized_holdings",
                                     {"accountNumber": str(account["accountNumber"])}, BRIDGE_TIMEOUT)
         items = holdings.get("holdings")
         if not isinstance(items, list) or not all(isinstance(h, dict) for h in items):
             raise ParseError("unexpected_shape")
         self._check_broker(holdings, items)
+        if self.provider == "mirae" and any(len(digits(h.get("accountNumber"))) < 6 for h in items):
+            raise ParseError("holding_account_unverified")
         received_at = self.clock()
         return self._build(account, [h for h in items if digits(h.get("accountNumber")) == self.account_digits],
                            requested_at, received_at)
@@ -207,6 +215,8 @@ class ScrapedAdapter:
             "all_quantities_reported": all(p.extra["quantity_reported"] for p in positions),
             "all_instruments_resolved": all(p.extra["resolution"] == "resolved" for p in positions),
         }
+        if self.provider == "mirae" and self.account_type in ("isa", "pension"):
+            checks["deposit_reported"] = cash_reported and any(h["category"] == "cash" for h in items)
         ok = all(checks.values())
         return AccountFetch(
             account_id=self.account_id,

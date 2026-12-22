@@ -191,17 +191,28 @@ def test_environment_contains_only_this_broker(monkeypatch):
     settings = {"bridge": {"mcp_dir": "/opt/m", "data_dir": "/var/lib/m", "policy": "/p.json",
                            "proxy": "http://127.0.0.1:8899", "proxy_ca": "/ca.pem"},
                 "credentials": {"user_id": "u", "password": "p", "account_password": "1234"}}
-    env = mcp_environment("miraeasset", settings)
-    assert env["MIRAEASSET_USER_ID"] == "u" and env["MIRAEASSET_AUTH_MODE"] == "credentials"
-    assert "OKX_SECRET" not in env and "SHINHANSEC_ACCOUNT_PASSWORD" not in env
+    env = mcp_environment("shinhansec", settings)
+    assert env["SHINHANSEC_USER_ID"] == "u" and env["SHINHANSEC_AUTH_MODE"] == "credentials"
+    assert "OKX_SECRET" not in env and "MIRAEASSET_USER_PASSWORD" not in env
     assert set(env) == {"PATH", "HOME", "STOCK_MCP_DATA_DIR", "BROWSER_HEADLESS", "STOCK_MCP_REQUEST_POLICY",
-                        "STOCK_MCP_EGRESS_PROXY", "STOCK_MCP_PROXY_CA", "MIRAEASSET_AUTH_MODE",
-                        "MIRAEASSET_USER_ID", "MIRAEASSET_USER_PASSWORD"}
-    assert mcp_environment("shinhansec", settings)["SHINHANSEC_ACCOUNT_PASSWORD"] == "1234"
+                        "STOCK_MCP_EGRESS_PROXY", "STOCK_MCP_PROXY_CA", "SHINHANSEC_AUTH_MODE",
+                        "SHINHANSEC_USER_ID", "SHINHANSEC_USER_PASSWORD", "SHINHANSEC_ACCOUNT_PASSWORD"}
+    assert env["SHINHANSEC_ACCOUNT_PASSWORD"] == "1234"
     with pytest.raises(ConfigError):
-        mcp_environment("miraeasset", {"bridge": settings["bridge"], "credentials": {"user_id": "u"}})
+        mcp_environment("shinhansec", {"bridge": settings["bridge"], "credentials": {"user_id": "u"}})
     with pytest.raises(ConfigError):
         mcp_environment("miraeasset", {"bridge": {**settings["bridge"], "proxy": ""}, "credentials": {}})
+
+
+def test_mirae_bridge_requires_manual_session_and_ignores_credentials(monkeypatch):
+    monkeypatch.setenv("MIRAEASSET_USER_PASSWORD", "fixture")
+    bridge = {"mcp_dir": "/opt/m", "data_dir": "/var/lib/m", "policy": "/p.json", "auth_mode": "manual_session",
+              "proxy": "http://127.0.0.1:8899", "proxy_ca": "/ca.pem"}
+    env = mcp_environment("miraeasset", {"bridge": bridge, "credentials": {"password": "fixture"}})
+    assert env["MIRAEASSET_AUTH_MODE"] == "manual_session" and env["DOTENV_CONFIG_PATH"] == os.devnull
+    assert not {"MIRAEASSET_USER_ID", "MIRAEASSET_USER_PASSWORD"} & env.keys()
+    with pytest.raises(ConfigError, match="auth_mode"):
+        mcp_environment("miraeasset", {"bridge": {**bridge, "auth_mode": "credentials"}})
 
 
 def test_oversized_request_rejected(tmp_path):

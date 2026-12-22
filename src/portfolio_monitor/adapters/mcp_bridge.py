@@ -231,14 +231,15 @@ async def bridge_call(socket_path: str, tool: str, args: dict, timeout: float) -
 
 
 def mcp_environment(broker: str, settings: dict) -> dict[str, str]:
-    bridge, creds = settings.get("bridge"), settings.get("credentials")
-    if not isinstance(bridge, dict) or not isinstance(creds, dict):
-        raise ConfigError("bridge config needs [bridge] and [credentials]")
+    bridge = settings.get("bridge")
+    if not isinstance(bridge, dict):
+        raise ConfigError("bridge config needs [bridge]")
     for key in ("mcp_dir", "data_dir", "policy", "proxy", "proxy_ca"):
         if not isinstance(bridge.get(key), str) or not bridge[key]:
             raise ConfigError(f"[bridge].{key} is required")
-    if not creds.get("user_id") or not creds.get("password"):
-        raise ConfigError("[credentials] user_id and password are required")
+    mode = bridge.get("auth_mode", "credentials")
+    if mode != ("manual_session" if broker == "miraeasset" else "credentials"):
+        raise ConfigError("unsupported [bridge].auth_mode for this broker")
     prefix = BROKERS[broker]
     env = {k: os.environ[k] for k in PASSTHROUGH_ENV if k in os.environ}
     env.update({
@@ -248,10 +249,15 @@ def mcp_environment(broker: str, settings: dict) -> dict[str, str]:
         "STOCK_MCP_REQUEST_POLICY": bridge["policy"],
         "STOCK_MCP_EGRESS_PROXY": bridge["proxy"],
         "STOCK_MCP_PROXY_CA": bridge["proxy_ca"],
-        f"{prefix}_AUTH_MODE": "credentials",
-        f"{prefix}_USER_ID": str(creds["user_id"]),
-        f"{prefix}_USER_PASSWORD": str(creds["password"]),
+        f"{prefix}_AUTH_MODE": mode,
     })
+    if mode == "manual_session":
+        env["DOTENV_CONFIG_PATH"] = os.devnull
+        return env
+    creds = settings.get("credentials")
+    if not isinstance(creds, dict) or not creds.get("user_id") or not creds.get("password"):
+        raise ConfigError("[credentials] user_id and password are required")
+    env.update({f"{prefix}_USER_ID": str(creds["user_id"]), f"{prefix}_USER_PASSWORD": str(creds["password"])})
     if broker == "shinhansec" and creds.get("account_password"):
         env["SHINHANSEC_ACCOUNT_PASSWORD"] = str(creds["account_password"])
     return env
