@@ -115,6 +115,7 @@ class Collector:
         self.dart_task: asyncio.Task | None = None
         self.dart_failed_at: datetime | None = None
         self.dart_at: dict[InstrumentKey, datetime] = {}
+        self.dart_failed: set[InstrumentKey] = set()
         self.dart_codes: dict[InstrumentKey, tuple[str, str] | None] = {}
         self.dart_changed = False
         self.corp_codes: dict[str, str] = {}
@@ -272,7 +273,7 @@ class Collector:
         stocks = {commons.get(k, k) for k in self.held(now) if k.kind == "stock" and k.venue == "XKRX"
                   and not rows.get((k.kind, k.venue, k.symbol), {}).get("fund")}
         due = [k for k in stocks if k not in self.dart_at or now - self.dart_at[k] >= DART_INTERVAL]
-        return sorted(due, key=lambda k: (k in self.dart_at, k.symbol))
+        return sorted(due, key=lambda k: (k in self.dart_failed, k in self.dart_at, k.symbol))
 
     def industry_codes(self, keys) -> dict[InstrumentKey, tuple[str, str]]:
         stored = repo.latest_by_source(self.conn, DART)
@@ -307,10 +308,12 @@ class Collector:
                     code = await self.dart.industry(corp, key.symbol)
             except Exception as exc:
                 failure = exc
+                self.dart_failed.add(key)
                 if isinstance(exc, ParseError):
                     continue
                 break
             self.dart_at[key] = self.clock()
+            self.dart_failed.discard(key)
             self.dart_codes[key] = (code, corp) if code else None
             self.dart_changed |= self.dart_codes[key] != known.get(key)
         if failure is None:

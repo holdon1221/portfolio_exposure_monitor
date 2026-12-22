@@ -72,6 +72,7 @@ def test_ksic_mapping_is_validated(tmp_path, entry):
 class Dart:
     def __init__(self, codes, listed=("900010", "900020")):
         self.codes, self.listed, self.calls, self.error = codes, {s: f"corp{s}" for s in listed}, [], None
+        self.broken = None
 
     async def corp_codes(self):
         self.calls.append("corp_codes")
@@ -81,8 +82,8 @@ class Dart:
 
     async def industry(self, corp, symbol):
         self.calls.append(symbol)
-        if self.error:
-            raise self.error
+        if self.error or symbol == self.broken:
+            raise self.error or ProviderError("opendart_100")
         return self.codes.get(symbol) if corp == self.listed.get(symbol) else None
 
 
@@ -156,6 +157,17 @@ def test_any_failure_stops_the_round_for_an_hour(tmp_path, error):
     for _ in range(3):
         h.tick(minutes=1)
     assert dart.calls == ["corp_codes"] and "classification:opendart" in h.alerts()
+
+
+def test_one_failing_company_does_not_hold_back_the_others(tmp_path):
+    dart = Dart({"900020": "20119"})
+    dart.broken = "900010"
+    h = DartHarness(tmp_path, dart)
+    h.hold(A, LATER)
+    h.tick()
+    assert dart.calls == ["corp_codes", "900010"]
+    h.tick(hours=1)
+    assert dart.calls == ["corp_codes", "900010", "900020", "900010"]
 
 
 def test_code_never_withdraws_a_class_that_only_krx_gives(tmp_path):

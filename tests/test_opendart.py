@@ -53,7 +53,7 @@ def test_key_file_is_read_only_when_private(tmp_path):
         load_key({"opendart": {"api_key_file": str(path)}})
     link = tmp_path / "link"
     link.symlink_to(path)
-    for bad in (str(link), str(tmp_path), "~no-such-user-here/key", KEY):
+    for bad in (str(link), str(tmp_path), "~no-such-user-here/key", "a\0b", KEY):
         with pytest.raises(ConfigError, match="mode 600") as caught:
             load_key({"opendart": {"api_key_file": bad}})
         assert bad not in str(caught.value)
