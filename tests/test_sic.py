@@ -201,7 +201,7 @@ def collector_stub(conn, monkeypatch, members, sec_client, toss_ok=True, held=()
         return sectors_map or SECTORS3, members
 
     async def listings(_):
-        return {}, {}
+        return {}, {}, {}
 
     async def fund_info(_, keys):
         return {k: ("Synthetic Fund", Decimal(1)) for k in keys}
@@ -212,7 +212,7 @@ def collector_stub(conn, monkeypatch, members, sec_client, toss_ok=True, held=()
     monkeypatch.setattr(collector, "load_toss_mapping", lambda taxonomy: mapping or MAPPING3)
     monkeypatch.setattr(repo, "latest_position_keys", lambda c, ids, now: set(held))
     stub = SimpleNamespace(conn=conn, taxonomy=TAX, clock=lambda: NOW, accounts=[], sec=sec_client,
-                           toss_market=object(), adapters={})
+                           toss_market=object(), adapters={}, industries={})
     for name, fn in vars(collector.Collector).items():
         if callable(fn) and not name.startswith("__"):
             setattr(stub, name, MethodType(fn, stub))
@@ -554,7 +554,7 @@ def test_shared_listings_keep_funds_out_of_stock_classification_and_sic_fills_st
     stub = collector_stub(conn, monkeypatch, members, SecClient(AGENT, transport=transport), held=[A, B, C])
 
     async def listings(_):
-        return {}, {A: False, B: False, C: True}
+        return {}, {A: False, B: False, C: True}, {}
 
     monkeypatch.setattr(collector, "toss_listings", listings)
     asyncio.run(stub.refresh_sectors())
@@ -573,7 +573,7 @@ def test_shared_listings_keep_funds_out_of_stock_classification_and_sic_fills_st
     stub.clock = lambda: later
 
     async def corrected_listings(_):
-        return {}, {C: False}
+        return {}, {C: False}, {}
 
     monkeypatch.setattr(collector, "toss_listings", corrected_listings)
     asyncio.run(stub.refresh_sectors())
@@ -595,7 +595,7 @@ def test_listing_evidence_for_unheld_security_survives_outage_after_reacquisitio
     assert effective(conn)["source"] == "toss"
 
     async def listings(_):
-        return {}, {A: True}
+        return {}, {A: True}, {}
 
     stub.held = lambda _: []
     stub.clock = lambda: NOW + timedelta(days=1)

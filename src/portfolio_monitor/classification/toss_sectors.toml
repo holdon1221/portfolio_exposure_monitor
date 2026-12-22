@@ -1,49 +1,196 @@
 [[sector]]
+path = "IT/IT솔루션구축"
+prefix = "Information Technology > IT Services > IT Services"
+
+[[sector]]
+path = ["IT/IT솔루션구축/컨택센터", "경영지원/구인구직"]
+sub_industry = "Business Services"
+
+[[sector]]
+path = ["IT/보안", "KR:IT/클라우드", "디스플레이", "디스플레이/LED", "디스플레이/디스플레이장비",
+        "유통/온라인쇼핑/쇼핑몰구축"]
+prefix = "Information Technology"
+
+[[sector]]
 path = "IT/소프트웨어"
 sub_industry = "Enterprise Applications"
 
 [[sector]]
-path = "IT/양자컴퓨터"
+path = "KR:기계/로봇"
+prefix = "Industrials > Capital Goods > Machinery"
 
 [[sector]]
-path = "IT/인공지능"
+path = ["KR:음식료", "음식료/식자재유통", "의료/제약/건강기능식품"]
+prefix = "Consumer Staples"
+
+[[sector]]
+path = ["KR:의료/제약/동물용의약품", "KR:의료/제약/일반의약품", "KR:의료/제약/전문의약품"]
+prefix = "Health Care > Pharmaceuticals & Biotechnology > Pharmaceuticals"
+
+[[sector]]
+path = ["KR:자동차", "교육", "여가생활/골프", "여가생활/자전거", "여행", "유통/면세점",
+        "음식료/음식배달플랫폼", "자동차/자동차유통"]
+prefix = "Consumer Discretionary"
+
+[[sector]]
+path = ["가스에너지/가스수입", "가스에너지/가스판매"]
+sub_industry = "Gas Utilities"
+
+[[sector]]
+path = "가스에너지/지역난방"
+prefix = "Utilities > Utilities > Utilities"
+
+[[sector]]
+path = "가스에너지/천연가스개발"
+sub_industry = "Exploration & Production"
+
+[[sector]]
+path = "가전제품/생활가전"
+sub_industry = "Home Appliances & Consumer Electronics"
 
 [[sector]]
 path = "가전제품/컴퓨터와 주변기기"
 sub_industry = "Computers & Storage"
 
 [[sector]]
+path = "건설/건설사"
+sub_industry = "Construction & Engineering"
+
+[[sector]]
+path = "건설/건설자재/가구"
+sub_industry = "Homebuilding & Furnishings"
+
+[[sector]]
+path = ["건설/건설자재/마루", "건설/건설자재/욕실", "건설/건설자재/창호"]
+sub_industry = "Building Products"
+
+[[sector]]
+path = "건설/건설자재/시멘트"
+sub_industry = "Construction Materials"
+
+[[sector]]
+path = ["건설/건설자재/페인트", "화학/화학제품/정밀화학"]
+sub_industry = "Specialty Chemicals"
+
+[[sector]]
+path = ["건설/건설장비", "기계/농업용 기계"]
+sub_industry = "Construction & Farm Machinery"
+
+[[sector]]
+path = "건설/부동산임대개발"
+prefix = "Real Estate"
+
+[[sector]]
+path = "건설/폐기물처리"
+sub_industry = "Environmental Services"
+
+[[sector]]
+path = "게임/게임개발"
+sub_industry = "Interactive Gaming"
+
+[[sector]]
+path = "교육/교육서비스"
+sub_industry = "Education Services"
+
+[[sector]]
+path = ["금속", "금속/광산개발"]
+prefix = "Materials > Materials > Metals & Mining"
+
+[[sector]]
+path = ["금속/구리", "금속/아연", "금속/알루미늄"]
+sub_industry = "Non-Ferrous Metals"
+
+[[sector]]
+path = "금속/철강"
+sub_industry = "Steel"
+
+[[sector]]
+path = ["금융", "금융/금융그룹"]
+prefix = "Financials"
+
+[[sector]]
+path = "금융/결제서비스"
+sub_industry = "Payments & Transaction Services"
+
+[[sector]]
+path = ["금융/금융기기", "스마트폰"]
+prefix = "Information Technology > Hardware & Equipment"
+
+[[sector]]
+path = ["금융/금융상품거래소", "금융/벤처캐피탈"]
+sub_industry = "Asset Management & Exchanges"
+
+[[sector]]
+path = "금융/보험"
+prefix = "Financials > Insurance > Insurance"
+
+[[sector]]
 path = "금융/보험/생명보험"
 sub_industry = "Life & Health Insurance"
 
 [[sector]]
-path = "기계/로봇"
+path = "금융/보험/손해보험"
+sub_industry = "Property & Casualty Insurance"
 
 [[sector]]
-path = "디스플레이/디스플레이부품소재/OLED부품소재"
+path = ["금융/은행", "금융/저축은행"]
+prefix = "Financials > Banks > Banks"
+
+[[sector]]
+path = "금융/은행/시중은행"
+sub_industry = "Commercial Banks"
+
+[[sector]]
+path = "금융/은행/지역은행"
+sub_industry = "Regional Banks"
+
+[[sector]]
+path = "금융/증권"
+sub_industry = "Brokerage & Investment Banking"
+
+[[sector]]
+path = "금융/카드"
+prefix = "Financials > Diversified Financials > Consumer & Specialty Finance"
+
+[[sector]]
+path = "기계/산업용 기계"
+sub_industry = "Industrial Machinery"
+
+[[sector]]
+path = ["농업/농산물종자", "음식료/사료"]
+sub_industry = "Agricultural Products"
+
+[[sector]]
+path = ["디스플레이/디스플레이부품소재", "디스플레이/디스플레이부품소재/OLED부품소재",
+        "디스플레이/디스플레이패널"]
 sub_industry = "Displays & Electronic Components"
 
 [[sector]]
-path = "바이오/바이오서비스/CMO"
+path = "리츠"
+prefix = "Real Estate > Real Estate > REITs"
+
+[[sector]]
+path = ["바이오", "의료", "의료/의료기기/보톡스와 필러"]
+prefix = "Health Care"
+
+[[sector]]
+path = ["바이오/바이오서비스/CMO", "바이오/바이오서비스/CRO"]
 sub_industry = "Life Science Tools & Services"
 
 [[sector]]
-path = "바이오/바이오서비스/CRO"
-sub_industry = "Life Science Tools & Services"
-
-[[sector]]
-path = "바이오/바이오시밀러"
+path = ["바이오/바이오시밀러", "바이오/바이오신약"]
 sub_industry = "Biotechnology"
 
 [[sector]]
-path = "반도체/반도체부품소재/반도체 전공정 소재"
+path = ["반도체", "반도체/반도체부품소재", "반도체/반도체장비"]
+prefix = "Information Technology > Semiconductors & Equipment"
 
 [[sector]]
 path = "반도체/반도체장비/반도체 전공정 장비"
 sub_industry = "Wafer Fabrication Equipment"
 
 [[sector]]
-path = "반도체/반도체장비/반도체 후공정 장비"
+path = ["반도체/반도체장비/반도체 후공정 장비", "반도체/반도체패키징"]
 sub_industry = "Semiconductor Test & Packaging"
 
 [[sector]]
@@ -51,30 +198,141 @@ path = "반도체/반도체파운드리"
 sub_industry = "Foundry Services"
 
 [[sector]]
-path = "반도체/반도체패키징"
-sub_industry = "Semiconductor Test & Packaging"
-
-[[sector]]
 path = "반도체/반도체팹리스"
 sub_industry = "Logic & Processors"
 
 [[sector]]
 path = "반도체/종합반도체"
+prefix = "Information Technology > Semiconductors & Equipment > Semiconductor Devices"
 
 [[sector]]
-path = "의료/의료기기/안과의료기기"
-sub_industry = "Medical Devices"
+path = ["방위산업물자", "운송/우주항공"]
+sub_industry = "Aerospace & Defense"
 
 [[sector]]
-path = "의료/의료기기/정형외과의료기기"
-sub_industry = "Medical Devices"
+path = ["배터리/배터리부품", "배터리/배터리제조"]
+sub_industry = "Batteries & Energy Storage"
 
 [[sector]]
-path = "의료/의료기기/진단기기"
-sub_industry = "Medical Devices"
+path = "배터리/배터리소재"
+sub_industry = "Battery Materials"
 
 [[sector]]
-path = "의료/의료기기/치과의료기기"
+path = ["배터리/배터리장비", "유통/무역"]
+prefix = "Industrials > Capital Goods"
+
+[[sector]]
+path = "생활용품/그릇"
+prefix = "Consumer Discretionary > Consumer Durables & Apparel > Household Durables"
+
+[[sector]]
+path = ["엔터테인먼트", "엔터테인먼트/동영상플랫폼", "엔터테인먼트/방송/유료방송"]
+prefix = "Communication Services"
+
+[[sector]]
+path = "엔터테인먼트/광고"
+sub_industry = "Advertising"
+
+[[sector]]
+path = ["엔터테인먼트/방송/방송콘텐츠제작", "엔터테인먼트/웹툰"]
+prefix = "Communication Services > Media & Entertainment"
+
+[[sector]]
+path = ["엔터테인먼트/연예기획사", "엔터테인먼트/영화", "엔터테인먼트/음원"]
+sub_industry = "Movies & Music"
+
+[[sector]]
+path = "엔터테인먼트/출판"
+sub_industry = "Broadcasting & Publishing"
+
+[[sector]]
+path = ["여가생활/테마파크", "여행/카지노"]
+sub_industry = "Casinos & Leisure"
+
+[[sector]]
+path = ["여행/렌터카", "운송/물류"]
+prefix = "Industrials > Transportation > Transportation"
+
+[[sector]]
+path = ["여행/여행플랫폼", "여행/호텔과 리조트"]
+sub_industry = "Hotels & Travel"
+
+[[sector]]
+path = ["운송", "운송/철도"]
+prefix = "Industrials"
+
+[[sector]]
+path = "운송/물류/택배"
+sub_industry = "Air Freight & Logistics"
+
+[[sector]]
+path = "운송/버스"
+sub_industry = "Rail & Trucking"
+
+[[sector]]
+path = "운송/항공사"
+sub_industry = "Airlines"
+
+[[sector]]
+path = "운송/해상운송"
+sub_industry = "Marine Shipping"
+
+[[sector]]
+path = "원유/원유개발"
+prefix = "Energy > Energy > Oil, Gas & Fuels"
+
+[[sector]]
+path = "원유/원유정제"
+sub_industry = "Refining & Marketing"
+
+[[sector]]
+path = "유통/대형마트"
+sub_industry = "Hypermarkets & Discount Stores"
+
+[[sector]]
+path = ["유통/백화점", "유통/전문점"]
+sub_industry = "Department & Specialty Stores"
+
+[[sector]]
+path = ["유통/온라인쇼핑", "유통/홈쇼핑"]
+sub_industry = "Internet Retail"
+
+[[sector]]
+path = "유통/편의점"
+sub_industry = "Food & Drug Retail"
+
+[[sector]]
+path = ["음식료/간편식", "음식료/과자", "음식료/밀가루", "음식료/빵", "음식료/설탕", "음식료/수산물",
+        "음식료/아이스크림", "음식료/음료/우유"]
+sub_industry = "Packaged Foods"
+
+[[sector]]
+path = ["음식료/닭고기", "음식료/돼지고기", "음식료/콩"]
+prefix = "Consumer Staples > Food & Beverage > Food Products"
+
+[[sector]]
+path = "음식료/담배"
+sub_industry = "Tobacco"
+
+[[sector]]
+path = "음식료/술"
+sub_industry = "Alcoholic Beverages"
+
+[[sector]]
+path = ["음식료/식품포장재", "종이/골판지"]
+sub_industry = "Containers & Packaging"
+
+[[sector]]
+path = "음식료/음료/탄산음료"
+sub_industry = "Soft Drinks"
+
+[[sector]]
+path = "음식료/음식점브랜드"
+sub_industry = "Restaurants"
+
+[[sector]]
+path = ["의료/의료기기", "의료/의료기기/안과의료기기", "의료/의료기기/정형외과의료기기",
+        "의료/의료기기/진단기기", "의료/의료기기/치과의료기기"]
 sub_industry = "Medical Devices"
 
 [[sector]]
@@ -82,15 +340,77 @@ path = "의료/의료서비스"
 sub_industry = "Health Care Providers"
 
 [[sector]]
-path = "의료/제약/동물용의약품"
+path = ["의료/제약/동물용의약품", "의료/제약/전문의약품"]
 sub_industry = "Branded Pharmaceuticals"
 
 [[sector]]
-path = "의료/제약/일반의약품"
+path = ["의류", "의류/섬유"]
+prefix = "Consumer Discretionary > Consumer Durables & Apparel > Apparel & Luxury"
 
 [[sector]]
-path = "의료/제약/전문의약품"
-sub_industry = "Branded Pharmaceuticals"
+path = ["의류/의류브랜드", "의류/의류제조"]
+sub_industry = "Apparel & Footwear"
 
 [[sector]]
-path = "전력에너지/신재생에너지/태양광에너지"
+path = "자동차/오토바이"
+prefix = "Consumer Discretionary > Automobiles > Automobiles & Components"
+
+[[sector]]
+path = ["자동차/자동차부품", "자동차/전기차부품"]
+sub_industry = "Auto Parts"
+
+[[sector]]
+path = "자동차/자동차부품/타이어"
+sub_industry = "Tires & Rubber"
+
+[[sector]]
+path = "자동차/자동차브랜드"
+sub_industry = "Automobile Manufacturers"
+
+[[sector]]
+path = "전력에너지/전기설비"
+sub_industry = "Electrical Components & Equipment"
+
+[[sector]]
+path = "전자부품"
+prefix = "Information Technology > Hardware & Equipment > Electronic Components"
+
+[[sector]]
+path = "조선"
+sub_industry = "Shipbuilding"
+
+[[sector]]
+path = "종이"
+prefix = "Materials > Materials > Containers & Paper"
+
+[[sector]]
+path = "통신/이동통신사"
+prefix = "Communication Services > Telecommunication > Telecom Services"
+
+[[sector]]
+path = "통신/이동통신사/알뜰폰"
+sub_industry = "Wireless Telecom"
+
+[[sector]]
+path = "통신/통신장비"
+sub_industry = "Networking Equipment"
+
+[[sector]]
+path = "화장품"
+sub_industry = "Personal Care & Cosmetics"
+
+[[sector]]
+path = "화학"
+prefix = "Materials > Materials > Chemicals"
+
+[[sector]]
+path = ["IT", "IT/양자컴퓨터", "IT/인공지능", "IT/인터넷", "IT/클라우드", "가스에너지", "가전제품", "건설",
+        "건설/건설자재/목재", "건설/부동산신탁", "게임", "게임/게임플랫폼", "경영지원", "교육/교육장비",
+        "교육/교육출판", "금융/신용평가", "금융/암호화폐", "기계", "기계/로봇", "농업",
+        "바이오/바이오서비스", "반도체/반도체부품소재/반도체 전공정 소재", "배터리", "배터리/폐배터리재활용",
+        "생활용품", "생활용품/마스크", "수자원", "엔터테인먼트/방송/방송콘텐츠장비", "엔터테인먼트/캐릭터",
+        "여가생활", "운송/드론", "원유", "원유/윤활유", "원유/주유소", "유통", "음식료", "음식료/대마초",
+        "음식료/식품첨가물", "음식료/음료/커피", "의료/제약/일반의약품", "자동차",
+        "자동차/전기차/전기차충전소", "전력에너지", "전력에너지/신재생에너지",
+        "전력에너지/신재생에너지/태양광에너지", "전력에너지/원자력발전", "전력에너지/화력발전", "지주사",
+        "탄소저감", "통신"]
