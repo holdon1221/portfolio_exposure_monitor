@@ -141,7 +141,7 @@ def test_collector_sic_refresh_keeps_rows_on_transient_failure(tmp_path, monkeyp
     conn = connect(tmp_path / "t.db")
     migrate(conn)
     companies = {"0": {"cik_str": 1, "ticker": "AAA", "title": "x"}}
-    stub = SimpleNamespace(conn=conn, taxonomy=TAX, clock=lambda: NOW, sync_share_classes=lambda now: None,
+    stub = SimpleNamespace(conn=conn, taxonomy=TAX, clock=lambda: NOW, sync_share_classes=lambda *a: None,
                            sec=SecClient(AGENT, transport=sec_transport([], companies, "3841")))
     asyncio.run(Collector.refresh_sic(stub, ({}, {A: "not_in_toss_sectors"}, {})))
     assert repo.classifications_at(conn, NOW, NOW)[("stock", "US", "AAA")]["industry"] == "Medical Devices"
@@ -162,7 +162,7 @@ def test_collector_sic_rows_are_recorded_at_write_time(tmp_path, monkeypatch):
     migrate(conn)
     companies = {"0": {"cik_str": 1, "ticker": "AAA", "title": "x"}}
     written = NOW + timedelta(minutes=2)
-    stub = SimpleNamespace(conn=conn, taxonomy=TAX, clock=lambda: written, sync_share_classes=lambda now: None,
+    stub = SimpleNamespace(conn=conn, taxonomy=TAX, clock=lambda: written, sync_share_classes=lambda *a: None,
                            sec=SecClient(AGENT, transport=sec_transport([], companies, "2836")))
     asyncio.run(Collector.refresh_sic(stub, ({}, {A: "not_in_toss_sectors"}, {})))
     assert ("stock", "US", "AAA") not in repo.classifications_at(conn, written, NOW + timedelta(minutes=1))
@@ -176,7 +176,7 @@ def test_failed_sic_refresh_drops_rows_whose_toss_situation_changed(tmp_path, mo
     conn = connect(tmp_path / "t.db")
     migrate(conn)
     companies = {"0": {"cik_str": 1, "ticker": "AAA", "title": "x"}}
-    stub = SimpleNamespace(conn=conn, taxonomy=TAX, clock=lambda: NOW, sync_share_classes=lambda now: None,
+    stub = SimpleNamespace(conn=conn, taxonomy=TAX, clock=lambda: NOW, sync_share_classes=lambda *a: None,
                            sec=SecClient(AGENT, transport=sec_transport([], companies, "2836")))
     asyncio.run(Collector.refresh_sic(stub, ({}, {A: "not_in_toss_sectors"}, {})))
     later = NOW + timedelta(days=1)

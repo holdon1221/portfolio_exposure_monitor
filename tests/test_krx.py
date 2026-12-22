@@ -10,11 +10,12 @@ from portfolio_monitor.adapters.common import ParseError
 from portfolio_monitor.adapters.kiwoom import KiwoomAdapter
 from portfolio_monitor.adapters.toss import TossAdapter
 from portfolio_monitor.classification.krx import krx_rows, load_krx_mapping
-from portfolio_monitor.classification.resolver import classifier_at, load_toss_mapping, share_class_rows, sync_toss, \
+from portfolio_monitor.classification.resolver import classifier_at, equity_row, load_toss_mapping, share_class_rows, sync_toss, \
     toss_rows, toss_targets
 from portfolio_monitor.classification.taxonomy import TaxonomyError, load_taxonomy
 from portfolio_monitor.collector import Collector
 from portfolio_monitor.config import AccountConfig, Settings
+from portfolio_monitor.etf.sec import SecError
 from portfolio_monitor.market.book import QuoteBook
 from portfolio_monitor.market.feeds import toss_listings
 from portfolio_monitor.models import AccountFetch, CashQuality, FetchStatus, InstrumentKey as K, NavQuality, Position
@@ -298,23 +299,70 @@ def test_reusing_lists_does_not_close_an_outage_warning(tmp_path):
         assert alert not in h.alerts()
 
 
-def test_preferred_share_follows_a_common_share_classified_by_sic_in_the_same_refresh(tmp_path, monkeypatch):
+class Sec:
+    def __init__(self):
+        self.down = False
+
+    async def cik_for(self, symbol):
+        if self.down:
+            raise SecError("down")
+        return "0000000001" if symbol == "TWOC" else None
+
+    async def sic_for(self, cik):
+        return "1311"
+
+
+@pytest.fixture
+def us_pair(tmp_path, monkeypatch):
     monkeypatch.setenv("PEM_SEC_USER_AGENT", "Example Monitor ops@example.invalid")
-
-    class Sec:
-        async def cik_for(self, symbol):
-            return "0000000001" if symbol == "TWOC" else None
-
-        async def sic_for(self, cik):
-            return "1311"
     monkeypatch.setitem(globals(), "EXTRA_US", [listing("TWOC", "US2222221046"),
                                                 listing("TWOC-P", "US2222222036", common=False)])
     h = Harness(tmp_path, upname(k900010="전기/전자"))
     h.collector.sec = Sec()
-    preferred = K("stock", "US", "TWOC-P")
+    return h, K("stock", "US", "TWOC-P"), K("stock", "US", "TWOC")
+
+
+def test_preferred_share_follows_a_common_share_classified_by_sic_in_the_same_refresh(us_pair):
+    h, preferred, common = us_pair
     h.hold(preferred)
     h.tick()
-    assert h.classify(preferred).industry == h.classify(K("stock", "US", "TWOC")).industry == "Oil, Gas & Fuels"
+    assert h.classify(preferred).industry == h.classify(common).industry == "Oil, Gas & Fuels"
+
+
+@pytest.mark.parametrize("outage", ["sectors", "sec", "agent"])
+def test_own_class_of_a_preferred_share_is_kept_until_the_common_share_is_settled(us_pair, monkeypatch, outage):
+    h, preferred, common = us_pair
+    row = equity_row(TAX, "Energy", "sec_sic", NOW, D("0.6"), {"sic": "1311"})
+    sync_toss(h.conn, {preferred: row}, {}, NOW, TAX.version, source="sec_sic")
+    h.hold(preferred)
+    if outage == "sectors":
+        h.down = {"/api/v1/sectors"}
+    elif outage == "sec":
+        h.collector.sec.down = True
+    else:
+        monkeypatch.delenv("PEM_SEC_USER_AGENT")
+    h.tick()
+    assert h.classify(common) is None and h.classify(preferred).sector == "Energy"
+    h.down = set()
+    h.collector.sec.down = False
+    monkeypatch.setenv("PEM_SEC_USER_AGENT", "Example Monitor ops@example.invalid")
+    h.tick(days=1)
+    assert h.classify(preferred).industry == h.classify(common).industry == "Oil, Gas & Fuels"
+    assert repo.latest_by_source(h.conn, "sec_sic")[("stock", "US", "TWOC-P")]["asset_class"] == repo.REVOKED
+
+
+def test_failed_industry_list_is_retried_hourly_without_a_sector_crawl(tmp_path):
+    h = Harness(tmp_path, None)
+    h.hold(LATER)
+    h.tick()
+    assert h.classify(LATER).sector == "Information Technology"
+    h.calls.clear()
+    h.collector.adapters = {"k": kiwoom_adapter(upname(k900020="제약"))}
+    h.tick(minutes=30)
+    assert h.classify(LATER) is not None
+    h.tick(minutes=31)
+    assert h.classify(LATER) is None and "classification:krx" not in h.alerts()
+    assert not any("/sectors" in path or path.endswith("/stocks/all") for path in h.calls)
 
 
 def test_unlinked_share_drops_the_inherited_class(tmp_path, monkeypatch):
