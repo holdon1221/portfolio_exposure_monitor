@@ -436,8 +436,14 @@ def observe_changes(conn: sqlite3.Connection, now: datetime) -> None:
     funds = conn.execute("""SELECT DISTINCT v.etf_id, i.kind, i.venue, i.symbol, m.index_id FROM etf_versions v
                             JOIN instruments i ON i.instrument_id = v.etf_id
                             LEFT JOIN etf_metadata m ON m.instrument_id = v.etf_id""").fetchall()
-    seen = {json.loads(r["evidence"]).get("version_id") for r in
-            conn.execute("SELECT evidence FROM rebalance_observations WHERE kind = 'observed_change'")}
+    filing = {r["version_id"]: (r["etf_id"], r["as_of_date"]) for r in
+              conn.execute("SELECT version_id, etf_id, as_of_date FROM etf_versions")}
+    seen, recorded = set(), {}
+    for r in conn.execute("""SELECT evidence FROM rebalance_observations WHERE kind = 'observed_change'
+                             ORDER BY recorded_at, observation_id"""):
+        evidence = json.loads(r["evidence"])
+        seen.add(evidence.get("version_id"))
+        recorded[filing.get(evidence.get("version_id"))] = evidence.get("added"), evidence.get("removed")
     for fund in funds:
         rows = conn.execute(
             """SELECT * FROM etf_versions WHERE etf_id = ? AND completeness = 'complete' AND recorded_at <= ?
@@ -451,14 +457,15 @@ def observe_changes(conn: sqlite3.Connection, now: datetime) -> None:
             if version["version_id"] in seen:
                 continue
             before, after = set(holdings_of(conn, previous)), set(holdings_of(conn, version))
-            if before == after:
+            change = sorted(after - before), sorted(before - after)
+            if before == after or recorded.get(filing[version["version_id"]]) == change:
                 continue
             with write_tx(conn):
                 event_id = _event_for(conn, subject, parse_iso(version["effective_at"]), now)
                 observed = max(parse_iso(version["retrieved_at"]), parse_iso(previous["retrieved_at"]))
                 _observe(conn, event_id, "observed_change", observed, now,
                          {"version_id": version["version_id"], "previous_version_id": previous["version_id"],
-                          "added": sorted(after - before), "removed": sorted(before - after)})
+                          "added": change[0], "removed": change[1]})
             seen.add(version["version_id"])
 
 
