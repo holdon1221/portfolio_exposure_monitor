@@ -15,13 +15,13 @@ MEDIA = ("Communication Services", "Media & Entertainment")
 AUTOS = ("Consumer Discretionary", "Automobiles")
 SECTORS = {
     ("Information Technology",): "IT|정보통신|테크놀로지",
-    SEMI: "반도체|비메모리반도체|메모리반도체|HBM반도체|DRAM반도체|낸드메모리반도체|CPU반도체|일본반도체|반도체칩메이커|반도체팹리스|"
+    SEMI: "반도체|비메모리반도체|메모리반도체|HBM반도체|DRAM반도체|낸드메모리반도체|CPU반도체|반도체칩메이커|반도체팹리스|"
           "반도체소부장|반도체전공정|반도체후공정|반도체장비",
     SOFTWARE: "소프트웨어|사이버보안",
     ("Health Care",): "헬스케어|바이오헬스케어",
     PHARMA: "바이오|바이오테크|바이오시밀러|신약|빅파마|비만치료제|제약",
     ("Health Care", "Health Care Equipment & Services", "Medical Devices"): "의료기기|의료기기소부장",
-    ("Financials",): "금융|금융지주|지주고배당",
+    ("Financials",): "금융|금융지주",
     ("Financials", "Banks"): "은행",
     ("Financials", "Insurance"): "보험",
     ("Financials", "Diversified Financials", "Capital Markets"): "증권",
@@ -56,7 +56,7 @@ THEMES = (
     "에너지화학|기후변화솔루션|탄소효율그린뉴딜|농업융복합산업|농업경제|희토류|전략자원생산기업|자원생산기업|글로벌인프라|"
     "천연가스인프라|인터넷|빅테크|테크|금융테크|플랫폼|e커머스|콘텐츠|컬처|저작권핵심기업|소비트렌드|"
     "명품|럭셔리|혁신기술|미래전략기술|BBIG|5G산업|디지털성장|뉴딜디지털플러스|컨슈머|컨슈머파워|"
-    "내수주|수출주|K수출핵심기업|지주회사|밸류체인"
+    "내수주|수출주|K수출핵심기업|지주회사|지주|밸류체인"
 )
 EQUITY_WORDS = (
     "고배당주|고배당|배당성장주|배당성장|배당증가성장주|배당가치|배당귀족|배당킹|배당퀄리티|배당저변동|배당주|배당|"
@@ -131,7 +131,7 @@ TOKEN = re.compile("|".join([f"(?P<{kind}_{n}>{p})" for n, (kind, p) in enumerat
                             + [f"(?P<literal>{_LITERAL})"]
                             + [f"(?P<{kind}_late{n}>{p})" for n, (kind, p) in enumerate(LATE_PATTERNS)]))
 MIX = re.compile(PATTERNS[0][1])
-NOT_PLAIN_EQUITY = re.compile("채(?!굴)|금리|통안|달러|엔화|원유|금현물|롱|숏|헤지|버퍼|인컴|우선증권|단기자금|GOLD|BOND|Bond")
+NOT_PLAIN_EQUITY = re.compile("채(?!굴)|금리|통안|달러|엔화|원유|금현물|롱|숏|헤지|버퍼|인컴|우선증권|단기자금|GOLD|BOND|Bond|코인|이더리움|가상자산")
 TRACKING = {"track", "country", "index"}
 FIXED = {"bond", "government", "corporate", "bond_detail", "term", "rating", "track", "country", "strategy", "shape"}
 CASH_WORDS = {"채권", "국채", "국공채", "미국", "일본", "달러", "엔화", "합성", "액티브", "플러스", "투자", "KIS", "H", "&", "(", ")",
@@ -196,13 +196,14 @@ def index_label(name: str) -> str | None:
 
 def _country(tokens: list, index: str | None) -> str | None:
     codes = {value for kind, _, value in tokens if kind == "country"}
+    codes |= {"US" for _, text, _ in tokens if text == "미국채"}
     codes |= {code for code, labels in INDEX_COUNTRIES.items() if index in labels.split("|")}
     return codes.pop() if len(codes) == 1 else None
 
 
 def _from_name(name: str, multiple: Decimal, tracked: str | None) -> NameFacts | None:
     core = name.partition(" ")[2].strip()
-    if not core or len(name) > MAX_NAME or ("인버스" in core) != (multiple < 0) \
+    if not core or ("인버스" in core) != (multiple < 0) \
             or ("레버리지" in core or "2X" in core) != (abs(multiple) > 1):
         return None
     if MIX.search(core):
@@ -255,6 +256,8 @@ def _from_name(name: str, multiple: Decimal, tracked: str | None) -> NameFacts |
 
 def classify_name(name: str, multiple: Decimal, tracked: str | None = None,
                   tax_exempt: bool = False) -> NameFacts | None:
+    if len(name) > MAX_NAME:
+        return None
     facts = _from_name(name, multiple, tracked)
     if not tax_exempt:
         return facts

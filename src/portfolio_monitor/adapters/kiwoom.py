@@ -225,10 +225,11 @@ class KiwoomAdapter:
             cursors.add(next_key)
         raise ParseError("too_many_pages")
 
-    async def fund_profile(self, symbol: str) -> tuple[str | None, bool]:
+    async def fund_profile(self, symbol: str) -> tuple[str | None, bool | None]:
         payload, _, _ = await self._tr("ka40002", {"stk_cd": symbol}, None)
-        index = payload.get("etfobjt_idex_nm")
-        return (index.strip()[:100] or None if isinstance(index, str) else None), payload.get("etftxon_type") == "비과세"
+        index, tax = (v.strip()[:100] if isinstance(v, str) else "" for v in
+                      (payload.get("etfobjt_idex_nm"), payload.get("etftxon_type")))
+        return index or None, tax == "비과세" if tax else None
 
     async def fetch(self, requested_at: datetime) -> AccountFetch:
         raws = []
