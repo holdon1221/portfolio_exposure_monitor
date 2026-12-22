@@ -7,8 +7,8 @@ import pytest
 
 from portfolio_monitor.classification.taxonomy import load_taxonomy
 from portfolio_monitor.etf.importer import main as etf_main
-from portfolio_monitor.etf.rebalance import AnnouncementError, evaluate, expand_rules, load_rules, maintain, \
-    nth_weekday, observe_changes, parse_announcement, record_announcement, rule_estimates, status_of
+from portfolio_monitor.etf.rebalance import AnnouncementError, constituent_change, evaluate, expand_rules, load_rules, \
+    maintain, nth_weekday, observe_changes, parse_announcement, record_announcement, rule_estimates, status_of
 from portfolio_monitor.etf.versions import Holding, Parsed, load_registry, store_version, sync_registry
 from portfolio_monitor.models import InstrumentKey as K, iso
 from portfolio_monitor.storage import repo
@@ -247,6 +247,45 @@ def test_only_constituents_count_as_observed_changes(conn):
     assert store(7, stock, other, future) == [replaced]
     renamed = Holding("US0000000003", "security", K("stock", "US", "BBB"), weight=D("0.9"))
     assert store(8, renamed, other, future) == [replaced, (["stock:US:BBB"], ["stock:US:AAA"])]
+
+
+def test_reparsed_filing_with_an_earlier_style_observation_records_nothing(conn):
+    def store(day, revision, *names):
+        rows = [Holding(n, "security", K("stock", "US", n), weight=D(1) / len(names)) for n in names]
+        rows.append(Holding(f"FUTURE#{day}", "derivative", None, notional=D(1), market_value=D(0)))
+        at = datetime(2027, 1, 20, day, tzinfo=timezone.utc)
+        return store_version(conn, FUND, Parsed(date(2027, 1, day), "issuer_full", rows, D(1000), effective_at=at,
+                                                parser_revision=revision), None, at, [], at)[0]
+    first, second = store(4, "r1", "AAA", "BBB"), store(5, "r1", "AAA", "CCC")
+    at = datetime(2027, 2, 1, tzinfo=timezone.utc)
+    observe_changes(conn, at)
+    old = {"version_id": second, "previous_version_id": first, "added": ["stock:US:CCC", "unresolved:FUTURE#5"],
+           "removed": ["stock:US:BBB", "unresolved:FUTURE#4"]}
+    event = conn.execute("SELECT event_id FROM rebalance_observations WHERE kind = 'observed_change'").fetchone()[0]
+    conn.execute("""INSERT INTO rebalance_observations (event_id, observed_at, recorded_at, kind, evidence)
+                    VALUES (?, ?, ?, 'observed_change', ?)""", (event, iso(at), iso(at), json.dumps(old)))
+    count = "SELECT COUNT(*) FROM rebalance_observations"
+    before = conn.execute(count).fetchone()[0]
+    store(4, "r2", "AAA", "BBB"), store(5, "r2", "AAA", "CCC")
+    observe_changes(conn, at)
+    assert conn.execute(count).fetchone()[0] == before
+
+
+@pytest.mark.parametrize("before, after, expected", [
+    ([("1", "AAA")], [("1", "CCC")], (["stock:US:CCC"], ["stock:US:AAA"])),
+    ([("US0000000001", "OLD")], [("US0000000001", "NEW")], ([], [])),
+    ([("US0000000001", None)], [("US0000000001~2", "AAA")], ([], [])),
+    ([("LOAN CO#1", None)], [("LOAN CO#4", None), ("LOAN CO#9", None)], (["unresolved:LOAN CO (2)"], [])),
+])
+def test_constituents_are_matched_by_identifier_or_instrument(conn, before, after, expected):
+    ids = []
+    for day, rows in ((4, before), (5, after)):
+        holdings = [Holding(key, "security", K("stock", "US", symbol) if symbol else None, weight=D(1) / len(rows))
+                    for key, symbol in rows]
+        at = datetime(2027, 1, day, tzinfo=timezone.utc)
+        ids.append(store_version(conn, FUND, Parsed(date(2027, 1, day), "issuer_full", holdings, effective_at=at), None,
+                                 at, [], at)[0])
+    assert constituent_change(conn, *ids) == expected
 
 
 def test_collector_runs_maintenance_hourly(conn, tmp_path):
