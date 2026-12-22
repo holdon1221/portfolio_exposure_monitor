@@ -14,12 +14,11 @@ BOND_DETAIL = (r"미국|일본|아시아|대한민국|한국|달러|엔화|초�
                r"위클리|타겟|커버드콜|\d+개월이하|\d+~\d+년|\d+년|\d{2}-\d{2}|\d{1,2}월|[&()\s]|" + RATING)
 COMMODITY = r"KRX금현물|금현물|금은|골드|금|은|WTI원유|원유|천연가스|구리실물|구리|팔라듐|3대농산물|농산물|콩|옥수수"
 COMMODITY_DETAIL = r"액티브|Enhanced|[()\s]"
-ULTRA_SHORT = r"초단기|[1-3]개월이하|(?:KOFR|SOFR|CD)금리"
+ULTRA_SHORT = r"초단기|(?<!\d)[1-3]개월이하|(?:KOFR|SOFR|CD)금리"
 INDEXES = {
     "KOSPI 200": r"(?:코스피)?200", "KOSPI 100": r"코스피100", "KOSPI": r"코스피", "KOSDAQ 150": r"코스닥150",
     "KRX 300": r"KRX300", "S&P 500": r"미국S&P500", "NASDAQ 100": r"미국나스닥100", "CSI 300": r"(?:차이나|중국본토)CSI300",
     "KRX 100": r"KRX100", "Dow Jones Industrial Average": r"미국다우존스30", "Russell 2000": r"미국러셀2000",
-
     "Nikkei 225": r"일본(?:니케이|Nikkei)225", "EURO STOXX 50": r"유로스탁스50",
 }
 

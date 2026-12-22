@@ -61,6 +61,7 @@ def fresh_state(monkeypatch):
     ("SYN 머니마켓액티브", "1", ("Cash equivalents", "mmf")),
     ("SYN KOFR금리액티브(합성)", "1", ("Cash equivalents", "ultra_short_bond")),
     ("SYN 미국초단기(3개월이하)국채", "1", ("Cash equivalents", "ultra_short_bond")),
+    ("SYN 미국국채(13개월이하)", "1", ("Fixed Income", None)),
     ("SYN 초단기국채레버리지", "2", ("Fixed Income", None)),
     ("SYN 골드선물인버스(H)", "-1", ("Commodities", None)),
     ("SYN 3대농산물선물(H)", "1", ("Commodities", None)),
