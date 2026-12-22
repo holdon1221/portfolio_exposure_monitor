@@ -5,7 +5,7 @@ from datetime import timedelta
 
 import pytest
 
-from portfolio_monitor.adapters.common import ParseError, ProviderError
+from portfolio_monitor.adapters.common import AuthError, ParseError, ProviderError, RateLimitError
 from portfolio_monitor.classification.krx import load_krx_mapping
 from portfolio_monitor.classification.ksic import DISAGREES, ksic_paths, ksic_rows, load_ksic_mapping
 from portfolio_monitor.classification.resolver import equity_row
@@ -72,7 +72,7 @@ def test_ksic_mapping_is_validated(tmp_path, entry):
 class Dart:
     def __init__(self, codes, listed=("900010", "900020")):
         self.codes, self.listed, self.calls, self.error = codes, {s: f"corp{s}" for s in listed}, [], None
-        self.broken = None
+        self.broken = {}
 
     async def corp_codes(self):
         self.calls.append("corp_codes")
@@ -82,8 +82,8 @@ class Dart:
 
     async def industry(self, corp, symbol):
         self.calls.append(symbol)
-        if self.error or symbol == self.broken:
-            raise self.error or ProviderError("opendart_100")
+        if error := self.error or self.broken.get(symbol):
+            raise error
         return self.codes.get(symbol) if corp == self.listed.get(symbol) else None
 
 
@@ -161,13 +161,87 @@ def test_any_failure_stops_the_round_for_an_hour(tmp_path, error):
 
 def test_one_failing_company_does_not_hold_back_the_others(tmp_path):
     dart = Dart({"900020": "20119"})
-    dart.broken = "900010"
+    dart.broken = {"900010": ProviderError("opendart_100")}
     h = DartHarness(tmp_path, dart)
     h.hold(A, LATER)
     h.tick()
-    assert dart.calls == ["corp_codes", "900010"]
+    assert dart.calls == ["corp_codes", "900010", "900020"]
+    h.tick(minutes=30)
+    assert len(dart.calls) == 3 and "classification:opendart" in h.alerts()
+    h.tick(minutes=30)
+    assert dart.calls[3:] == ["900010"] and "classification:opendart" in h.alerts()
+    h.hold(LATER)
+    h.tick(minutes=1)
+    assert len(dart.calls) == 4 and "classification:opendart" not in h.alerts()
+
+
+@pytest.mark.parametrize("error", [ProviderError("opendart_800"), RateLimitError("opendart_020"),
+                                   AuthError("opendart_901"), ParseError("invalid_json"), RuntimeError()])
+@pytest.mark.parametrize("broken", [1, 4])
+def test_companies_that_recover_are_asked_although_others_keep_failing(tmp_path, error, broken):
+    symbols = [f"9100{n}0" for n in range(1, 7)]
+    dart = Dart(dict.fromkeys(symbols, "26110"), symbols)
+    h = DartHarness(tmp_path, dart, upname(**{f"k{s}": "전기/전자" for s in symbols}))
+    h.hold(*(K("stock", "XKRX", s) for s in symbols))
+    dart.broken = dict.fromkeys(symbols, error)
+    for _ in range(3):
+        h.tick(hours=1)
+    assert not h.collector.dart_codes
+    dart.broken = dict.fromkeys(symbols[:broken], error)
+    for _ in range(broken + 1):
+        before = len(dart.calls)
+        h.tick(hours=1)
+        h.tick(minutes=1)
+        assert len(set(dart.calls[before:])) == len(dart.calls[before:])
+    assert {k.symbol for k in h.collector.dart_codes} == set(symbols[broken:])
+    assert "classification:opendart" in h.alerts()
+    dart.broken = {}
     h.tick(hours=1)
-    assert dart.calls == ["corp_codes", "900010", "900020", "900010"]
+    h.tick(hours=1)
+    assert len(h.collector.dart_codes) == 6 and "classification:opendart" not in h.alerts()
+
+
+def test_an_outage_stops_the_round_after_three_failures(tmp_path):
+    symbols = [f"9100{n}0" for n in range(1, 7)]
+    dart = Dart({}, symbols)
+    dart.broken = dict.fromkeys(symbols, ProviderError("opendart_800"))
+    h = DartHarness(tmp_path, dart)
+    h.hold(*(K("stock", "XKRX", s) for s in symbols))
+    for _ in range(30):
+        h.tick(minutes=1)
+    assert dart.calls == ["corp_codes", *symbols[:3]]
+    h.tick(minutes=31)
+    assert dart.calls[4:] == symbols[3:]
+
+
+def test_an_outage_pauses_companies_that_are_due_at_different_times(tmp_path):
+    symbols = [f"9100{n}0" for n in range(10)]
+    dart = Dart(dict.fromkeys(symbols, "26110"), symbols)
+    h = DartHarness(tmp_path, dart)
+    for n in range(len(symbols)):
+        h.hold(*(K("stock", "XKRX", s) for s in symbols[:n + 1]))
+        h.tick(minutes=5)
+    dart.error, outage = ProviderError("opendart_800"), len(dart.calls)
+    h.tick(days=6, hours=23)
+    for _ in range(36):
+        h.tick(minutes=10)
+    assert 0 < len(dart.calls) - outage <= 3 * 6
+    dart.error = None
+    for _ in range(12):
+        h.tick(minutes=10)
+    assert not h.collector.dart_failed and "classification:opendart" not in h.alerts()
+
+
+def test_one_failing_company_never_pauses_a_new_holding(tmp_path):
+    dart = Dart({"900020": "20119"})
+    dart.broken = {"900010": ProviderError("opendart_800")}
+    h = DartHarness(tmp_path, dart)
+    h.hold(A)
+    for _ in range(6):
+        h.tick(hours=1)
+    h.hold(A, LATER)
+    h.tick(minutes=1)
+    assert dart.calls[-1] == "900020"
 
 
 def test_code_never_withdraws_a_class_that_only_krx_gives(tmp_path):
