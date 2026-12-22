@@ -270,7 +270,8 @@ def recent_price_batches(conn: sqlite3.Connection, since: datetime) -> list[dict
 
 
 CLASSIFICATION_PRECEDENCE = {"override": 0, "sec": 1, "krx": 1, "toss_listing": 1, "share_class": 1,
-                             "issuer": 2, "toss": 2, "sec_sic": 3, "krx_industry": 3, "toss_common": 4}
+                             "issuer": 2, "toss": 2, "sec_sic": 3, "krx_industry": 3, "opendart": 3,
+                             "toss_common": 4}
 REVOKED = "Revoked"
 CLASSIFICATION_FIELDS = ("taxonomy_version", "asset_class", "sector", "industry_group", "industry", "sub_industry",
                          "entity")

@@ -19,13 +19,15 @@ from pathlib import Path
 import httpx
 
 from portfolio_monitor.adapters import build_adapter, check_distinct_credentials
-from portfolio_monitor.adapters.common import AuthError, ProviderError, RateLimitError, guarded_fetch
+from portfolio_monitor.adapters.common import AuthError, ParseError, ProviderError, RateLimitError, guarded_fetch
 from portfolio_monitor.adapters.kiwoom import KiwoomAdapter
 from portfolio_monitor.adapters.toss import TossAdapter
 from portfolio_monitor.classification.products import ProductLookup, load_products_text, record_products
 from portfolio_monitor.classification.resolver import load_overrides, load_toss_mapping, sync_overrides, sync_toss, \
     common_rows, share_class_rows, sync_listing_funds, toss_rows, toss_targets
 from portfolio_monitor.classification.krx import DISAGREES, SOURCE as KRX, krx_rows, load_krx_mapping
+from portfolio_monitor.classification.ksic import DISAGREES as KSIC_DISAGREES, SOURCE as DART, ksic_rows, \
+    load_ksic_mapping, row_target
 from portfolio_monitor.classification.sic import load_sic_mapping, sic_rows
 from portfolio_monitor.classification.taxonomy import load_taxonomy
 from portfolio_monitor.etf.rebalance import load_rules, maintain as maintain_rebalance
@@ -36,6 +38,7 @@ from portfolio_monitor.config import AccountConfig, ConfigError, Settings, load_
 from portfolio_monitor.market.book import QuoteBook, ReplayRequired
 from portfolio_monitor.market.feeds import PublicFeeds, toss_fund_info, toss_listings, toss_prices, toss_sectors, \
     toss_sessions, toss_usd_krw
+from portfolio_monitor.market.opendart import OpenDartClient, load_key
 from portfolio_monitor.models import AccountFetch, FetchStatus, InstrumentKey, iso, minute_floor, parse_iso, utc_now
 from portfolio_monitor.snapshot import compute_snapshot, describe, write_snapshot
 from portfolio_monitor.storage import repo
@@ -54,6 +57,7 @@ REPLICA_INTERVAL = timedelta(seconds=60)
 SECTOR_INTERVAL = timedelta(hours=24)
 SECTOR_RETRY = timedelta(hours=1)
 FUND_RETRY = timedelta(minutes=5)
+DART_INTERVAL = timedelta(days=7)
 log = logging.getLogger("portfolio_monitor.collector")
 
 
@@ -88,7 +92,7 @@ def sec_agent() -> str | None:
 class Collector:
     def __init__(self, settings: Settings, conn, adapters: dict, toss_market: TossAdapter | None,
                  feeds: PublicFeeds | None, book: QuoteBook, compose=None,
-                 clock: Callable[[], datetime] = utc_now, sleep=asyncio.sleep):
+                 clock: Callable[[], datetime] = utc_now, sleep=asyncio.sleep, dart: OpenDartClient | None = None):
         self.settings, self.conn, self.adapters = settings, conn, adapters
         self.accounts = [a for a in settings.accounts if a.enabled]
         self.toss_market, self.feeds, self.book, self.compose = toss_market, feeds, book, compose
@@ -107,6 +111,14 @@ class Collector:
         self.industries_failed_at: datetime | None = None
         self.commons: dict[InstrumentKey, InstrumentKey] | None = None
         self.sectors_task: asyncio.Task | None = None
+        self.dart = dart
+        self.dart_task: asyncio.Task | None = None
+        self.dart_failed_at: datetime | None = None
+        self.dart_at: dict[InstrumentKey, datetime] = {}
+        self.dart_codes: dict[InstrumentKey, tuple[str, str] | None] = {}
+        self.dart_changed = False
+        self.corp_codes: dict[str, str] = {}
+        self.corp_codes_at: datetime | None = None
         self.funds_at: dict[InstrumentKey, datetime] = {}
         self.unprofiled: set[InstrumentKey] = set()
         self.sec_at: datetime | None = None
@@ -212,9 +224,16 @@ class Collector:
                 self.sectors_at = now
                 self.sectors_task = asyncio.create_task(self.refresh_sectors())
             elif self.listings and self.sectors and (
-                    unseen - self.sectors_reused
+                    unseen - self.sectors_reused or self.dart_changed
                     or self.industries_failed_at is not None and now - self.industries_failed_at >= SECTOR_RETRY):
                 self.sectors_task = asyncio.create_task(self.refresh_sectors(reuse=True))
+        if self.dart is not None and (self.commons is not None or self.toss_market is None) \
+                and (self.dart_task is None or self.dart_task.done()) \
+                and (self.dart_failed_at is None or now - self.dart_failed_at >= SECTOR_RETRY):
+            if due_codes := self.due_industry_codes(now):
+                self.dart_task = asyncio.create_task(self.refresh_industry_codes(due_codes))
+            else:
+                repo.resolve_alert(self.conn, "classification:opendart", now)
         if self.rebalance_at is None or now - self.rebalance_at >= CALENDAR_INTERVAL:
             try:
                 maintain_rebalance(self.conn, self.rules, self.clock())
@@ -247,6 +266,60 @@ class Collector:
             self.industries_failed_at = self.clock()
             repo.raise_alert(self.conn, "classification:krx", "warning",
                              f"KRX industry refresh failed ({getattr(exc, 'code', type(exc).__name__)})", self.clock())
+
+    def due_industry_codes(self, now: datetime) -> list[InstrumentKey]:
+        rows, commons = repo.classifications_at(self.conn, now, now), self.commons or {}
+        stocks = {commons.get(k, k) for k in self.held(now) if k.kind == "stock" and k.venue == "XKRX"
+                  and not rows.get((k.kind, k.venue, k.symbol), {}).get("fund")}
+        due = [k for k in stocks if k not in self.dart_at or now - self.dart_at[k] >= DART_INTERVAL]
+        return sorted(due, key=lambda k: (k in self.dart_at, k.symbol))
+
+    def industry_codes(self, keys) -> dict[InstrumentKey, tuple[str, str]]:
+        stored = repo.latest_by_source(self.conn, DART)
+        out = {}
+        for key in keys:
+            row = stored.get((key.kind, key.venue, key.symbol))
+            evidence = json.loads(row["evidence"]) if row else {}
+            known = (evidence["ksic"], evidence["corp_code"]) if "ksic" in evidence else None
+            if code := self.dart_codes.get(key, known):
+                out[key] = code
+        return out
+
+    async def corp_code(self, symbol: str) -> str | None:
+        now = self.clock()
+        if symbol not in self.corp_codes and (self.corp_codes_at is None
+                                              or now - self.corp_codes_at >= SECTOR_INTERVAL):
+            try:
+                self.corp_codes = await self.dart.corp_codes()
+            except ParseError as exc:
+                raise ProviderError(exc.code) from None
+            self.corp_codes_at = now
+        return self.corp_codes.get(symbol)
+
+    async def refresh_industry_codes(self, keys: list[InstrumentKey]) -> None:
+        known, failure = self.industry_codes(keys), None
+        for key in keys:
+            stored = known.get(key, (None, None))[1]
+            try:
+                corp = stored or await self.corp_code(key.symbol)
+                code = await self.dart.industry(corp, key.symbol) if corp else None
+                if code is None and stored and (corp := await self.corp_code(key.symbol)) not in (None, stored):
+                    code = await self.dart.industry(corp, key.symbol)
+            except (ProviderError, PermissionError, ValueError) as exc:
+                failure = exc
+                if isinstance(exc, ParseError):
+                    continue
+                break
+            self.dart_at[key] = self.clock()
+            self.dart_codes[key] = (code, corp) if code else None
+            self.dart_changed |= self.dart_codes[key] != known.get(key)
+        if failure is None:
+            self.dart_failed_at = None
+            repo.resolve_alert(self.conn, "classification:opendart", self.clock())
+        else:
+            self.dart_failed_at = self.clock()
+            repo.raise_alert(self.conn, "classification:opendart", "warning", "OpenDART industry lookup failed "
+                             f"({getattr(failure, 'code', type(failure).__name__)})", self.clock())
 
     async def fund_details(self, keys: list[InstrumentKey]) -> tuple[dict, dict]:
         info, profiles = await toss_fund_info(self.toss_market, keys), {}
@@ -288,7 +361,7 @@ class Collector:
             repo.resolve_alert(self.conn, "funds:kiwoom", self.clock())
 
     async def refresh_sectors(self, reuse: bool = False) -> None:
-        toss, seen, complete = None, set(self.held(self.clock())), True
+        toss, seen, complete, self.dart_changed = None, set(self.held(self.clock())), True, False
         if self.toss_market is not None:
             try:
                 listings, info, profiles = {}, {}, {}
@@ -337,9 +410,21 @@ class Collector:
                 rows = {k: r for k, r in rows.items() if k not in vetoed}
                 problems |= dict.fromkeys(vetoed, DISAGREES)
                 candidates |= {k: {t} for k, t in vetoed.items()}
-                closed = {k: problems.get(k, "toss_classified") for k in industries if k not in krx}
+                codes = self.industry_codes(ordered)
                 names = {k: {KRX: n} for k, found in industries.items() if (n := next(filter(known.get, found), None))}
-                toss = rows, problems, candidates, krx, closed, names
+                allowed = {k: known[name[KRX]] for k, name in names.items()}
+                dart, refused = ksic_rows(self.taxonomy, rows, candidates, krx, allowed, codes,
+                                          load_ksic_mapping(self.taxonomy), now)
+                for key in dart.keys() | refused:
+                    if row := rows.pop(key, None):
+                        candidates[key] = {row_target(row)}
+                        problems[key] = KSIC_DISAGREES if key in refused else "opendart_classified"
+                    krx.pop(key, None)
+                closed = {k: problems.get(k, "toss_classified") for k in industries if k not in krx}
+                stored = {InstrumentKey(*ident) for ident in repo.latest_by_source(self.conn, DART)} & set(ordered)
+                unsettled = {k: problems.get(k, "toss_classified") for k in codes.keys() | stored if k not in dart}
+                toss = rows, problems, candidates, (KRX, krx, closed, names), (DART, dart, unsettled, {
+                    k: {"ksic": code, "corp_code": corp} for k, (code, corp) in codes.items()})
             except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError, sqlite3.Error) as exc:
                 complete = False
                 repo.raise_alert(self.conn, "classification:toss", "warning",
@@ -397,7 +482,7 @@ class Collector:
         linked = {k: self.commons[k] for k in known | set(self.held(now)) if k in self.commons}
         rows, problems = share_class_rows(self.taxonomy, linked, repo.classifications_at(self.conn, now, now), now)
         replaced = dict.fromkeys((k for k, common in linked.items() if k in rows or settled(common)), "share_class")
-        for source in ("toss", "toss_common", KRX, "sec_sic"):
+        for source in ("toss", "toss_common", KRX, DART, "sec_sic"):
             sync_toss(self.conn, {}, replaced, now, self.taxonomy.version, source=source, enqueue=False, tx=False)
         sync_toss(self.conn, rows, problems, now, self.taxonomy.version, source="share_class", tx=False,
                   evidence={k: {"common_share": common.symbol} for k, common in linked.items()})
@@ -438,9 +523,9 @@ class Collector:
                     closed = {k: r for k, r in (toss[1] | resolved).items() if k not in common}
                     sync_toss(self.conn, common, closed, written,
                               self.taxonomy.version, source="toss_common", enqueue=False, tx=False)
-                    krx, closed, names = toss[3:] or ({}, {}, {})
-                    sync_toss(self.conn, krx, closed, written, self.taxonomy.version, source=KRX, enqueue=False,
-                              tx=False, evidence=names)
+                    for source, found, closed, known in toss[3:]:
+                        sync_toss(self.conn, found, closed, written, self.taxonomy.version, source=source,
+                                  enqueue=False, tx=False, evidence=known)
                 stored = repo.latest_by_source(self.conn, "sec_sic")
                 known = dict(codes)
                 for k in unavailable:
@@ -662,7 +747,14 @@ async def serve(config: Path) -> None:
     book = QuoteBook()
     book.warm(conn, now - WARM_WINDOW)
     book.trim(now - BOOK_WINDOW)
-    collector = Collector(settings, conn, adapters, toss_market, PublicFeeds(), book)
+    dart = None
+    try:
+        key = load_key(secrets)
+        dart = OpenDartClient(key) if key else None
+        repo.resolve_alert(conn, "opendart:key", now)
+    except ConfigError as exc:
+        repo.raise_alert(conn, "opendart:key", "warning", f"OpenDART is off: {exc}", now)
+    collector = Collector(settings, conn, adapters, toss_market, PublicFeeds(), book, dart=dart)
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, lambda: setattr(collector, "stopping", True))
@@ -674,6 +766,10 @@ async def serve(config: Path) -> None:
         for adapter in adapters.values():
             await adapter.aclose()
         await collector.feeds.aclose()
+        if dart is not None:
+            if collector.dart_task is not None:
+                collector.dart_task.cancel()
+            await dart.aclose()
         conn.close()
         lock.close()
 
