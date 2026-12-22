@@ -2,6 +2,7 @@ import asyncio
 import json
 import shutil
 import subprocess
+import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal as D
 from pathlib import Path
@@ -22,6 +23,7 @@ from portfolio_monitor.classification.resolver import classifier_at, sync_listin
 from portfolio_monitor.classification.taxonomy import load_taxonomy
 from portfolio_monitor.collector import Collector
 from portfolio_monitor.config import AccountConfig, Settings
+from portfolio_monitor.exposure.aggregate import aggregate
 from portfolio_monitor.exposure.lookthrough import Component, Composition, expand
 from portfolio_monitor.market.book import QuoteBook
 from portfolio_monitor.market.feeds import Batch, Entry, toss_fund_info
@@ -36,7 +38,7 @@ TOSS = AccountConfig(id="55555555-5555-4555-8555-555555555555", provider="toss",
 KIWOOM = AccountConfig(id="77777777-7777-4777-8777-777777777777", provider="kiwoom", type="general", label="K",
                        secret="k", nav_confirmed=True)
 INVERSE, MIXED, STOCK, LATE = (K("stock", "XKRX", s) for s in ("900001", "900002", "900003", "900004"))
-FUNDS = {"900001": ("SYN 국채선물10년인버스", "-1"), "900002": ("SYN 테마채권혼합50", "1"),
+FUNDS = {"900001": ("SYN 국채선물5년인버스", "-1"), "900002": ("SYN 테마채권혼합50", "1"),
          "900004": ("SYN 국고채30년액티브", "1")}
 WEB = Path(__file__).resolve().parents[1] / "src/portfolio_monitor/web"
 
@@ -50,11 +52,16 @@ def fresh_state(monkeypatch):
 
 
 @pytest.mark.parametrize("name,multiple,expected", [
-    ("SYN 국채선물10년인버스", "-1", ("Fixed Income", None)),
+    ("SYN 국채선물5년인버스", "-1", ("Fixed Income", None)),
     ("SYN 국채선물10년", "1", ("Fixed Income", None)),
     ("SYN 국채30년레버리지(합성)", "2", ("Fixed Income", None)),
     ("SYN 28-12 회사채(AA-이상)액티브", "1", ("Fixed Income", None)),
     ("SYN 미국30년국채커버드콜(합성)", "1", ("Fixed Income", None)),
+    ("SYN CD1년금리액티브(합성)", "1", ("Fixed Income", None)),
+    ("SYN 머니마켓액티브", "1", ("Cash equivalents", "mmf")),
+    ("SYN KOFR금리액티브(합성)", "1", ("Cash equivalents", "ultra_short_bond")),
+    ("SYN 미국초단기(3개월이하)국채", "1", ("Cash equivalents", "ultra_short_bond")),
+    ("SYN 초단기국채레버리지", "2", ("Fixed Income", None)),
     ("SYN 골드선물인버스(H)", "-1", ("Commodities", None)),
     ("SYN 3대농산물선물(H)", "1", ("Commodities", None)),
     ("SYN 200선물인버스2X", "-2", ("Index", "KOSPI 200")),
@@ -71,14 +78,20 @@ def fresh_state(monkeypatch):
     ("SYN 반도체", "1", None),
     ("SYN 선물(H)", "1", None),
     ("국채선물10년인버스", "-1", None),
-    ("SYN 국채선물10년인버스", "1", None),
+    ("SYN 국채선물5년인버스", "1", None),
     ("SYN 국채선물10년", "-1", None),
     ("SYN 국채30년레버리지", "1", None),
     ("SYN 국채선물10년", "2", None),
-    ("SYN 국채선물10년인버스", None, None),
 ])
 def test_names_are_classified_only_when_every_token_and_the_factor_agree(name, multiple, expected):
-    assert classify_name(name, None if multiple is None else D(multiple)) == expected
+    assert classify_name(name, D(multiple)) == expected
+
+
+def test_name_matching_is_linear_on_overlapping_tokens():
+    started = time.monotonic()
+    for core in ("채권" + "A" * 400, "금은" * 400, "국채" * 400 + "3" * 400):
+        assert classify_name(f"SYN {core}x", D(1)) is None
+    assert time.monotonic() - started < 1
 
 
 def ok(result):
@@ -173,7 +186,7 @@ def test_inverse_bond_futures_etf_from_broker_responses_to_api_and_labels(env):
     collect(collector)
     asyncio.run(collector.refresh_sectors())
     evidence = json.loads(listing_row(conn, INVERSE, clock())["evidence"])
-    assert evidence == {"listing": "ETF", "name": "SYN 국채선물10년인버스", "multiple": "-1"}
+    assert evidence == {"listing": "ETF", "name": "SYN 국채선물5년인버스", "multiple": "-1"}
     clock.now = M + timedelta(seconds=50)
     assert collector.snapshot(M, "timely", clock.now)
     assert conn.execute("SELECT COUNT(*) FROM snapshot_inputs WHERE input_kind = 'classification'").fetchone()[0] == 1
@@ -210,7 +223,7 @@ def test_mixed_etf_stays_unknown_data_and_stock_keeps_its_sector(env):
 
 
 def fund(name, multiple, key=INVERSE, conn=None, now=M):
-    sync_listing_funds(conn, TAX, {key}, {key: True}, now, {key: (name, multiple and D(multiple))})
+    sync_listing_funds(conn, TAX, {key}, {key: True}, now, {key: (name, D(multiple))})
     return classifier_at(conn, now, now)
 
 
@@ -249,20 +262,23 @@ def test_multiple_is_applied_once_and_never_on_top_of_holdings_or_a_product(conn
 
 def test_us_listed_funds_use_the_factor_but_not_korean_name_rules(conn):
     key = K("stock", "US", "ZZZ")
-    classify = fund("SYN 국채선물10년인버스", "-1", key, conn)
+    classify = fund("SYN 국채선물5년인버스", "-1", key, conn)
     leaf = expand("a", key, D(100), "exact", classify, lambda k: None).leaves[0]
     assert (leaf.classification.asset_class, leaf.exposure) == ("Unknown data", -100)
 
 
 def test_metadata_outage_keeps_evidence_and_snapshots_replay_as_known(conn):
-    fund("SYN 국채선물10년인버스", "-1", conn=conn)
+    fund("SYN 국채선물5년인버스", "-1", conn=conn)
     later = M + timedelta(days=1)
     sync_listing_funds(conn, TAX, {INVERSE, MIXED}, {INVERSE: True, MIXED: True}, later, {})
     assert classifier_at(conn, later, later)(INVERSE).multiple == -1
     assert classifier_at(conn, later, later)(MIXED).multiple is None
-    fund("SYN 국채선물10년인버스", None, conn=conn, now=later)
+    rows = conn.execute("SELECT COUNT(*) FROM classifications").fetchone()[0]
+    fund("SYN 국채선물5년인버스", "-1.0", conn=conn, now=later)
+    assert conn.execute("SELECT COUNT(*) FROM classifications").fetchone()[0] == rows
+    fund("SYN 테마인버스", "-1", conn=conn, now=later)
     current, before = classifier_at(conn, later, later)(INVERSE), classifier_at(conn, M, M)(INVERSE)
-    assert (current.asset_class, current.multiple) == ("Equity", None)
+    assert (current.asset_class, current.multiple) == ("Equity", -1)
     assert (before.asset_class, before.multiple) == ("Fixed Income", -1)
 
 
@@ -310,6 +326,22 @@ def test_failed_refresh_is_retried_within_the_hour_window(env, path):
     assert conn.execute("SELECT COUNT(*) FROM alerts WHERE resolved_at IS NULL").fetchone()[0] == 0
 
 
+def test_fund_without_usable_metadata_keeps_evidence_and_is_retried(env, monkeypatch):
+    _, conn, collector, clock, _ = env
+    collect(collector)
+    asyncio.run(collector.refresh_sectors())
+    monkeypatch.setitem(FUNDS, "900001", ("SYN 국채선물5년인버스", None))
+    asyncio.run(collector.refresh_sectors())
+    assert classifier_at(conn, clock(), clock())(INVERSE).multiple == -1
+    assert collector.unclassified_since_refresh(clock())
+
+
+def test_money_market_etf_is_cash_equivalent_outside_risk(conn):
+    classify = fund("SYN 머니마켓액티브", "1", conn=conn)
+    totals = aggregate(expand("a", INVERSE, D(100), "exact", classify, lambda k: None).leaves, D(100), True)["totals"]
+    assert (totals["gross"], totals["cash_equivalents"]) == (0, 100)
+
+
 def info_adapter(rows, status=200):
     def handler(request):
         if request.url.path == "/oauth2/token":
@@ -321,9 +353,10 @@ def info_adapter(rows, status=200):
 def test_fund_info_accepts_only_matching_etf_rows():
     row = {"symbol": "900001", "name": " SYN 200 ", "market": "KOSPI", "securityType": "ETF", "leverageFactor": "-1.0"}
     rows = [row, {**row, "symbol": "900002", "market": "NYSE"}, {**row, "symbol": "900003", "securityType": "STOCK"},
-            {**row, "symbol": "900004", "leverageFactor": "50"}, {**row, "symbol": "900005"}]
+            {**row, "symbol": "900004", "leverageFactor": "50"}, {**row, "symbol": "900005"},
+            {**row, "symbol": "900004", "leverageFactor": "N/A"}, {**row, "symbol": "900004", "leverageFactor": None}]
     info = asyncio.run(toss_fund_info(info_adapter(rows), [INVERSE, MIXED, STOCK, LATE]))
-    assert info == {INVERSE: ("SYN 200", D("-1.0")), LATE: ("SYN 200", None)}
+    assert info == {INVERSE: ("SYN 200", D("-1.0"))}
     with pytest.raises(ParseError):
         asyncio.run(toss_fund_info(info_adapter({"stocks": []}), [INVERSE]))
     with pytest.raises(ProviderError):

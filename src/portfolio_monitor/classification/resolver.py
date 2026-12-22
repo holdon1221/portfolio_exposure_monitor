@@ -10,8 +10,8 @@ from pathlib import Path
 
 from portfolio_monitor.classification.etf_names import classify_name
 from portfolio_monitor.classification.taxonomy import Taxonomy, TaxonomyError
-from portfolio_monitor.exposure.lookthrough import CASH, COMMODITIES, CRYPTO, EQUITY, \
-    FIXED_INCOME, INDEX, OTHER, STABLECOINS, Classification
+from portfolio_monitor.exposure.lookthrough import CASH, CASH_EQUIVALENT, COMMODITIES, CRYPTO, \
+    EQUITY, FIXED_INCOME, INDEX, OTHER, STABLECOINS, Classification
 from portfolio_monitor.market.feeds import sector_path
 from portfolio_monitor.models import InstrumentKey, fiat_code, iso, parse_iso
 from portfolio_monitor.storage import repo
@@ -19,7 +19,7 @@ from portfolio_monitor.storage.db import write_tx
 
 STABLECOIN_CODES = frozenset({"USDT", "USDC", "DAI", "FDUSD", "TUSD", "USDE", "PYUSD", "USDP", "USDD", "USD1",
                               "RLUSD", "USDG"})
-ASSET_CLASSES = frozenset({EQUITY, OTHER, FIXED_INCOME, COMMODITIES, INDEX})
+ASSET_CLASSES = frozenset({EQUITY, OTHER, FIXED_INCOME, COMMODITIES, INDEX, CASH_EQUIVALENT})
 DEFAULT_OVERRIDES = Path(__file__).with_name("overrides.toml")
 DEFAULT_TOSS_MAPPING = Path(__file__).with_name("toss_sectors.toml")
 VENUE_MARKETS = {"XKRX": "KR", "US": "US"}
@@ -209,7 +209,7 @@ def toss_rows(taxonomy: Taxonomy, sectors: dict, members: dict, mapping: dict, h
 
 def sync_listing_funds(conn: sqlite3.Connection, taxonomy: Taxonomy, targets: set[InstrumentKey],
                        listings: dict[InstrumentKey, bool | None], now: datetime,
-                       info: dict[InstrumentKey, tuple[str, Decimal | None]]) -> None:
+                       info: dict[InstrumentKey, tuple[str, Decimal]]) -> None:
     source = "toss_listing"
     previous = repo.latest_by_source(conn, source)
     rows = {}
@@ -219,10 +219,11 @@ def sync_listing_funds(conn: sqlite3.Connection, taxonomy: Taxonomy, targets: se
         existing = previous.get((key.kind, key.venue, key.symbol))
         if key not in info and existing is not None and existing["asset_class"] != repo.REVOKED:
             continue
-        name, multiple = info.get(key, (None, None))
-        found = classify_name(name, multiple) if name and key.venue == "XKRX" else None
-        evidence = {"listing": "ETF"} | ({"name": name} if name else {}) \
-            | ({"multiple": str(multiple)} if multiple else {})
+        found, evidence = None, {"listing": "ETF"}
+        if key in info:
+            name, multiple = info[key]
+            found = classify_name(name, multiple) if key.venue == "XKRX" else None
+            evidence |= {"name": name, "multiple": format(multiple.normalize(), "f")}
         asset_class, entity = found or (EQUITY, None)
         rows[key] = classification_row(taxonomy, asset_class, source, now, Decimal("0.8") if found else Decimal(1),
                                        entity=entity, fund=True, evidence=evidence)
