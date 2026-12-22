@@ -242,7 +242,7 @@ def test_only_constituents_count_as_observed_changes(conn):
             "SELECT evidence FROM rebalance_observations WHERE kind = 'observed_change' ORDER BY observation_id"))]
     assert store(4, stock, bond, future) == []
     assert store(5, stock, moved, rolled, receivable) == []
-    assert store(6, unresolved, moved) == []
+    assert store(6, unresolved, moved, future) == []
     replaced = (["unresolved:OTHER CO"], ["unresolved:PRIVATE CO"])
     assert store(7, stock, other, future) == [replaced]
     renamed = Holding("US0000000003", "security", K("stock", "US", "BBB"), weight=D("0.9"))
