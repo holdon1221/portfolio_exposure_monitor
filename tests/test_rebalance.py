@@ -224,6 +224,31 @@ def test_corrected_filing_repeats_no_observation(conn):
     assert store(second, ["AAA", "DDD"], "r5", 6) == [["stock:US:CCC"], ["stock:US:DDD"]]
 
 
+def test_only_constituents_count_as_observed_changes(conn):
+    stock = Holding("US0000000001", "security", K("stock", "US", "AAA"), weight=D("0.9"))
+    unresolved = Holding("US0000000001", "security", None, weight=D("0.9"))
+    bond, other = (Holding(name, "security", None, weight=D("0.1")) for name in ("PRIVATE CO#7", "OTHER CO#7"))
+    moved = Holding("PRIVATE CO#9", "security", None, weight=D("0.1"))
+    future, rolled = (Holding(name, "derivative", None, notional=D(1), market_value=D(0))
+                      for name in ("S&P FUTURE#3", "S&P FUTURE#4"))
+    receivable = Holding("other-assets", "cash", None, weight=D(0))
+
+    def store(day, *rows):
+        at = datetime(2027, 1, day, 12, tzinfo=timezone.utc)
+        assert store_version(conn, FUND, Parsed(date(2027, 1, day), "issuer_full", list(rows), D(1000),
+                                                effective_at=at), None, at, [], at)[1] == "new"
+        observe_changes(conn, at)
+        return [(e["added"], e["removed"]) for e in (json.loads(r["evidence"]) for r in conn.execute(
+            "SELECT evidence FROM rebalance_observations WHERE kind = 'observed_change' ORDER BY observation_id"))]
+    assert store(4, stock, bond, future) == []
+    assert store(5, stock, moved, rolled, receivable) == []
+    assert store(6, unresolved, moved) == []
+    replaced = (["unresolved:OTHER CO"], ["unresolved:PRIVATE CO"])
+    assert store(7, stock, other, future) == [replaced]
+    renamed = Holding("US0000000003", "security", K("stock", "US", "BBB"), weight=D("0.9"))
+    assert store(8, renamed, other, future) == [replaced, (["stock:US:BBB"], ["stock:US:AAA"])]
+
+
 def test_collector_runs_maintenance_hourly(conn, tmp_path):
     from portfolio_monitor.collector import Collector
     from portfolio_monitor.config import Settings

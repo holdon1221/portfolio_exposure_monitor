@@ -28,6 +28,7 @@ PENDING_SESSIONS, STALE_SESSIONS = 1, 3
 TERMINAL = ("confirmed", "effective_unverifiable")
 OUTCOMES = TERMINAL + ("pending_data", "stale", "evidence_withdrawn")
 KEY_RE = re.compile(r"([a-z_]{1,16}):([A-Z0-9_]{1,16}):([A-Za-z0-9_.\-/]{1,32})")
+POSITION_RE = re.compile(r"(#\d+)?(~\d+)?$")
 MIN_TIME = datetime(2000, 1, 1, tzinfo=timezone.utc)
 MAX_TIME = datetime(2100, 1, 1, tzinfo=timezone.utc)
 URL_RE = re.compile(r"https://[!-~]+")
@@ -286,6 +287,20 @@ def holdings_of(conn, version) -> dict[str, Decimal]:
     return out
 
 
+def constituents(conn, version) -> dict[str, str]:
+    out = {}
+    for r in conn.execute("""SELECT h.component_key, i.kind, i.venue, i.symbol FROM etf_holdings h LEFT JOIN instruments i
+                             ON i.instrument_id = h.component_instrument_id WHERE h.version_id = ? AND h.kind != 'cash'
+                             AND (h.kind != 'derivative' OR h.component_instrument_id IS NOT NULL)""",
+                          (version["version_id"],)):
+        if r["kind"]:
+            out[r["component_key"]] = f"{r['kind']}:{r['venue']}:{r['symbol']}"
+        else:
+            component = POSITION_RE.sub("", r["component_key"])
+            out[component] = f"unresolved:{component}"
+    return out
+
+
 def match_version(changes: dict, version, held: dict[str, Decimal]) -> tuple[str, dict]:
     full = version["source_kind"] in FULL_SOURCES and not any(k.startswith("unresolved:") for k in held)
     matched, mismatched, unverified, unresolved = [], [], [], []
@@ -456,9 +471,11 @@ def observe_changes(conn: sqlite3.Connection, now: datetime) -> None:
         for previous, version in zip(ordered, ordered[1:]):
             if version["version_id"] in seen:
                 continue
-            before, after = set(holdings_of(conn, previous)), set(holdings_of(conn, version))
-            change = sorted(after - before), sorted(before - after)
-            if before == after or recorded.get(filing[version["version_id"]]) == change:
+            before, after = constituents(conn, previous), constituents(conn, version)
+            change = tuple(sorted({label for component, label in new.items()
+                                   if component not in old and label not in old.values()})
+                           for old, new in ((before, after), (after, before)))
+            if not any(change) or recorded.get((version["etf_id"], version["as_of_date"])) == change:
                 continue
             with write_tx(conn):
                 event_id = _event_for(conn, subject, parse_iso(version["effective_at"]), now)
