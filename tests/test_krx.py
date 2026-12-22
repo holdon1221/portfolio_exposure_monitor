@@ -27,6 +27,7 @@ NOW = datetime(2026, 12, 22, tzinfo=timezone.utc)
 A = K("stock", "XKRX", "900010")
 PREFERRED = K("stock", "XKRX", "900015")
 LATER = K("stock", "XKRX", "900020")
+HEALTH = ("Health Care",)
 PHARMA = ("Health Care", "Pharmaceuticals & Biotechnology")
 
 
@@ -41,7 +42,7 @@ def krx(candidates, *industry, reason="conflicting_toss_sectors"):
 
 
 @pytest.mark.parametrize("candidates, industry, expected", [
-    ((), ("거래소", "제약"), PHARMA),
+    ((), ("거래소", "제약"), HEALTH),
     ((), ("리츠", "금융"), ("Real Estate", "Real Estate", "REITs")),
     ((), ("스팩", "코스닥", "금융"), ("Financials",)),
     ((), ("거래소", "금융"), None),
@@ -51,7 +52,8 @@ def krx(candidates, *industry, reason="conflicting_toss_sectors"):
     (("Automobile Manufacturers", "Financials"), ("거래소", "운송장비/부품"),
      ("Consumer Discretionary", "Automobiles", "Automobiles & Components", "Automobile Manufacturers")),
     (("Biotechnology", "Branded Pharmaceuticals", "Personal Care & Cosmetics"), ("제약",), PHARMA),
-    (("Health Care", "Personal Care & Cosmetics"), ("제약",), PHARMA),
+    (("Medical Devices", "Personal Care & Cosmetics"), ("제약",),
+     ("Health Care", "Health Care Equipment & Services", "Medical Devices", "Medical Devices")),
     (("Steel", "Personal Care & Cosmetics"), ("제약",), None),
     (("Auto Parts", "Industrial Machinery"), ("운송장비/부품",), None)])
 def test_krx_industry_fills_gaps_and_settles_conflicts_only_with_agreement(candidates, industry, expected):
@@ -109,7 +111,8 @@ def toss_adapter(handler):
     def respond(request):
         if request.url.path == "/oauth2/token":
             return httpx.Response(200, json={"access_token": "t", "token_type": "Bearer", "expires_in": 86400})
-        return httpx.Response(200, json={"result": handler(request)})
+        result = handler(request)
+        return httpx.Response(503) if result is None else httpx.Response(200, json={"result": result})
     adapter = TossAdapter("a", {"client_id": "i", "client_secret": "s"}, transport=httpx.MockTransport(respond))
     for spacing in adapter.state.spacing.values():
         spacing.min_interval = 0
@@ -125,11 +128,14 @@ KOSPI = [listing("900010", "KR7900010003"), listing("900015", "KR7900011001", co
          listing("900040", "KRG900000407", "ETN")]
 
 
+EXTRA_US = []
+
+
 def listing_handler(request):
     if request.url.path.endswith("/stocks/all"):
         return {"KOSPI": KOSPI, "NYSE": [listing("BAC", "US0605051046"), listing("BAC-P", "US0605055369", common=False),
                                          listing("TWOA", "US1111111046"), listing("TWOB", "US1111112036"),
-                                         listing("TWO-P", "US1111113026", common=False)]}.get(
+                                         listing("TWO-P", "US1111113026", common=False), *EXTRA_US]}.get(
             request.url.params["market"], [listing("999990" if request.url.params["market"] == "KOSDAQ" else "ZZZ", None)])
     if request.url.path == "/api/v1/sectors":
         return {"sectors": [{"sectorId": "1", "name": "반도체", "parentSectorId": None}]}
@@ -187,57 +193,135 @@ def test_kiwoom_industries_are_read_from_both_markets():
             asyncio.run(kiwoom_adapter(bad).industries())
 
 
-def test_new_holdings_are_classified_from_memory_and_survive_a_krx_outage(tmp_path):
-    conn = connect(tmp_path / "c.db")
-    migrate(conn)
-    account = AccountConfig(id="dddddddd-dddd-4ddd-8ddd-dddddddddddd", provider="toss", type="brokerage", label="T",
-                            secret="t")
-    repo.register_account(conn, account, NOW)
-    clock = lambda: clock.now  # noqa: E731
-    clock.now = NOW
-    calls = []
+class Harness:
+    def __init__(self, tmp_path, industries):
+        self.conn = connect(tmp_path / "c.db")
+        migrate(self.conn)
+        self.now, self.calls, self.down = NOW, [], set()
+        self.account = AccountConfig(id="dddddddd-dddd-4ddd-8ddd-dddddddddddd", provider="toss", type="brokerage",
+                                     label="T", secret="t")
+        repo.register_account(self.conn, self.account, NOW)
+        self.collector = self.start(tmp_path, industries)
 
-    def handler(request):
-        calls.append(request.url.path)
+    def start(self, tmp_path, industries):
+        c = Collector(Settings(data_dir=tmp_path, secrets_file=tmp_path / "s.toml", accounts=(self.account,)),
+                      self.conn, {"k": kiwoom_adapter(industries)}, toss_adapter(self.respond), None, QuoteBook(),
+                      clock=lambda: self.now)
+        c.calendars_at = c.sec_at = c.rebalance_at = NOW + timedelta(days=9)
+        self.collector = c
+        return c
+
+    def respond(self, request):
+        self.calls.append(request.url.path)
+        if request.url.path in self.down:
+            return None
         return listing_handler(request)
 
-    def hold(*keys):
-        clock.now += timedelta(minutes=1)
-        fetch = AccountFetch(account_id=account.id, status=FetchStatus.OK, requested_at=clock.now,
-                             received_at=clock.now, cash={}, cash_quality=CashQuality.EXACT,
-                             nav_quality=NavQuality.EXACT, positions=[Position(k.symbol, k, D(1)) for k in keys])
-        repo.record_fetch(conn, fetch, clock.now, 0, clock.now)
+    def hold(self, *keys):
+        self.now += timedelta(minutes=1)
+        repo.record_fetch(self.conn, AccountFetch(
+            account_id=self.account.id, status=FetchStatus.OK, requested_at=self.now, received_at=self.now, cash={},
+            cash_quality=CashQuality.EXACT, nav_quality=NavQuality.EXACT,
+            positions=[Position(k.symbol, k, D(1)) for k in keys]), self.now, 0, self.now)
 
-    industry = {"0": [{"code": s, "upName": "전기/전자"} for s in ("900010", "900015")]
-                + [{"code": "900020", "upName": "제약"}]}
-    c = Collector(Settings(data_dir=tmp_path, secrets_file=tmp_path / "s.toml", accounts=(account,)), conn,
-                  {"k": kiwoom_adapter(industry)}, toss_adapter(handler), None, QuoteBook(), clock=clock)
+    def tick(self, **later):
+        self.now += timedelta(**later)
 
-    async def tick():
-        await c.refresh_market()
-        if c.sectors_task:
-            await c.sectors_task
+        async def run():
+            await self.collector.refresh_market()
+            if self.collector.sectors_task and not self.collector.sectors_task.done():
+                await self.collector.sectors_task
+        asyncio.run(run())
 
-    c.calendars_at = c.sec_at = c.rebalance_at = NOW + timedelta(days=9)
-    hold(A)
-    asyncio.run(tick())
-    assert classifier_at(conn, clock(), clock())(A).industry_group == "Semiconductors & Equipment"
-    calls.clear()
-    hold(A, PREFERRED, LATER)
-    asyncio.run(tick())
-    assert not any("/sectors" in path or path.endswith("/stocks/all") for path in calls)
-    classify = classifier_at(conn, clock(), clock())
-    assert classify(PREFERRED).industry_group == "Semiconductors & Equipment"
-    assert classify(PREFERRED).entity == "stock:XKRX:900010" and classify(LATER) is None
-    state = json.loads(repo.latest_by_source(conn, "toss")[("stock", "XKRX", "900020")]["evidence"])
+    def classify(self, key):
+        return classifier_at(self.conn, self.now, self.now)(key)
+
+    def alerts(self):
+        return {r[0] for r in self.conn.execute("SELECT alert_key FROM alerts WHERE resolved_at IS NULL")}
+
+
+def upname(**names):
+    return {"0": [{"code": code[1:], "upName": name} for code, name in names.items()]}
+
+
+def test_new_holdings_are_classified_from_memory_and_survive_a_krx_outage(tmp_path):
+    h = Harness(tmp_path, upname(k900010="전기/전자", k900015="전기/전자", k900020="제약"))
+    h.hold(A)
+    h.tick()
+    assert h.classify(A).industry_group == "Semiconductors & Equipment"
+    h.calls.clear()
+    h.hold(A, PREFERRED, LATER)
+    h.tick()
+    assert not any("/sectors" in path or path.endswith("/stocks/all") for path in h.calls)
+    assert h.classify(PREFERRED).industry_group == "Semiconductors & Equipment"
+    assert h.classify(PREFERRED).entity == "stock:XKRX:900010" and h.classify(LATER) is None
+    state = json.loads(repo.latest_by_source(h.conn, "toss")[("stock", "XKRX", "900020")]["evidence"])
     assert state["reason"] == "krx_industry_disagrees"
-    task = c.sectors_task
-    asyncio.run(tick())
-    assert c.sectors_task is task
-    c.adapters = {"k": kiwoom_adapter(None)}
-    c.industries = {}
-    clock.now += timedelta(days=1)
-    asyncio.run(tick())
-    assert classifier_at(conn, clock(), clock())(A).sector == "Information Technology"
-    assert classifier_at(conn, clock(), clock())(LATER) is None
-    assert "classification:krx" in {r[0] for r in conn.execute("SELECT alert_key FROM alerts WHERE resolved_at IS NULL")}
+    task = h.collector.sectors_task
+    h.tick()
+    assert h.collector.sectors_task is task
+    h.start(tmp_path, None)
+    h.tick(days=1)
+    assert h.classify(A).sector == "Information Technology" and h.classify(LATER) is None
+    assert "classification:krx" in h.alerts()
+
+
+def test_preferred_share_never_differs_from_its_common_share_through_a_listings_outage(tmp_path):
+    h = Harness(tmp_path, upname(k900010="제약", k900015="제약"))
+    h.down.add("/api/v1/stocks/all")
+    h.hold(A, PREFERRED)
+    h.tick()
+    h.down.clear()
+    h.tick(hours=1)
+    assert h.classify(A) is None and h.classify(PREFERRED) is None
+    h.down.add("/api/v1/stocks/all")
+    for restart in (False, True):
+        if restart:
+            h.start(tmp_path, upname(k900010="제약", k900015="제약"))
+        h.tick(days=1)
+        assert h.classify(A) is None and h.classify(PREFERRED) is None
+
+
+def test_reusing_lists_does_not_close_an_outage_warning(tmp_path):
+    h = Harness(tmp_path, upname(k900010="전기/전자"))
+    h.hold(A)
+    h.tick()
+    assert not h.alerts() & {"listings:toss", "classification:toss"}
+    for path, alert in (("/api/v1/stocks/all", "listings:toss"), ("/api/v1/sectors", "classification:toss")):
+        h.down = {path}
+        h.tick(days=1)
+        assert alert in h.alerts()
+        h.tick(minutes=1)
+        assert alert in h.alerts()
+        h.down = set()
+        h.tick(hours=1)
+        assert alert not in h.alerts()
+
+
+def test_preferred_share_follows_a_common_share_classified_by_sic_in_the_same_refresh(tmp_path, monkeypatch):
+    monkeypatch.setenv("PEM_SEC_USER_AGENT", "Example Monitor ops@example.invalid")
+
+    class Sec:
+        async def cik_for(self, symbol):
+            return "0000000001" if symbol == "TWOC" else None
+
+        async def sic_for(self, cik):
+            return "1311"
+    monkeypatch.setitem(globals(), "EXTRA_US", [listing("TWOC", "US2222221046"),
+                                                listing("TWOC-P", "US2222222036", common=False)])
+    h = Harness(tmp_path, upname(k900010="전기/전자"))
+    h.collector.sec = Sec()
+    preferred = K("stock", "US", "TWOC-P")
+    h.hold(preferred)
+    h.tick()
+    assert h.classify(preferred).industry == h.classify(K("stock", "US", "TWOC")).industry == "Oil, Gas & Fuels"
+
+
+def test_unlinked_share_drops_the_inherited_class(tmp_path, monkeypatch):
+    h = Harness(tmp_path, upname(k900010="전기/전자"))
+    h.hold(A, PREFERRED)
+    h.tick()
+    assert h.classify(PREFERRED).sector == "Information Technology"
+    monkeypatch.setitem(globals(), "KOSPI", [row for row in KOSPI if row["symbol"] != "900010"])
+    h.tick(days=1)
+    assert h.classify(PREFERRED) is None
