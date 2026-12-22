@@ -19,7 +19,7 @@ from pathlib import Path
 import httpx
 
 from portfolio_monitor.adapters import build_adapter, check_distinct_credentials
-from portfolio_monitor.adapters.common import ProviderError, guarded_fetch
+from portfolio_monitor.adapters.common import AuthError, ProviderError, RateLimitError, guarded_fetch
 from portfolio_monitor.adapters.kiwoom import KiwoomAdapter
 from portfolio_monitor.adapters.toss import TossAdapter
 from portfolio_monitor.classification.products import ProductLookup, load_products_text, record_products
@@ -101,6 +101,7 @@ class Collector:
         self.sectors_seen: set[InstrumentKey] = set()
         self.sectors_task: asyncio.Task | None = None
         self.funds_at: dict[InstrumentKey, datetime] = {}
+        self.unprofiled: set[InstrumentKey] = set()
         self.sec_at: datetime | None = None
         self.replica_at: datetime | None = None
         self.publish_task: asyncio.Task | None = None
@@ -223,22 +224,32 @@ class Collector:
         info, profiles = await toss_fund_info(self.toss_market, keys), {}
         kiwoom = next((a for a in self.adapters.values() if isinstance(a, KiwoomAdapter)), None)
         if kiwoom is not None:
-            try:
-                for key in sorted((k for k in info if k.venue == "XKRX"), key=lambda k: k.symbol):
+            wanted = sorted((k for k in info if k.venue == "XKRX"), key=lambda k: k.symbol)
+            failure = None
+            for key in wanted:
+                try:
                     profiles[key] = await kiwoom.fund_profile(key.symbol)
+                except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError) as exc:
+                    failure = exc
+                    if isinstance(exc, (AuthError, RateLimitError, httpx.HTTPError)):
+                        break
+            self.unprofiled = (self.unprofiled - set(profiles)) | (set(wanted) - set(profiles))
+            if failure is not None:
+                repo.raise_alert(self.conn, "funds:kiwoom", "warning", "fund profile lookup failed "
+                                 f"({getattr(failure, 'code', type(failure).__name__)})", self.clock())
+            elif not self.unprofiled:
                 repo.resolve_alert(self.conn, "funds:kiwoom", self.clock())
-            except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError) as exc:
-                repo.raise_alert(self.conn, "funds:kiwoom", "warning",
-                                 f"fund profile lookup failed ({getattr(exc, 'code', type(exc).__name__)})", self.clock())
         return info, profiles
 
     async def refresh_new_funds(self) -> None:
         now = self.clock()
         rows = repo.classifications_at(self.conn, now, now)
         pending = []
+        self.unprofiled &= set(self.held(now))
         for key in self.held(now):
             row = rows.get((key.kind, key.venue, key.symbol))
-            if key.kind == "stock" and (row is None or row["fund"] and "multiple" not in json.loads(row["evidence"])) \
+            if key.kind == "stock" and (row is None or key in self.unprofiled
+                                           or row["fund"] and "multiple" not in json.loads(row["evidence"])) \
                     and (key not in self.funds_at or now - self.funds_at[key] >= FUND_RETRY):
                 pending.append(key)
         if pending:

@@ -90,6 +90,8 @@ def facts(name, multiple="1", *evidence):
     ("SYN 글로벌금채굴기업", "1", ("Equity", "Materials/Materials/Metals & Mining")),
     ("SYN 반도체&2차전지핵심소재액티브", "1", ("Equity", None)),
     ("SYN 은행&반도체", "1", ("Equity", None)),
+    ("SYN 금융&지주고배당", "1", ("Equity", None)),
+    ("SYN 비트코인밸류체인", "1", None),
     ("SYN 삼성전자단일종목레버리지", "2", ("Equity", None)),
     ("SYN 200미국채혼합50", "1", ("Multi-Asset", None)),
     ("SYN TDF2050액티브 적격", "1", ("Multi-Asset", None)),
@@ -115,6 +117,7 @@ def test_names_are_classified_only_when_every_token_and_the_factor_agree(name, m
     ("SYN 28-12 회사채(AA-이상)액티브", None, None, "corporate", (2028, 12)),
     ("SYN 종합채권(AA-이상)액티브", None, None, None, None), ("SYN CD1년금리액티브(합성)", "KR", None, None, None),
     ("SYN 미국&일본국채10년", None, 10, "government", None), ("SYN 국채&회사채", None, None, None, None),
+    ("SYN 미국채10년선물", "US", 10, "government", None),
 ])
 def test_bond_details_come_only_from_what_the_name_states(name, country, years, issuer, matures):
     found = classify_name(name, D(1))
@@ -132,6 +135,8 @@ def test_provider_index_and_tax_type_fill_only_what_the_name_leaves_open():
     assert facts("SYN 국고채10년", "1", None, True) is None
     assert facts("SYN 미국반도체", "1", None, True) is None
     assert facts("SYN 낯선이름인버스", "-1", None, True) is None
+    assert classify_name("SYN 일본반도체소부장", D(1)).country == "JP"
+    assert facts("SYN " + "가" * 200, "1", None, True) is None
 
 
 def test_name_matching_is_linear_on_overlapping_tokens():
@@ -390,6 +395,7 @@ def test_fund_without_usable_metadata_keeps_evidence_and_is_retried(env, monkeyp
     assert classifier_at(conn, clock(), clock())(INVERSE).multiple == -1
     monkeypatch.setitem(FUNDS, "900004", ("SYN 국고채30년인버스", None))
     fake.held.append(("900004", "10"))
+    clock.now += timedelta(seconds=1)
     collect(collector)
     asyncio.run(collector.refresh_new_funds())
     out = expand("a", LATE, D(100), "exact", classifier_at(conn, clock(), clock()), lambda k: None)
@@ -410,11 +416,40 @@ def test_provider_profile_is_kept_through_an_outage(env, monkeypatch):
     collect(collector)
     asyncio.run(collector.refresh_new_funds())
     assert classifier_at(conn, clock(), clock())(INVERSE).index == "KOSPI 200"
+    monkeypatch.setitem(PROFILES, "900001", ("", ""))
+    asyncio.run(collector.refresh_sectors())
+    assert classifier_at(conn, clock(), clock())(INVERSE).index == "KOSPI 200"
     monkeypatch.setitem(PROFILES, "900001", None)
     clock.now += timedelta(days=1)
     asyncio.run(collector.refresh_sectors())
     assert classifier_at(conn, clock(), clock())(INVERSE).index == "KOSPI 200"
     assert [r[0] for r in conn.execute("SELECT alert_key FROM alerts WHERE resolved_at IS NULL")] == ["funds:kiwoom"]
+
+
+def test_failed_profile_is_retried_per_symbol_and_does_not_block_others(env, monkeypatch):
+    _, conn, collector, clock, fake = env
+    fake.held = [("900001", "1"), ("900002", "1")]
+    monkeypatch.setitem(FUNDS, "900001", ("SYN 인버스", "-1"))
+    monkeypatch.setitem(PROFILES, "900001", None)
+    monkeypatch.setitem(PROFILES, "900002", ("", "비과세"))
+    collect(collector)
+    asyncio.run(collector.refresh_new_funds())
+    classify = classifier_at(conn, clock(), clock())
+    assert (classify(INVERSE).asset_class, classify(INVERSE).multiple) == ("Unknown data", -1)
+    assert (classify(MIXED).asset_class, classify(MIXED).country) == ("Equity", "KR")
+    monkeypatch.setitem(PROFILES, "900001", ("F-KOSPI200", "보유기간과세"))
+    clock.now += timedelta(minutes=5)
+    asyncio.run(collector.refresh_new_funds())
+    assert classifier_at(conn, clock(), clock())(INVERSE).index == "KOSPI 200"
+    assert conn.execute("SELECT COUNT(*) FROM alerts WHERE resolved_at IS NULL").fetchone()[0] == 0
+
+
+def test_renamed_fund_without_a_factor_does_not_keep_the_old_direction(conn):
+    fund("SYN 200", "1", conn=conn)
+    later = M + timedelta(days=1)
+    for name, multiple in (("SYN 200", 1), ("SYN 200인버스", None)):
+        sync_listing_funds(conn, TAX, {INVERSE}, {INVERSE: True}, later, {INVERSE: (name, None)})
+        assert classifier_at(conn, later, later)(INVERSE).multiple == multiple
 
 
 def test_money_market_etf_is_cash_equivalent_outside_risk(conn):

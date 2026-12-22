@@ -224,7 +224,7 @@ def _maturity(facts: NameFacts, now: datetime) -> str | None:
 def sync_listing_funds(conn: sqlite3.Connection, taxonomy: Taxonomy, targets: set[InstrumentKey],
                        listings: dict[InstrumentKey, bool | None], now: datetime,
                        info: dict[InstrumentKey, tuple[str, Decimal | None]],
-                       profiles: dict[InstrumentKey, tuple[str | None, bool]] | None = None) -> None:
+                       profiles: dict[InstrumentKey, tuple[str | None, bool | None]] | None = None) -> None:
     source = "toss_listing"
     previous = repo.latest_by_source(conn, source)
     rows = {}
@@ -234,17 +234,18 @@ def sync_listing_funds(conn: sqlite3.Connection, taxonomy: Taxonomy, targets: se
         existing = previous.get((key.kind, key.venue, key.symbol))
         active = existing is not None and existing["asset_class"] != repo.REVOKED
         name, multiple = info.get(key, (None, None))
-        if multiple is None and active:
+        stored = json.loads(existing["evidence"]) if active else {}
+        if multiple is None and active and (name is None or stored.get("name") in (None, name)):
             continue
         evidence, facts = {"listing": "ETF"} | ({"name": name} if name else {}), None
         if multiple is not None:
             evidence["multiple"] = format(multiple.normalize(), "f")
-            stored = json.loads(existing["evidence"]) if active else {}
-            tracked, exempt = (profiles or {}).get(key) or (
-                (stored.get("tracked_index"), stored.get("tax_exempt", False)) if stored.get("name") == name
-                else (None, False))
+            tracked, exempt = (profiles or {}).get(key, (None, None))
+            if stored.get("name") == name:
+                tracked = tracked or stored.get("tracked_index")
+                exempt = stored.get("tax_exempt") if exempt is None else exempt
             evidence |= {k: v for k, v in (("tracked_index", tracked), ("tax_exempt", exempt)) if v}
-            facts = classify_name(name, multiple, tracked, exempt) if key.venue == "XKRX" else None
+            facts = classify_name(name, multiple, tracked, bool(exempt)) if key.venue == "XKRX" else None
         if facts is not None:
             found = {"basis": "provider", "country": facts.country, "index": facts.index, "issuer": facts.issuer,
                      "maturity": _maturity(facts, now)}
