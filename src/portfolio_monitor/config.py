@@ -63,6 +63,8 @@ class Settings:
 
 
 def _account(raw: dict) -> AccountConfig:
+    if isinstance(raw, dict) and raw.get("provider") == "mirae":
+        raw = {"poll_seconds": 300, **raw}
     try:
         account = AccountConfig(**raw)
     except TypeError as exc:

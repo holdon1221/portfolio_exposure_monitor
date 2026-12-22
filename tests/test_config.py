@@ -41,6 +41,18 @@ secret = "okx_main"
     assert s.db_path.name == "monitor.db"
 
 
+def test_mirae_poll_defaults_to_five_minutes(tmp_path):
+    p = write(tmp_path / "c.toml", settings_text(f"""
+[[accounts]]
+id = "{ACC}"
+provider = "mirae"
+type = "isa"
+label = "ISA"
+secret = "mirae_isa"
+"""))
+    assert load_settings(p).accounts[0].poll_seconds == 300
+
+
 @pytest.mark.parametrize("account", [
     'id = "not-a-uuid"\nprovider = "okx"\ntype = "m"\nlabel = "x"\nsecret = "s"',
     f'id = "{ACC}"\nprovider = "binance"\ntype = "m"\nlabel = "x"\nsecret = "s"',

@@ -9,7 +9,7 @@ from portfolio_monitor.collector import AlreadyRunning, Collector, acquire_lock,
 from portfolio_monitor.config import AccountConfig, Settings
 from portfolio_monitor.market.book import QuoteBook
 from portfolio_monitor.models import AccountFetch, CashQuality, FetchStatus, NavQuality
-from portfolio_monitor.snapshot import compute_snapshot
+from portfolio_monitor.snapshot import compute_snapshot, write_snapshot
 from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.db import connect, migrate
 
@@ -210,7 +210,7 @@ def test_mirae_snapshot_distinguishes_new_reads_carry_and_missed_poll(env):
                             label="M", secret="m", poll_seconds=300)
     repo.register_account(conn, account, M)
     repo.record_fetch(conn, good(account.id, 1000, clock, NavQuality.PROXY), M, 0, clock())
-    for offset, expected, quality in ((0, "fresh", "proxy"), (1, "carried", "stale"), (4, "carried", "stale"),
+    for offset, expected, quality in ((0, "fresh", "proxy"), (1, "carried", "carried"), (4, "carried", "carried"),
                                        (5, "stale", "stale")):
         minute = M + timedelta(minutes=offset)
         boundary = minute + timedelta(seconds=50)
@@ -220,6 +220,33 @@ def test_mirae_snapshot_distinguishes_new_reads_carry_and_missed_poll(env):
         assert result.totals["nav_quality"] == quality
         assert result.totals["nav_krw"] == D(1000)
         assert bool(result.totals["stale_sources"]) == (expected == "stale")
+        write_snapshot(conn, result, "timely", boundary, boundary)
+    assert conn.execute("SELECT COUNT(*) FROM portfolio_snapshots").fetchone()[0] == 4
+    assert conn.execute("SELECT COUNT(*) FROM nav_history WHERE span_minutes = 1").fetchone()[0] == 2
+
+
+def test_mirae_labels_a_late_observation_once_and_respects_the_next_due_minute(env):
+    conn, _, _ = env
+    account = AccountConfig(id="cccccccc-cccc-4ccc-8ccc-cccccccccccc", provider="mirae", type="isa",
+                            label="M", secret="m", poll_seconds=300)
+    repo.register_account(conn, account, M)
+    late = Clock(M + timedelta(seconds=55))
+    repo.record_fetch(conn, good(account.id, 1000, late, NavQuality.PROXY), M, 0, late())
+
+    def at(offset):
+        minute = M + timedelta(minutes=offset)
+        boundary = minute + timedelta(seconds=50)
+        return compute_snapshot(conn, [account], QuoteBook(), minute, boundary, boundary, lambda k: None,
+                                timedelta(seconds=180), timedelta(days=1)).accounts[account.id]["status"]
+
+    assert [at(offset) for offset in range(3)] == ["missing", "fresh", "carried"]
+    prior_cadence = Clock(M + timedelta(minutes=4, seconds=5))
+    repo.record_fetch(conn, good(account.id, 1000, prior_cadence, NavQuality.PROXY), M + timedelta(minutes=4),
+                      0, prior_cadence())
+    missed = Clock(M + timedelta(minutes=5, seconds=5))
+    repo.record_fetch(conn, AccountFetch(account_id=account.id, status=FetchStatus.AUTH_FAILED,
+                                         requested_at=missed()), M + timedelta(minutes=5), 0, missed())
+    assert at(4) == "fresh" and at(5) == "stale"
 
 
 def test_mirae_does_not_repeat_a_failed_poll(env):
