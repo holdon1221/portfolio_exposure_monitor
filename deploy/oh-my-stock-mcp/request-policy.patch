@@ -36,6 +36,19 @@ index 9283449..1ec1d49 100644
            headers: {
              "User-Agent": HTTP_USER_AGENT,
              ...(options.cookies?.length
+diff --git a/src/config.ts b/src/config.ts
+--- a/src/config.ts
++++ b/src/config.ts
+@@ -5,6 +5,6 @@ import dotenv from "dotenv";
+ import type { AuthMode } from "./types.js";
+-
+-dotenv.config({ quiet: true });
+-
++
++dotenv.config({ quiet: true, path: process.env.DOTENV_CONFIG_PATH ?? ".env" });
++
+ export type AppConfig = {
+   rootDir: string;
 diff --git a/src/lib/browser.ts b/src/lib/browser.ts
 index 2b48655..e96f159 100644
 --- a/src/lib/browser.ts

@@ -132,6 +132,10 @@ Shinhan and Mirae stay disabled until the user records that automated access is 
 7. Install the units (section 5), then start `pem-egress@$b` first: it creates its CA under `/var/lib/pem-egress-$b/mitmproxy`. Make the public certificate readable: `chmod 0755 /var/lib/pem-egress-$b/mitmproxy && chmod 0644 /var/lib/pem-egress-$b/mitmproxy/mitmproxy-ca-cert.pem` (the private key stays owner-only). Then start `pem-mcp@$b`.
 8. Denied requests are logged as digit-masked path-only lines; review them before extending the policy file.
 
+For user-operated Shinhan authentication, set `[bridge].auth_mode = "manual_session"` in `bridge-shinhansec.toml` and omit `[credentials]`. The bridge reads the user's authenticated session from `<data_dir>/sessions/shinhansec.storage.json` and reports authentication failure if the session expires. After the broker confirms this access method and frequency, verify the interactive login's required requests against the initial request policy. Then run the pinned upstream `npm run auth:shinhansec` as the bridge user in a graphical session with `umask 077`, `SHINHANSEC_AUTH_MODE=manual_session` and `DOTENV_CONFIG_PATH=/dev/null`. Set `STOCK_MCP_DATA_DIR`, `STOCK_MCP_REQUEST_POLICY`, `STOCK_MCP_EGRESS_PROXY` and `STOCK_MCP_PROXY_CA` from the bridge's corresponding `data_dir`, `policy`, `proxy` and `proxy_ca` fields. Complete login and any identity check in the browser, then open the account overview for the session to be saved locally.
+
+The Shinhan entry in `config.toml` uses `[[accounts]]` with `id` (new UUID), `provider = "shinhan"`, `type = "brokerage"`, `label`, `secret` (the matching section name in `secrets.toml`), and `poll_seconds` (a multiple of 60 that respects the broker's limit). Set `enabled = false` and `nav_confirmed = false` for the first single-account probe. The matching secret section contains `socket` and `account_number`. Use `pem-probe --config <config> --account <UUID>` to select this account explicitly. Complete Gate 0 before enabling it in the collector.
+
 ## 5. Services
 
 ```

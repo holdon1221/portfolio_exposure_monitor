@@ -44,6 +44,8 @@ FAKE_SERVER = textwrap.dedent("""
             out = {"isError": True, "content": [{"type": "text", "text": "boom"}]}
         elif mode == "auth":
             out = {"isError": True, "content": [{"type": "text", "text": "미래에셋증권 인증에 실패했습니다."}]}
+        elif mode == "expired":
+            out = {"isError": True, "content": [{"type": "text", "text": "저장된 신한투자증권 세션이 만료되었습니다."}]}
         elif mode == "mfa":
             out = {"isError": True, "content": [{"type": "text", "text": "Multi-factor challenge required"}]}
         else:
@@ -113,11 +115,12 @@ def test_stdio_round_trip_and_brokerid_injection(tmp_path):
 
 
 @pytest.mark.parametrize("mode,code", [("crash", "unavailable"), ("error", "tool_error"), ("slow", "timeout"),
-                                       ("auth", "auth_failed"), ("mfa", "auth_failed")])
+                                       ("auth", "auth_failed"), ("mfa", "auth_failed"), ("expired", "auth_failed")])
 def test_stdio_failures(tmp_path, mode, code):
     async def scenario():
         mcp = stdio(tmp_path, mode, timeout=1.0)
-        result = await Bridge("miraeasset", mcp).respond(b'{"tool": "get_normalized_accounts", "args": {}}\n')
+        broker = "shinhansec" if mode == "expired" else "miraeasset"
+        result = await Bridge(broker, mcp).respond(b'{"tool": "get_normalized_accounts", "args": {}}\n')
         await mcp.close()
         return result
 
@@ -202,6 +205,18 @@ def test_environment_contains_only_this_broker(monkeypatch):
         mcp_environment("miraeasset", {"bridge": settings["bridge"], "credentials": {"user_id": "u"}})
     with pytest.raises(ConfigError):
         mcp_environment("miraeasset", {"bridge": {**settings["bridge"], "proxy": ""}, "credentials": {}})
+
+
+def test_shinhan_manual_session_does_not_load_login_credentials(monkeypatch):
+    monkeypatch.setenv("SHINHANSEC_USER_PASSWORD", "inherited")
+    monkeypatch.setenv("DOTENV_CONFIG_PATH", "/other.env")
+    bridge = {"mcp_dir": "/opt/m", "data_dir": "/var/lib/m", "policy": "/p.json", "auth_mode": "manual_session",
+              "proxy": "http://127.0.0.1:8899", "proxy_ca": "/ca.pem"}
+    env = mcp_environment("shinhansec", {"bridge": bridge})
+    assert env["SHINHANSEC_AUTH_MODE"] == "manual_session" and env["DOTENV_CONFIG_PATH"] == os.devnull
+    assert not {"SHINHANSEC_USER_ID", "SHINHANSEC_USER_PASSWORD", "SHINHANSEC_ACCOUNT_PASSWORD"} & env.keys()
+    with pytest.raises(ConfigError, match="auth_mode"):
+        mcp_environment("miraeasset", {"bridge": bridge})
 
 
 def test_oversized_request_rejected(tmp_path):
