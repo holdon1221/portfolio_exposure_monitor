@@ -9,8 +9,9 @@ from decimal import Decimal
 
 import httpx
 
-from portfolio_monitor.adapters.common import ParseError, ProviderError, ReadOnlyClient, Spacing, num, provider_code
-from portfolio_monitor.adapters.toss import CALENDARS, EXCHANGE_RATE, PRICES, SECTORS, STOCKS_ALL, TossAdapter
+from portfolio_monitor.adapters.common import ParseError, ProviderError, ReadOnlyClient, Spacing, num, opt_num, \
+    provider_code
+from portfolio_monitor.adapters.toss import CALENDARS, EXCHANGE_RATE, PRICES, SECTORS, STOCKS, STOCKS_ALL, TossAdapter
 from portfolio_monitor.models import InstrumentKey, utc_now
 
 MAX_SYMBOLS = 200
@@ -239,6 +240,7 @@ async def toss_sectors(adapter: TossAdapter, markets=("KR", "US")) -> tuple[dict
 
 LISTING_MARKETS = {"NYSE": "US", "NASDAQ": "US", "AMEX": "US", "KOSPI": "XKRX", "KOSDAQ": "XKRX"}
 ISIN_RE = re.compile(r"[A-Z]{2}[A-Z0-9]{9}[0-9]")
+MAX_LEVERAGE = Decimal(5)
 ETF_TYPES = frozenset({"ETF", "FOREIGN_ETF"})
 LISTING_TYPES = ETF_TYPES | {"STOCK", "FOREIGN_STOCK", "DEPOSITARY_RECEIPT", "INFRASTRUCTURE_FUND", "REIT",
                              "ETN", "STOCK_WARRANTS"}
@@ -272,6 +274,25 @@ async def toss_listings(adapter: TossAdapter) -> tuple[dict[str, tuple[str, str]
                 elif isin not in found:
                     found[isin] = (venue, symbol)
     return found, funds
+
+
+async def toss_fund_info(adapter: TossAdapter,
+                         keys: list[InstrumentKey]) -> dict[InstrumentKey, tuple[str, Decimal | None]]:
+    out: dict[InstrumentKey, tuple[str, Decimal | None]] = {}
+    by_symbol = {k.symbol: k for k in keys}
+    symbols = sorted(by_symbol)
+    for start in range(0, len(symbols), MAX_SYMBOLS):
+        rows = (await adapter.get(STOCKS, {"symbols": ",".join(symbols[start:start + MAX_SYMBOLS])}))["result"]
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            raise ParseError("stocks_shape")
+        for row in rows:
+            key, name = by_symbol.get(row.get("symbol")), row.get("name")
+            if key is None or LISTING_MARKETS.get(row.get("market")) != key.venue \
+                    or row.get("securityType") not in ETF_TYPES or not isinstance(name, str) or not name.strip():
+                continue
+            factor = opt_num(row.get("leverageFactor"), "leverageFactor")
+            out[key] = name.strip(), factor if factor and abs(factor) <= MAX_LEVERAGE else None
+    return out
 
 
 def sector_path(sectors: dict, sid: str) -> str | None:

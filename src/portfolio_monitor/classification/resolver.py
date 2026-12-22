@@ -8,8 +8,10 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
+from portfolio_monitor.classification.etf_names import classify_name
 from portfolio_monitor.classification.taxonomy import Taxonomy, TaxonomyError
-from portfolio_monitor.exposure.lookthrough import CASH, CRYPTO, EQUITY, OTHER, STABLECOINS, Classification
+from portfolio_monitor.exposure.lookthrough import CASH, COMMODITIES, CRYPTO, EQUITY, \
+    FIXED_INCOME, INDEX, OTHER, STABLECOINS, Classification
 from portfolio_monitor.market.feeds import sector_path
 from portfolio_monitor.models import InstrumentKey, fiat_code, iso, parse_iso
 from portfolio_monitor.storage import repo
@@ -17,7 +19,7 @@ from portfolio_monitor.storage.db import write_tx
 
 STABLECOIN_CODES = frozenset({"USDT", "USDC", "DAI", "FDUSD", "TUSD", "USDE", "PYUSD", "USDP", "USDD", "USD1",
                               "RLUSD", "USDG"})
-ASSET_CLASSES = frozenset({EQUITY, OTHER, "Fixed Income", "Commodities"})
+ASSET_CLASSES = frozenset({EQUITY, OTHER, FIXED_INCOME, COMMODITIES, INDEX})
 DEFAULT_OVERRIDES = Path(__file__).with_name("overrides.toml")
 DEFAULT_TOSS_MAPPING = Path(__file__).with_name("toss_sectors.toml")
 VENUE_MARKETS = {"XKRX": "KR", "US": "US"}
@@ -106,8 +108,11 @@ class Classifier:
         if row is None:
             return None
         self.used.add(str(row["classification_id"]))
+        multiple = json.loads(row.get("evidence") or "{}").get("multiple") if row["fund"] else None
         return Classification(row["asset_class"], row["sector"], row["industry_group"], row["industry"],
-                              row["sub_industry"], row["entity"], bool(row["fund"]))
+                              row["sub_industry"], row["entity"], bool(row["fund"]),
+                              index=row["entity"] if row["asset_class"] == INDEX else None,
+                              multiple=Decimal(multiple) if multiple else None)
 
 
 def classifier_at(conn: sqlite3.Connection, boundary: datetime, knowledge: datetime) -> Classifier:
@@ -203,12 +208,24 @@ def toss_rows(taxonomy: Taxonomy, sectors: dict, members: dict, mapping: dict, h
 
 
 def sync_listing_funds(conn: sqlite3.Connection, taxonomy: Taxonomy, targets: set[InstrumentKey],
-                       listings: dict[InstrumentKey, bool | None], now: datetime) -> None:
+                       listings: dict[InstrumentKey, bool | None], now: datetime,
+                       info: dict[InstrumentKey, tuple[str, Decimal | None]]) -> None:
     source = "toss_listing"
     previous = repo.latest_by_source(conn, source)
-    rows = {key: classification_row(taxonomy, EQUITY, source, now, Decimal(1), fund=True,
-                                    evidence={"listing": "ETF"})
-            for key in targets if listings.get(key) is True}
+    rows = {}
+    for key in targets:
+        if listings.get(key) is not True:
+            continue
+        existing = previous.get((key.kind, key.venue, key.symbol))
+        if key not in info and existing is not None and existing["asset_class"] != repo.REVOKED:
+            continue
+        name, multiple = info.get(key, (None, None))
+        found = classify_name(name, multiple) if name and key.venue == "XKRX" else None
+        evidence = {"listing": "ETF"} | ({"name": name} if name else {}) \
+            | ({"multiple": str(multiple)} if multiple else {})
+        asset_class, entity = found or (EQUITY, None)
+        rows[key] = classification_row(taxonomy, asset_class, source, now, Decimal("0.8") if found else Decimal(1),
+                                       entity=entity, fund=True, evidence=evidence)
     retired = {}
     for ident, row in previous.items():
         key = InstrumentKey(*ident)
