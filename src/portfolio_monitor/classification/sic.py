@@ -6,13 +6,12 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
-from portfolio_monitor.classification.resolver import classification_row
+from portfolio_monitor.classification.resolver import LEVELS, classification_row, equity_row
 from portfolio_monitor.classification.taxonomy import Taxonomy, TaxonomyError
 from portfolio_monitor.exposure.lookthrough import EQUITY
 from portfolio_monitor.models import InstrumentKey
 
 DEFAULT_SIC_MAPPING = Path(__file__).with_name("sic_sectors.toml")
-LEVELS = ("sector", "industry_group", "industry", "sub_industry")
 CODE_RE = re.compile(r"[0-9]{4}")
 
 
@@ -59,8 +58,7 @@ def sic_rows(taxonomy: Taxonomy, problems: dict[InstrumentKey, str], candidates:
             if len(options) != 1:
                 continue
             evidence["toss_candidates"] = sorted(toss)
-            rows[key] = classification_row(taxonomy, EQUITY, "sec_sic", now, Decimal("0.7"), options[0],
-                                           evidence=evidence)
+            rows[key] = equity_row(taxonomy, options[0], "sec_sic", now, Decimal("0.7"), evidence)
         else:
             rows[key] = _row(taxonomy, levels, now, evidence)
     return rows

@@ -24,7 +24,8 @@ from portfolio_monitor.adapters.kiwoom import KiwoomAdapter
 from portfolio_monitor.adapters.toss import TossAdapter
 from portfolio_monitor.classification.products import ProductLookup, load_products_text, record_products
 from portfolio_monitor.classification.resolver import load_overrides, load_toss_mapping, sync_overrides, sync_toss, \
-    common_rows, sync_listing_funds, toss_rows, toss_targets
+    common_rows, share_class_rows, sync_listing_funds, toss_rows, toss_targets
+from portfolio_monitor.classification.krx import DISAGREES, SOURCE as KRX, krx_rows, load_krx_mapping
 from portfolio_monitor.classification.sic import load_sic_mapping, sic_rows
 from portfolio_monitor.classification.taxonomy import load_taxonomy
 from portfolio_monitor.etf.rebalance import load_rules, maintain as maintain_rebalance
@@ -99,6 +100,10 @@ class Collector:
         self.rebalance_at: datetime | None = None
         self.sectors_at: datetime | None = None
         self.sectors_seen: set[InstrumentKey] = set()
+        self.sectors_reused: set[InstrumentKey] = set()
+        self.listings: tuple | None = None
+        self.sectors: tuple | None = None
+        self.industries: dict[str, tuple[str, ...]] = {}
         self.sectors_task: asyncio.Task | None = None
         self.funds_at: dict[InstrumentKey, datetime] = {}
         self.unprofiled: set[InstrumentKey] = set()
@@ -198,11 +203,14 @@ class Collector:
                 repo.raise_alert(self.conn, "market:calendar", "warning",
                                  f"market calendar failed ({getattr(exc, 'code', type(exc).__name__)})", now)
         if (self.toss_market is not None or sec_agent() is not None) \
-                and (self.sectors_at is None or now - self.sectors_at >= SECTOR_INTERVAL
-                     or now - self.sectors_at >= SECTOR_RETRY and self.unclassified_since_refresh(now)) \
                 and (self.sectors_task is None or self.sectors_task.done()):
-            self.sectors_at = now
-            self.sectors_task = asyncio.create_task(self.refresh_sectors())
+            unseen = self.unclassified_since_refresh(now)
+            if self.sectors_at is None or now - self.sectors_at >= SECTOR_INTERVAL \
+                    or now - self.sectors_at >= SECTOR_RETRY and unseen:
+                self.sectors_at = now
+                self.sectors_task = asyncio.create_task(self.refresh_sectors())
+            elif self.listings and self.sectors and unseen - self.sectors_reused:
+                self.sectors_task = asyncio.create_task(self.refresh_sectors(reuse=True))
         if self.rebalance_at is None or now - self.rebalance_at >= CALENDAR_INTERVAL:
             try:
                 maintain_rebalance(self.conn, self.rules, self.clock())
@@ -216,13 +224,27 @@ class Collector:
             self.sec_at = now
             self.sec_task = asyncio.create_task(self.refresh_sec(now))
 
-    def unclassified_since_refresh(self, now: datetime) -> bool:
-        return any(k.kind == "stock" and k not in self.sectors_seen
-                   for k in repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now))
+    def unclassified_since_refresh(self, now: datetime) -> set[InstrumentKey]:
+        return {k for k in repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now)
+                if k.kind == "stock" and k not in self.sectors_seen}
+
+    def kiwoom(self) -> KiwoomAdapter | None:
+        return next((a for a in self.adapters.values() if isinstance(a, KiwoomAdapter)), None)
+
+    async def refresh_industries(self) -> None:
+        kiwoom = self.kiwoom()
+        if kiwoom is None:
+            return
+        try:
+            self.industries = await kiwoom.industries()
+            repo.resolve_alert(self.conn, "classification:krx", self.clock())
+        except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError) as exc:
+            repo.raise_alert(self.conn, "classification:krx", "warning",
+                             f"KRX industry refresh failed ({getattr(exc, 'code', type(exc).__name__)})", self.clock())
 
     async def fund_details(self, keys: list[InstrumentKey]) -> tuple[dict, dict]:
         info, profiles = await toss_fund_info(self.toss_market, keys), {}
-        kiwoom = next((a for a in self.adapters.values() if isinstance(a, KiwoomAdapter)), None)
+        kiwoom = self.kiwoom()
         if kiwoom is not None:
             wanted = sorted((k for k in info if k.venue == "XKRX"), key=lambda k: k.symbol)
             failure = None
@@ -259,13 +281,15 @@ class Collector:
         if not self.unprofiled:
             repo.resolve_alert(self.conn, "funds:kiwoom", self.clock())
 
-    async def refresh_sectors(self) -> None:
-        toss, seen, complete = None, set(self.held(self.clock())), True
+    async def refresh_sectors(self, reuse: bool = False) -> None:
+        toss, seen, complete, commons = None, set(self.held(self.clock())), True, {}
         if self.toss_market is not None:
             try:
                 listings, info, profiles = {}, {}, {}
                 try:
-                    isins, listings = await toss_listings(self.toss_market)
+                    if not reuse:
+                        self.listings = await toss_listings(self.toss_market)
+                    isins, listings, commons = self.listings
                     now = self.clock()
                     repo.save_isin_map(self.conn, isins, now)
                     known = {InstrumentKey(*key) for key in repo.classifications_at(self.conn, now, now)}
@@ -279,11 +303,15 @@ class Collector:
                                      f"Toss listings refresh failed ({getattr(exc, 'code', type(exc).__name__)})",
                                      self.clock())
                 try:
-                    sectors, members = await toss_sectors(self.toss_market)
+                    if not reuse:
+                        self.sectors = await toss_sectors(self.toss_market)
+                        await self.refresh_industries()
+                    sectors, members = self.sectors
                 finally:
                     now = self.clock()
                     classified = {InstrumentKey(*key) for key in repo.latest_by_source(self.conn, "toss")}
                     targets = set(self.held(now)) | classified
+                    targets |= {commons[k] for k in targets if k in commons}
                     if listings:
                         known = {InstrumentKey(*key) for key in repo.classifications_at(self.conn, now, now)}
                         sync_listing_funds(self.conn, self.taxonomy, targets | known, listings, now, info,
@@ -291,15 +319,28 @@ class Collector:
                 mapping = load_toss_mapping(self.taxonomy)
                 funds = {InstrumentKey(*key) for key, row in repo.classifications_at(self.conn, now, now).items()
                          if row["fund"]}
-                ordered = sorted(targets - funds, key=lambda k: (k.kind, k.venue, k.symbol))
+                ordered = sorted(targets - funds - set(commons), key=lambda k: (k.kind, k.venue, k.symbol))
                 rows, problems = toss_rows(self.taxonomy, sectors, members, mapping, ordered, now)
-                toss = rows, problems, {k: toss_targets(sectors, members, mapping, k)[2] for k in problems}
+                candidates = {k: toss_targets(self.taxonomy, sectors, members, mapping, k)[2] for k in problems}
+                industries = self.krx_industries(ordered)
+                known = load_krx_mapping(self.taxonomy)
+                krx, vetoed = krx_rows(self.taxonomy, rows, problems, candidates, industries, known, now)
+                rows = {k: r for k, r in rows.items() if k not in vetoed}
+                problems |= dict.fromkeys(vetoed, DISAGREES)
+                candidates |= {k: {t} for k, t in vetoed.items()}
+                closed = {k: problems.get(k, "toss_classified") for k in industries if k not in krx}
+                names = {k: {KRX: n} for k, found in industries.items() if (n := next(filter(known.get, found), None))}
+                toss = rows, problems, candidates, krx, closed, names, \
+                    {k: commons[k] for k in targets if k in commons}
             except (ProviderError, httpx.HTTPError, PermissionError, ValueError, KeyError, sqlite3.Error) as exc:
                 complete = False
                 repo.raise_alert(self.conn, "classification:toss", "warning",
                                  f"Toss sector classification failed ({getattr(exc, 'code', type(exc).__name__)})",
                                  self.clock())
-        self.sectors_seen = seen if complete else set()
+        if reuse:
+            self.sectors_reused |= seen
+        else:
+            self.sectors_seen, self.sectors_reused = seen if complete else set(), set()
         await self.refresh_sic(toss)
 
     def held(self, now: datetime) -> list[InstrumentKey]:
@@ -324,6 +365,17 @@ class Collector:
             scope[k] = state.get("reason", "toss_unavailable")
             candidates[k] = set(state.get("candidates", ()))
         return scope, candidates
+
+    def krx_industries(self, keys) -> dict[InstrumentKey, tuple[str, ...]]:
+        stored = repo.latest_by_source(self.conn, KRX)
+        out = {}
+        for key in keys:
+            if key.kind != "stock" or key.venue != "XKRX":
+                continue
+            row = stored.get((key.kind, key.venue, key.symbol))
+            known = json.loads(row["evidence"]).get("krx_industry") if row else None
+            out[key] = self.industries.get(key.symbol) or ((known,) if known else ())
+        return out
 
     async def refresh_sic(self, toss: tuple | None) -> None:
         now = self.clock()
@@ -357,6 +409,12 @@ class Collector:
                     closed = {k: r for k, r in (toss[1] | resolved).items() if k not in common}
                     sync_toss(self.conn, common, closed, written,
                               self.taxonomy.version, source="toss_common", enqueue=False, tx=False)
+                    krx, closed, names, commons = toss[3:] or ({}, {}, {}, {})
+                    sync_toss(self.conn, krx, closed, written, self.taxonomy.version, source=KRX, enqueue=False,
+                              tx=False, evidence=names)
+                    shares = share_class_rows(self.taxonomy, commons,
+                                              repo.classifications_at(self.conn, written, written), written)
+                    sync_toss(self.conn, *shares, written, self.taxonomy.version, source="share_class", tx=False)
                 stored = repo.latest_by_source(self.conn, "sec_sic")
                 known = dict(codes)
                 for k in unavailable:

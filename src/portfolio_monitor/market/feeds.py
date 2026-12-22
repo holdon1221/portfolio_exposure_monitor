@@ -216,10 +216,9 @@ async def toss_sectors(adapter: TossAdapter, markets=("KR", "US")) -> tuple[dict
                 raise ParseError("sector_hierarchy")
             seen.add(current)
             current = sectors[current][1]
-    children = {parent for _, parent in sectors.values() if parent}
     members: dict[tuple[str, str], set[str]] = {}
     seen_markets: set[str] = set()
-    for sid in sorted(s for s in sectors if s not in children):
+    for sid in sorted(sectors):
         for market in markets:
             result = (await adapter.get(f"{SECTORS}/{sid}/stocks", {"marketCountry": market}))["result"]
             stocks = result.get("stocks") if isinstance(result, dict) else None
@@ -240,13 +239,16 @@ async def toss_sectors(adapter: TossAdapter, markets=("KR", "US")) -> tuple[dict
 LISTING_MARKETS = {"NYSE": "US", "NASDAQ": "US", "AMEX": "US", "KOSPI": "XKRX", "KOSDAQ": "XKRX"}
 ISIN_RE = re.compile(r"[A-Z]{2}[A-Z0-9]{9}[0-9]")
 MAX_LEVERAGE = Decimal(5)
-ETF_TYPES = frozenset({"ETF", "FOREIGN_ETF"})
+ETF_TYPES = frozenset({"ETF", "FOREIGN_ETF", "ETN"})
 LISTING_TYPES = ETF_TYPES | {"STOCK", "FOREIGN_STOCK", "DEPOSITARY_RECEIPT", "INFRASTRUCTURE_FUND", "REIT",
-                             "ETN", "STOCK_WARRANTS"}
+                             "STOCK_WARRANTS"}
 
 
 async def toss_listings(adapter: TossAdapter) -> tuple[dict[str, tuple[str, str] | None],
-                                                      dict[InstrumentKey, bool | None]]:
+                                                      dict[InstrumentKey, bool | None],
+                                                      dict[InstrumentKey, InstrumentKey]]:
+    issuers: dict[tuple[str, str], set[InstrumentKey]] = {}
+    classes: dict[InstrumentKey, tuple[str, str]] = {}
     found: dict[str, tuple[str, str] | None] = {}
     funds: dict[InstrumentKey, bool | None] = {}
     for market, venue in LISTING_MARKETS.items():
@@ -268,11 +270,17 @@ async def toss_listings(adapter: TossAdapter) -> tuple[dict[str, tuple[str, str]
                 if funds.setdefault(key, fund) != fund:
                     funds[key] = None
             if isinstance(isin, str) and ISIN_RE.fullmatch(isin):
+                if security_type == "STOCK" and row.get("isCommonShare") is True:
+                    issuers.setdefault((venue, isin[:8]), set()).add(InstrumentKey("stock", venue, symbol))
+                elif security_type == "STOCK" and row.get("isCommonShare") is False:
+                    classes[InstrumentKey("stock", venue, symbol)] = venue, isin[:8]
                 if isin in found and found[isin] != (venue, symbol):
                     found[isin] = None
                 elif isin not in found:
                     found[isin] = (venue, symbol)
-    return found, funds
+    commons = {key: next(iter(issuers[issuer])) for key, issuer in classes.items()
+               if len(issuers.get(issuer, ())) == 1}
+    return found, funds, commons
 
 
 async def toss_fund_info(adapter: TossAdapter,

@@ -39,7 +39,10 @@ TOKEN = "/oauth2/token"
 DOMESTIC = "/api/dostk/acnt"
 US = "/api/us/acnt"
 ETF = "/api/dostk/etf"
-TR_PATH = {"kt00018": DOMESTIC, "kt00001": DOMESTIC, "ust21070": US, "ust21120": US, "ka40002": ETF}
+STOCKS = "/api/dostk/stkinfo"
+MARKETS = ("0", "10")
+TR_PATH = {"kt00018": DOMESTIC, "kt00001": DOMESTIC, "ust21070": US, "ust21120": US, "ka40002": ETF,
+           "ka10099": STOCKS}
 ALLOW = {("POST", TOKEN, None)} | {("POST", path, tr) for tr, path in TR_PATH.items()}
 KST = ZoneInfo("Asia/Seoul")
 JSON_HEADERS = {"Content-Type": "application/json;charset=UTF-8"}
@@ -230,6 +233,20 @@ class KiwoomAdapter:
         index, tax = (v.strip()[:100] if isinstance(v, str) else "" for v in
                       (payload.get("etfobjt_idex_nm"), payload.get("etftxon_type")))
         return index or None, tax == "비과세" if tax else None
+
+    async def industries(self) -> dict[str, tuple[str, ...]]:
+        out: dict[str, tuple[str, ...]] = {}
+        for market in MARKETS:
+            _, rows, _ = await self._tr("ka10099", {"mrkt_tp": market}, "list")
+            for row in rows:
+                symbol = row.get("code")
+                if not isinstance(symbol, str) or not DOMESTIC_CODE_RE.fullmatch(symbol):
+                    raise ParseError("listing_symbol")
+                names = (row.get(field) for field in ("companyClassName", "marketName", "upName"))
+                out[symbol] = tuple(n.strip()[:50] for n in names if isinstance(n, str) and n.strip())
+        if not any(out.values()):
+            raise ParseError("listings_empty")
+        return out
 
     async def fetch(self, requested_at: datetime) -> AccountFetch:
         raws = []

@@ -139,6 +139,22 @@ def test_provider_index_and_tax_type_fill_only_what_the_name_leaves_open():
     assert facts("SYN " + "가" * 200, "1", None, True) is None
 
 
+@pytest.mark.parametrize("name, multiple, expected", [
+    ("SYN 인버스 2X 코스닥 150 선물 ETN", "-2", ("Index", "KOSDAQ 150")),
+    ("SYN -2X 미국채울트라30년 선물 ETN", "-2", ("Fixed Income", None)),
+    ("SYN 3X레버리지국채30년 ETN", "3", ("Fixed Income", None)),
+    ("SYN 1.5X 천연가스 선물 ETN(H) B", "1.5", ("Commodities", None)),
+    ("SYN 레버리지 S&P500 선물 ETN", "2", ("Index", "S&P 500")),
+    ("SYN 레버리지 미국달러 선물 ETN", "2", ("FX", None)),
+    ("SYN CD금리투자 ETN", "1", ("Fixed Income", None)),
+    ("SYN -2X 반도체 ETN", "2", None),
+    ("SYN 인버스 2X 반도체 ETN", "-1", None),
+    ("SYN S&P500 VIX S/T 선물 ETN", "1", None)])
+def test_etn_names_follow_the_fund_rules(name, multiple, expected):
+    found = classify_name(name, D(multiple))
+    assert (found and (found.asset_class, found.entity)) == expected
+
+
 def test_name_matching_is_linear_on_overlapping_tokens():
     started = time.monotonic()
     for part in ("채권", "금은", "국채", "그룹", "가", "A", "밸류체인", "9", "혼", "삼성전자"):
@@ -185,9 +201,12 @@ class TossFake:
         if path == "/api/v1/sectors":
             return ok({"sectors": [{"sectorId": "1", "name": "반도체", "parentSectorId": None},
                                    {"sectorId": "2", "name": "반도체파운드리", "parentSectorId": "1"}]})
-        if path == "/api/v1/sectors/2/stocks":
+        if path in ("/api/v1/sectors/1/stocks", "/api/v1/sectors/2/stocks"):
             return ok({"stocks": [{"symbol": "900003" if request.url.params["marketCountry"] == "KR" else "ZZZ"}]})
         return httpx.Response(404)
+
+
+INDUSTRIES = [{"code": "900003", "marketName": "거래소", "upName": "전기/전자"}]
 
 
 def kiwoom_fake(request):
@@ -199,6 +218,7 @@ def kiwoom_fake(request):
         return httpx.Response(503) if profile is None else httpx.Response(
             200, json=dict(base, etfobjt_idex_nm=profile[0], etftxon_type=profile[1]))
     return httpx.Response(200, json=dict(base, **{
+        "ka10099": {"list": INDUSTRIES},
         "kt00018": {"tot_evlt_amt": "500000", "prsm_dpst_aset_amt": "1000000", "tot_loan_amt": "0",
                     "tot_crd_loan_amt": "0", "tot_crd_ls_amt": "0", "acnt_evlt_remn_indv_tot": [
                         {"stk_cd": "A900001", "rmnd_qty": "50", "cur_prc": "-10000", "evlt_amt": "500000"}]},
