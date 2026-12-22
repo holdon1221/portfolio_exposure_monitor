@@ -84,6 +84,10 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
     unclassified_equity = sum((abs(leaf.exposure) for leaf in risk if leaf.classification.asset_class == EQUITY
                                and leaf.classification.sector is None), ZERO)
     classified_abs = total_abs - unknown_abs - unclassified_equity
+    known = [leaf for leaf in risk if leaf.classification.asset_class != UNKNOWN]
+    product_level = sum((abs(leaf.exposure) for leaf in known if leaf.classification.fund), ZERO)
+    look_through = sum((abs(leaf.exposure) for leaf in known if not leaf.classification.fund and len(leaf.path) > 1),
+                       ZERO)
     cash = sum((leaf.exposure for leaf in leaves if leaf.classification.asset_class == CASH), ZERO)
     stablecoins = sum((leaf.exposure for leaf in leaves if leaf.classification.asset_class == STABLECOINS), ZERO)
     equivalents = sum((leaf.exposure for leaf in leaves if leaf.classification.asset_class == CASH_EQUIVALENT), ZERO)
@@ -127,6 +131,9 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
             "classified_abs": classified_abs,
             "unknown_abs": unknown_abs,
             "unclassified_equity_abs": unclassified_equity,
+            "product_level_abs": product_level,
+            "look_through_abs": look_through,
+            "direct_abs": total_abs - unknown_abs - product_level - look_through,
             "total_abs": total_abs,
             "ratio": None if total_abs == 0 else classified_abs / total_abs,
             "unvalued_positions": len(unvalued),

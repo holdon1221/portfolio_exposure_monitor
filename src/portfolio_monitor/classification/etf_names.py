@@ -1,44 +1,265 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, replace
 from decimal import Decimal
 
-from portfolio_monitor.exposure.lookthrough import CASH_EQUIVALENT, COMMODITIES, FIXED_INCOME, INDEX
+from portfolio_monitor.exposure.lookthrough import CASH_EQUIVALENT, COMMODITIES, EQUITY, FIXED_INCOME, FX, INDEX, \
+    MULTI_ASSET
 
-COMMON = r"레버리지|인버스|2X|선물|합성|엔화노출|TR|H"
-RATING = r"(?:A{1,3}|BBB)[+-]?(?:이상|~A{1,3}[+-]?)?"
-BOND = (r"채권|국채|국고채|국공채|미국채(?!권)|통안채|국고통안|회사채|금융채|은행채|특수은행채|특수채|전단채|물가채|"
-        r"변동금리부채권|하이일드|머니마켓|(?:KOFR|SOFR|CD\d*년?)금리")
-BOND_DETAIL = (r"미국|일본|아시아|대한민국|한국|달러|엔화|초단기|중단기|중장기|단기|중기|장기|종합|우량|선진|투자등급|"
-               r"인플레이션|만기|자동연장|액티브|스트립|울트라|플러스|PLUS|알파|Enhanced|ESG|KIS|iShares|투자|"
-               r"위클리|타겟|커버드콜|\d+개월이하|\d+~\d+년|\d+년|\d{2}-\d{2}|\d{1,2}월|[&()\s]|" + RATING)
-COMMODITY = r"KRX금현물|금현물|금은|골드|금|은|WTI원유|원유|천연가스|구리실물|구리|팔라듐|3대농산물|농산물|콩|옥수수"
-COMMODITY_DETAIL = r"액티브|Enhanced|[()\s]"
-ULTRA_SHORT = r"머니마켓|초단기|(?<!\d)[1-3]개월이하|(?:KOFR|SOFR|CD)금리"
-CASH_DETAIL = r"채권|국채|국공채|미국|일본|달러|엔화|합성|액티브|플러스|투자|KIS|H|[&()\s]"
-INDEXES = {
-    "KOSPI 200": r"(?:코스피)?200", "KOSPI 100": r"코스피100", "KOSPI": r"코스피", "KOSDAQ 150": r"코스닥150",
-    "KRX 300": r"KRX300", "S&P 500": r"미국S&P500", "NASDAQ 100": r"미국나스닥100", "CSI 300": r"(?:차이나|중국본토)CSI300",
-    "KRX 100": r"KRX100", "Dow Jones Industrial Average": r"미국다우존스30", "Russell 2000": r"미국러셀2000",
-    "Nikkei 225": r"일본(?:니케이|Nikkei)225", "EURO STOXX 50": r"유로스탁스50",
+SEMI = ("Information Technology", "Semiconductors & Equipment")
+SOFTWARE = ("Information Technology", "Software")
+PHARMA = ("Health Care", "Pharmaceuticals & Biotechnology")
+CAPITAL = ("Industrials", "Capital Goods")
+MEDIA = ("Communication Services", "Media & Entertainment")
+AUTOS = ("Consumer Discretionary", "Automobiles")
+SECTORS = {
+    ("Information Technology",): "IT|정보통신|테크놀로지",
+    SEMI: "반도체|비메모리반도체|메모리반도체|HBM반도체|DRAM반도체|낸드메모리반도체|CPU반도체|일본반도체|반도체칩메이커|반도체팹리스|"
+          "반도체소부장|반도체전공정|반도체후공정|반도체장비",
+    SOFTWARE: "소프트웨어|사이버보안",
+    ("Health Care",): "헬스케어|바이오헬스케어",
+    PHARMA: "바이오|바이오테크|바이오시밀러|신약|빅파마|비만치료제|제약",
+    ("Health Care", "Health Care Equipment & Services", "Medical Devices"): "의료기기|의료기기소부장",
+    ("Financials",): "금융|금융지주|지주고배당",
+    ("Financials", "Banks"): "은행",
+    ("Financials", "Insurance"): "보험",
+    ("Financials", "Diversified Financials", "Capital Markets"): "증권",
+    ("Communication Services",): "커뮤니케이션서비스|커뮤니케이션",
+    MEDIA: "미디어|미디어컨텐츠|KPOP|K-POP|K콘텐츠|웹툰|드라마",
+    MEDIA + ("Entertainment",): "게임|게임산업|게임테크",
+    ("Consumer Discretionary",): "경기소비재",
+    AUTOS: "자동차|자동차소부장",
+    ("Consumer Discretionary", "Consumer Services"): "여행레저",
+    ("Consumer Staples",): "필수소비재|생활소비재",
+    ("Consumer Staples", "Food & Beverage"): "푸드",
+    ("Consumer Staples", "Household & Personal Products"): "화장품|뷰티",
+    ("Industrials",): "산업재|중공업|조선해운",
+    CAPITAL: "기계장비",
+    CAPITAL + ("Construction & Engineering",): "건설",
+    CAPITAL + ("Shipbuilding",): "조선|조선기자재",
+    CAPITAL + ("Aerospace & Defense",): "방산|방산소부장|우주항공방산",
+    ("Industrials", "Transportation"): "운송",
+    ("Energy",): "에너지|원유생산기업|원유에너지기업",
+    ("Materials", "Materials", "Metals & Mining"): "철강|철강소재|금채굴기업",
+    ("Utilities",): "유틸리티",
+    ("Real Estate",): "리츠|부동산리츠|오피스리츠",
 }
+THEMES = (
+    "2차전지|2차전지산업|2차전지소부장|2차전지소재|2차전지양극재|2차전지핵심소재|전고체배터리|실리콘음극재|배터리|리사이클링|리튬|"
+    "AI데이터센터|AI인프라|AI전력인프라|AI전력핵심설비|AI전력핵심인프라|AI전력기기|AI전력|AI광통신|AI광통신네트워크|AI클라우드인프라|"
+    "AI플랫폼|AI인공지능|AI에이전트|생성형AI|온디바이스AI|의료AI|메디컬AI|피지컬AI|소버린AI|에이전틱AI|AI테크|AI빅테크|AI기판|"
+    "AI소프트웨어|데이터센터|클라우드컴퓨팅|광통신|네트워크인프라|전력인프라|전력설비투자|전력GRID인프라|ESS|MLCC|기판|"
+    "로봇|로보틱스|휴머노이드|휴머노이드로봇|로보택시|자율주행|전기차|수소차|전기|친환경차|스마트카|스마트모빌리티|퓨처모빌리티|"
+    "우주|우주테크|우주항공|우주항공테크|우주위성통신|위성네트워크|드론UAM|양자컴퓨팅|메타버스|"
+    "원자력|원자력SMR|SMR원자력|SMR|신재생에너지|친환경에너지|친환경|클린에너지|태양광|수소|수소경제|차세대연료전지|"
+    "에너지화학|기후변화솔루션|탄소효율그린뉴딜|농업융복합산업|농업경제|희토류|전략자원생산기업|자원생산기업|글로벌인프라|"
+    "천연가스인프라|인터넷|빅테크|테크|금융테크|플랫폼|e커머스|콘텐츠|컬처|저작권핵심기업|소비트렌드|"
+    "명품|럭셔리|혁신기술|미래전략기술|BBIG|5G산업|디지털성장|뉴딜디지털플러스|컨슈머|컨슈머파워|"
+    "내수주|수출주|K수출핵심기업|지주회사|밸류체인"
+)
+EQUITY_WORDS = (
+    "고배당주|고배당|배당성장주|배당성장|배당증가성장주|배당가치|배당귀족|배당킹|배당퀄리티|배당저변동|배당주|배당|"
+    "성장주|성장기업|가치주|우량가치|우량주|우량업종대표주|우선주|대형가치주|대형성장주|대형주|중형주저변동|중형주|중소형주|중소형|"
+    "초대형주|대표기업|블루칩|주주환원|주주환원가치주|주주환원고배당주|주주가치|자사주매입고배당주|모멘텀주|로우볼|저변동성|저변동|"
+    "주식분산|주식베스트셀러|선진국MSCI|신흥국MSCI|이머징마켓MSCI|토탈월드스탁|시장대표|일등기업|강소기업"
+)
+INDEXES = {
+    "KOSPI 200": "코스피200|K200", "KOSPI 100": "코스피100", "KOSPI 50": "코스피50", "KOSPI": "코스피",
+    "KOSDAQ 150": "코스닥150", "KOSDAQ": "코스닥", "KOSDAQ Global": "코스닥글로벌", "KRX 300": "KRX300",
+    "KRX 100": "KRX100", "KTOP 30": "KTOP30", "Korea Value-up": "코리아밸류업", "MSCI Korea": "MSCI Korea|MSCI KOREA",
+    "S&P 500": "미국S&P500", "NASDAQ 100": "미국나스닥100", "Dow Jones Industrial Average": "미국다우존스30",
+    "Russell 2000": "미국러셀2000", "CSI 300": "차이나CSI300|중국본토CSI300", "CSI 100": "중국본토대형주CSI100",
+    "CSI 500": "차이나강소기업CSI500", "FTSE China A50": "차이나A50", "Hang Seng China Enterprises": "차이나HSCEI|차이나H",
+    "Hang Seng Tech": "차이나항셍테크", "ChiNext": "차이나심천ChiNext", "STAR 50": "차이나과창판STAR50|중국과창판STAR50",
+    "Nikkei 225": "일본니케이225|일본Nikkei225", "TOPIX": "일본TOPIX", "TOPIX 100": "일본TOPIX100",
+    "EURO STOXX 50": "유로스탁스50", "DAX": "독일DAX", "Nifty 50": "인도Nifty50|인도니프티50", "VN30": "베트남VN30",
+    "MSCI World": "MSCI선진국", "Philadelphia Semiconductor": "미국필라델피아반도체",
+}
+COUNTRIES = {
+    "US": "미국|나스닥", "JP": "일본", "CN": "차이나|중국|중국본토|차이나글로벌", "IN": "인도", "EU": "유럽|유로스탁스",
+    "KR": "코리아|한국|K|K-|KRX", "GLOBAL": "글로벌|선진국", "ASIA": "아시아",
+}
+INDEX_COUNTRIES = {
+    "KR": "KOSPI 200|KOSPI 100|KOSPI 50|KOSPI|KOSDAQ 150|KOSDAQ|KOSDAQ Global|KRX 300|KRX 100|KTOP 30|Korea Value-up|"
+          "MSCI Korea",
+    "US": "S&P 500|NASDAQ 100|Dow Jones Industrial Average|Russell 2000|Philadelphia Semiconductor",
+    "CN": "CSI 300|CSI 100|CSI 500|FTSE China A50|Hang Seng China Enterprises|Hang Seng Tech|STAR 50|ChiNext",
+    "JP": "Nikkei 225|TOPIX|TOPIX 100", "EU": "EURO STOXX 50", "DE": "DAX", "IN": "Nifty 50", "VN": "VN30",
+    "GLOBAL": "MSCI World",
+}
+INDEX_SECTORS = {"Philadelphia Semiconductor": SEMI}
+GOVERNMENT = "국채|국고채|미국채|물가채"
+CORPORATE = "회사채|금융채|은행채|하이일드|전단채"
+OVERNIGHT = "KOFR금리|SOFR금리|CD금리"
+WORDS = {
+    "track": "레버리지|인버스|2X|선물|합성|엔화노출|TR|H|(|)| ",
+    "strategy": "커버드콜|커버드콜OTM|커버드콜ATM|타겟|위클리|데일리|위클리고정|데일리고정|타겟커버드콜|변동성확대시커버드콜",
+    "shape": "액티브|플러스|PLUS|Plus|plus|+|&|동일가중|산업|테마|기업|포커스|핵심|그룹주|주|Fn|FnGuide|iSelect|INDXX|Indxx|"
+             "SOLACTIVE|FACTSET|FactSet|STOXX|NYSE|ESG|유니버설|리더스|AI|퀄리티|Enhanced|1호|2호|탑픽|주도주|인덱스|S&P|MSCI|다우존스",
+    "government": GOVERNMENT, "corporate": CORPORATE,
+    "bond": "채권|국공채|통안채|국고통안|특수은행채|특수채|변동금리부채권|머니마켓|CD1년금리|" + OVERNIGHT,
+    "bond_detail": "달러|엔화|대한민국|초단기|중단기|중장기|단기|중기|장기|종합|우량|선진|투자등급|인플레이션|만기|자동연장|스트립|울트라|"
+                   "알파|KIS|iShares|투자",
+    "commodity": "KRX금현물|금현물|국제금|금은|골드|금|은|WTI원유|원유|천연가스|구리실물|구리|팔라듐|3대농산물|농산물|콩|옥수수|"
+                 "유럽탄소배출권|글로벌탄소배출권",
+    "exchange": "ICE",
+    "fx": "미국달러선물|일본엔선물",
+    "theme": THEMES, "equity": EQUITY_WORDS,
+}
+LITERALS: dict[str, tuple[str, object]] = {w: (kind, None) for kind, words in WORDS.items() for w in words.split("|")}
+for _path, _words in SECTORS.items():
+    LITERALS |= {w: ("sector", _path) for w in _words.split("|")}
+for _label, _words in INDEXES.items():
+    LITERALS |= {w: ("index", _label) for w in _words.split("|")}
+for _code, _words in COUNTRIES.items():
+    LITERALS |= {w: ("country", _code) for w in _words.split("|")}
+PATTERNS = (
+    ("mix", r"(?:[가-힣]*채권?)?혼합\d*|TDF\d{4}|TRF\d{4}|자산배분|멀티에셋|밸런스"),
+    ("term", r"(?<!\d)(?:\d+~\d+년|\d+년|\d{2}-\d{2}|\d{1,2}월|\d+개월이하)"),
+    ("rating", r"(?:A{1,3}|BBB)(?![A-Za-z])[+-]?(?:이상|~A{1,3}[+-]?)?"),
+    ("company", r"[가-힣A-Za-z]{2,12}?(?:선물)?단일종목"),
+    ("shape", r"(?:TOP|Top)\d*"),
+    ("country", r"미국(?=채권)"),
+)
+LATE_PATTERNS = (
+    ("company", r"[가-힣A-Za-z]{2,8}?그룹(?:주)?|[가-힣A-Za-z]{2,10}?밸류체인"),
+    ("shape", r"\d{2,3}(?!\d)"),
+)
+_LITERAL = "|".join(re.escape(w) for w in sorted(LITERALS, key=len, reverse=True))
+TOKEN = re.compile("|".join([f"(?P<{kind}_{n}>{p})" for n, (kind, p) in enumerate(PATTERNS)]
+                            + [f"(?P<literal>{_LITERAL})"]
+                            + [f"(?P<{kind}_late{n}>{p})" for n, (kind, p) in enumerate(LATE_PATTERNS)]))
+MIX = re.compile(PATTERNS[0][1])
+NOT_PLAIN_EQUITY = re.compile("채(?!굴)|금리|통안|달러|엔화|원유|금현물|롱|숏|헤지|버퍼|인컴|우선증권|단기자금|GOLD|BOND|Bond")
+TRACKING = {"track", "country", "index"}
+FIXED = {"bond", "government", "corporate", "bond_detail", "term", "rating", "track", "country", "strategy", "shape"}
+CASH_WORDS = {"채권", "국채", "국공채", "미국", "일본", "달러", "엔화", "합성", "액티브", "플러스", "투자", "KIS", "H", "&", "(", ")",
+              " ", "머니마켓"} | set(OVERNIGHT.split("|"))
+DOMESTIC_BONDS = {"국고채", "통안채", "국고통안", "특수채", "특수은행채", "KOFR금리", "CD금리", "CD1년금리"}
+MAX_NAME = 120
 
 
-def _matches(core: str, asset: str, detail: str) -> bool:
-    return re.fullmatch(f"(?:{COMMON}|{asset}|{detail})++", core) is not None and re.search(asset, core) is not None
+@dataclass(frozen=True)
+class NameFacts:
+    asset_class: str
+    entity: str | None = None
+    levels: tuple[str, ...] = ()
+    country: str | None = None
+    index: str | None = None
+    years: tuple[Decimal, Decimal] | None = None
+    issuer: str | None = None
+    matures: tuple[int, int] | None = None
 
 
-def classify_name(name: str, multiple: Decimal) -> tuple[str, str | None] | None:
+def _tokens(core: str) -> list[tuple[str, str, object]] | None:
+    out, at = [], 0
+    if core.startswith("200"):
+        out, at = [("index", "200", "KOSPI 200")], 3
+    while at < len(core):
+        found = TOKEN.match(core, at)
+        if found is None:
+            return None
+        text = found.group()
+        kind, value = LITERALS.get(text) or (found.lastgroup.rpartition("_")[0], None)
+        out.append((kind, text, value))
+        at = found.end()
+    return out
+
+
+def _years(tokens: list) -> tuple[Decimal, Decimal] | None:
+    terms = [text for kind, text, _ in tokens if kind == "term"]
+    if len(terms) != 1 or not terms[0].endswith("년"):
+        return None
+    bounds = [Decimal(x) for x in terms[0][:-1].split("~")]
+    return min(bounds), max(bounds)
+
+
+def _matures(tokens: list) -> tuple[int, int] | None:
+    dated = [text for kind, text, _ in tokens if kind == "term" and re.fullmatch(r"\d{2}-(?:0[1-9]|1[0-2])", text)]
+    return (2000 + int(dated[0][:2]), int(dated[0][3:])) if len(dated) == 1 else None
+
+
+def _common(paths: set[tuple[str, ...]]) -> tuple[str, ...]:
+    out = ()
+    for level in zip(*paths):
+        if len(set(level)) != 1:
+            break
+        out += (level[0],)
+    return out
+
+
+def index_label(name: str) -> str | None:
+    text = re.sub(r"^F-|\s", "", name).upper()
+    return {re.sub(r"\s", "", label).upper(): label for label in INDEXES}.get(text)
+
+
+def _country(tokens: list, index: str | None) -> str | None:
+    codes = {value for kind, _, value in tokens if kind == "country"}
+    codes |= {code for code, labels in INDEX_COUNTRIES.items() if index in labels.split("|")}
+    return codes.pop() if len(codes) == 1 else None
+
+
+def _from_name(name: str, multiple: Decimal, tracked: str | None) -> NameFacts | None:
     core = name.partition(" ")[2].strip()
-    if not core or ("인버스" in core) != (multiple < 0) \
+    if not core or len(name) > MAX_NAME or ("인버스" in core) != (multiple < 0) \
             or ("레버리지" in core or "2X" in core) != (abs(multiple) > 1):
         return None
-    matches = [(INDEX, label) for label, pattern in INDEXES.items()
-               if re.fullmatch(rf"{pattern}(?:{COMMON}|[()\s])*", core)]
-    if _matches(core, BOND, BOND_DETAIL):
-        cash = multiple == 1 and _matches(core, ULTRA_SHORT, CASH_DETAIL)
-        matches.append((CASH_EQUIVALENT, "mmf" if "머니마켓" in core else "ultra_short_bond") if cash
-                       else (FIXED_INCOME, None))
-    if _matches(core, COMMODITY, COMMODITY_DETAIL):
-        matches.append((COMMODITIES, None))
-    return matches[0] if len(matches) == 1 else None
+    if MIX.search(core):
+        return NameFacts(MULTI_ASSET)
+    tokens = _tokens(core)
+    if tokens is None:
+        return None
+    kinds = {kind for kind, _, _ in tokens}
+    texts = {text for _, text, _ in tokens}
+    if kinds & {"bond", "government", "corporate"}:
+        if not kinds <= FIXED:
+            return None
+        bounded = any(re.fullmatch(r"[1-3]개월이하", t) for t in texts)
+        plain = texts - {"초단기"} if bounded else texts
+        if multiple == 1 and (texts & set(OVERNIGHT.split("|")) or "머니마켓" in texts or bounded) \
+                and all(t in CASH_WORDS or bounded and re.fullmatch(r"[1-3]개월이하", t) for t in plain):
+            return NameFacts(CASH_EQUIVALENT, "mmf" if "머니마켓" in texts else "ultra_short_bond")
+        government, corporate = "government" in kinds, "corporate" in kinds
+        other = "bond" in kinds and texts & (set(WORDS["bond"].split("|")) - {"채권"})
+        issuer = None if other or government == corporate else "government" if government else "corporate"
+        domestic = bool(texts & DOMESTIC_BONDS) or "국채선물" in core and "country" not in kinds
+        country = "KR" if domestic and not kinds & {"country"} else None if domestic else _country(tokens, None)
+        return NameFacts(FIXED_INCOME, country=country, years=_years(tokens), issuer=issuer,
+                         matures=_matures(tokens))
+    if "commodity" in kinds:
+        allowed = {"commodity", "track", "strategy", "exchange"}
+        extra = {t for k, t, _ in tokens if k not in allowed}
+        return NameFacts(COMMODITIES) if extra <= {"액티브", "Enhanced", "S&P"} else None
+    if "fx" in kinds:
+        return NameFacts(FX) if kinds <= {"fx", "track"} else None
+    if kinds & {"exchange", "bond_detail", "term", "rating"}:
+        return None
+    labels = {value for kind, _, value in tokens if kind == "index"}
+    if not labels and kinds <= {"track"} and tracked:
+        labels = {index_label(tracked)} - {None}
+    index = labels.pop() if len(labels) == 1 else None
+    pure = index is not None and kinds <= TRACKING | {"strategy"}
+    paths = {value for kind, _, value in tokens if kind == "sector"} | ({INDEX_SECTORS[index]} if index in INDEX_SECTORS
+                                                                       else set())
+    country = _country(tokens, index)
+    if pure and not paths:
+        return NameFacts(INDEX, index, country=country, index=index)
+    if not (paths or index or kinds & {"theme", "equity", "company", "index"}):
+        return None
+    if NOT_PLAIN_EQUITY.search(core.replace("원유생산기업", "").replace("원유에너지기업", "")):
+        return None
+    levels = () if kinds & {"theme", "company"} else _common(paths)
+    return NameFacts(EQUITY, levels=levels, country=country, index=index if pure else None)
+
+
+def classify_name(name: str, multiple: Decimal, tracked: str | None = None,
+                  tax_exempt: bool = False) -> NameFacts | None:
+    facts = _from_name(name, multiple, tracked)
+    if not tax_exempt:
+        return facts
+    if facts is None:
+        return NameFacts(EQUITY, country="KR") if multiple == 1 and not MIX.search(name) else None
+    if facts.asset_class not in (EQUITY, INDEX) or facts.country not in (None, "KR"):
+        return None
+    return replace(facts, country="KR")
