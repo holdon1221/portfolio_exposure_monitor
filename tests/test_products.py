@@ -219,6 +219,30 @@ def history_db(tmp_path):
     return conn
 
 
+def test_shared_etf_profile_matches_broker_stock_key_and_scales_once(tmp_path):
+    from datetime import datetime, timezone
+    from portfolio_monitor.classification.products import ProductLookup, load_products_text, record_products
+
+    now = datetime(2026, 12, 21, tzinfo=timezone.utc)
+    db = history_db(tmp_path)
+    text = product("SYN", 'type = "single_sector"\nmultiple = "-2"\nsector = "Energy"')
+    stock, etf = (K(kind, "US", "SYN") for kind in ("stock", "etf"))
+    record_products(db, load_products_text(TAX, text), now)
+    record_products(db, load_products_text(TAX, text.replace('kind = "stock"', 'kind = "etf"')), now)
+    lookup = ProductLookup(db, now)
+
+    def compose(_):
+        raise AssertionError("configured ETF must use product exposure")
+
+    assert lookup(K("stock", "XKRX", "SYN")) is None
+    for broker in ("kiwoom", "toss"):
+        leaves = expand(broker, stock, D(100), "exact", lambda k: None, compose, products=lookup).leaves
+        assert len(leaves) == 1 and leaves[0].exposure == D(-200)
+        assert leaves[0].classification.sector == "Energy"
+    assert lookup(stock) == lookup(etf) and len(lookup.used) == 2
+    db.close()
+
+
 def test_regression_product_history_resolves_the_revision_known_at_each_cutoff(tmp_path):
     import sqlite3
     from datetime import datetime, timedelta, timezone
@@ -246,7 +270,7 @@ def test_regression_product_history_resolves_the_revision_known_at_each_cutoff(t
 
 def test_regression_snapshot_knowledge_includes_product_revision_time(tmp_path):
     from datetime import datetime, timedelta, timezone
-    from portfolio_monitor.classification.products import ProductLookup, record_products
+    from portfolio_monitor.classification.products import ProductLookup, load_products_text, record_products
     from portfolio_monitor.config import AccountConfig
     from portfolio_monitor.market.book import QuoteBook
     from portfolio_monitor.models import AccountFetch, FetchStatus, Position
@@ -260,16 +284,34 @@ def test_regression_snapshot_knowledge_includes_product_revision_time(tmp_path):
     fetch = AccountFetch(account_id=account.id, status=FetchStatus.OK, requested_at=minute, received_at=minute,
                          positions=[Position("s", K("stock", "US", "S"), D(10), "KRW", D(100))], cash={"KRW": D(0)})
     repo.record_fetch(conn, fetch, minute, 0, minute + timedelta(seconds=5))
-    f = tmp_path / "p.toml"
-    f.write_text(product("S", 'type = "single_sector"\nmultiple = "2"\nsector = "Health Care"'))
-    record_products(conn, load_products(TAX, f), minute + timedelta(seconds=40))
-    boundary = minute + timedelta(seconds=50)
-    snap = compute_snapshot(conn, [account], QuoteBook(), minute, boundary, minute + timedelta(minutes=5),
+    stock = product("S", 'type = "single_sector"\nmultiple = "2"\nsector = "Health Care"')
+    etf = stock.replace('kind = "stock"', 'kind = "etf"').replace('multiple = "2"', 'multiple = "3"')
+    record_products(conn, load_products_text(TAX, stock), minute + timedelta(seconds=40))
+    record_products(conn, load_products_text(TAX, stock + "\n" + etf), minute + timedelta(seconds=42))
+    boundary = minute + timedelta(seconds=30)
+    snap = compute_snapshot(conn, [account], QuoteBook(), minute, boundary, minute + timedelta(seconds=44),
                             lambda k: None, timedelta(minutes=2), timedelta(minutes=10),
                             lambda knowledge: ProductLookup(conn, knowledge))
     assert snap.exposures["*"]["totals"]["gross"] == D(2000)
-    assert any(kind == "product" for kind, _ in snap.inputs)
-    assert snap.knowledge_used >= minute + timedelta(seconds=40)
+    assert snap.knowledge_used == minute + timedelta(seconds=40)
+
+    switched = minute + timedelta(seconds=45)
+    record_products(conn, load_products_text(TAX, etf), switched)
+    snap = compute_snapshot(conn, [account], QuoteBook(), minute, boundary, switched,
+                            lambda k: None, timedelta(minutes=2), timedelta(minutes=10),
+                            lambda knowledge: ProductLookup(conn, knowledge))
+    assert snap.exposures["*"]["totals"]["gross"] == D(3000)
+    assert ('product', '["stock", "US", "S"]@removed#v3') in snap.inputs
+    assert snap.knowledge_used == switched
+
+    removed = minute + timedelta(seconds=55)
+    record_products(conn, {}, removed)
+    snap = compute_snapshot(conn, [account], QuoteBook(), minute, boundary, removed,
+                            lambda k: None, timedelta(minutes=2), timedelta(minutes=10),
+                            lambda knowledge: ProductLookup(conn, knowledge))
+    assert snap.exposures["*"]["totals"]["gross"] == D(1000)
+    assert ('product', '["etf", "US", "S"]@removed#v4') in snap.inputs
+    assert snap.knowledge_used == removed
 
 
 def test_regression_collector_records_history_and_keeps_it_on_invalid_reload(tmp_path):

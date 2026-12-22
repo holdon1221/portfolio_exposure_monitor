@@ -1,4 +1,10 @@
 [[sic]]
+code = "1311"
+sector = "Energy"
+industry_group = "Energy"
+industry = "Oil, Gas & Fuels"
+
+[[sic]]
 code = "2834"
 sector = "Health Care"
 industry_group = "Pharmaceuticals & Biotechnology"

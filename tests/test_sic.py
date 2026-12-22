@@ -201,7 +201,7 @@ def collector_stub(conn, monkeypatch, members, sec_client, toss_ok=True, held=()
         return sectors_map or SECTORS3, members
 
     async def listings(_):
-        return {}
+        return {}, {}
     monkeypatch.setattr(collector, "toss_sectors", sectors)
     monkeypatch.setattr(collector, "toss_listings", listings)
     monkeypatch.setattr(collector, "component_keys", lambda *a: set())
@@ -534,3 +534,74 @@ def test_ambiguous_company_feed_keeps_prior_sic_and_other_companies_refresh(tmp_
     current = repo.classifications_at(conn, NOW, NOW)
     assert current[("stock", "US", "AAA")]["sub_industry"] == "Biotechnology"
     assert current[("stock", "US", "BBB")]["industry"] == "Medical Devices"
+
+
+def test_shared_listings_keep_funds_out_of_stock_classification_and_sic_fills_stock_gap(tmp_path, monkeypatch):
+    import portfolio_monitor.collector as collector
+    from portfolio_monitor.classification.resolver import classifier_at
+    from portfolio_monitor.exposure.lookthrough import UNKNOWN, expand
+
+    monkeypatch.setenv("PEM_SEC_USER_AGENT", AGENT)
+    conn = connect(tmp_path / "shared.db")
+    migrate(conn)
+    lookups = []
+    transport = sec_transport(lookups, {"1": {"ticker": "BBB", "cik_str": 1}}, "1311")
+    members = {("US", "AAA"): {"1"}, ("US", "BBB"): {"4"}, ("US", "CCC"): {"1"}}
+    stub = collector_stub(conn, monkeypatch, members, SecClient(AGENT, transport=transport), held=[A, B, C])
+
+    async def listings(_):
+        return {}, {A: False, B: False, C: True}
+
+    monkeypatch.setattr(collector, "toss_listings", listings)
+    asyncio.run(stub.refresh_sectors())
+    rows = repo.classifications_at(conn, NOW, NOW)
+    assert rows[("stock", "US", "AAA")]["source"] == "toss"
+    oil = rows[("stock", "US", "BBB")]
+    assert (oil["source"], oil["industry"], oil["sub_industry"]) == ("sec_sic", "Oil, Gas & Fuels", None)
+    assert rows[("stock", "US", "CCC")]["source"] == "toss_listing"
+    assert ("stock", "US", "CCC") not in repo.latest_by_source(conn, "toss")
+    assert len(lookups) == 2
+    classify = classifier_at(conn, NOW, NOW)
+    leaf = expand("broker", C, Decimal(100), "exact", classify, lambda k: None).leaves[0]
+    assert (leaf.classification.asset_class, leaf.reason, leaf.exposure) == (UNKNOWN, "holdings_missing", 100)
+
+    later = NOW + timedelta(days=1)
+    stub.clock = lambda: later
+
+    async def corrected_listings(_):
+        return {}, {C: False}
+
+    monkeypatch.setattr(collector, "toss_listings", corrected_listings)
+    asyncio.run(stub.refresh_sectors())
+    assert repo.classifications_at(conn, later, later)[("stock", "US", "CCC")]["source"] == "toss"
+    assert repo.classifications_at(conn, NOW, NOW)[("stock", "US", "CCC")]["fund"]
+    conn.close()
+
+
+def test_listing_evidence_for_unheld_security_survives_outage_after_reacquisition(tmp_path, monkeypatch):
+    import portfolio_monitor.collector as collector
+
+    monkeypatch.setenv("PEM_SEC_USER_AGENT", AGENT)
+    conn = connect(tmp_path / "sectors.db")
+    migrate(conn)
+    members = {("US", "AAA"): {"1"}}
+    sec = SecClient(AGENT, transport=failing_transport())
+    stub = collector_stub(conn, monkeypatch, members, sec, held=[A])
+    asyncio.run(stub.refresh_sectors())
+    assert effective(conn)["source"] == "toss"
+
+    async def listings(_):
+        return {}, {A: True}
+
+    stub.held = lambda _: []
+    stub.clock = lambda: NOW + timedelta(days=1)
+    monkeypatch.setattr(collector, "toss_listings", listings)
+    asyncio.run(stub.refresh_sectors())
+
+    outage = collector_stub(conn, monkeypatch, members, sec, toss_ok=False, held=[A])
+    outage.clock = lambda: NOW + timedelta(days=2)
+    asyncio.run(outage.refresh_sectors())
+    row = repo.classifications_at(conn, outage.clock(), outage.clock())[("stock", "US", "AAA")]
+    assert row["source"] == "toss_listing" and row["fund"]
+    assert effective(conn)["source"] == "toss"
+    conn.close()
