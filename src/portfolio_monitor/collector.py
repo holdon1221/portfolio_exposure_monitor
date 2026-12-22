@@ -233,12 +233,11 @@ class Collector:
                     failure = exc
                     if isinstance(exc, (AuthError, RateLimitError, httpx.HTTPError)):
                         break
-            self.unprofiled = (self.unprofiled - set(profiles)) | (set(wanted) - set(profiles))
-            if failure is not None:
+            self.unprofiled = (self.unprofiled | set(wanted)) - set(profiles)
+            self.unprofiled &= set(self.held(self.clock()))
+            if self.unprofiled and failure is not None:
                 repo.raise_alert(self.conn, "funds:kiwoom", "warning", "fund profile lookup failed "
                                  f"({getattr(failure, 'code', type(failure).__name__)})", self.clock())
-            elif not self.unprofiled:
-                repo.resolve_alert(self.conn, "funds:kiwoom", self.clock())
         return info, profiles
 
     async def refresh_new_funds(self) -> None:
@@ -257,6 +256,8 @@ class Collector:
             info, profiles = await self.fund_details(pending)
             sync_listing_funds(self.conn, self.taxonomy, set(info), dict.fromkeys(info, True), self.clock(), info,
                                profiles)
+        if not self.unprofiled:
+            repo.resolve_alert(self.conn, "funds:kiwoom", self.clock())
 
     async def refresh_sectors(self) -> None:
         toss, seen, complete = None, set(self.held(self.clock())), True
@@ -394,8 +395,10 @@ class Collector:
             self.sec = SecClient(agent)
         try:
             held = repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now)
+            funds = {InstrumentKey(*key) for key, row in repo.classifications_at(self.conn, now, now).items()
+                     if row["fund"]}
             found, failure = await discover(self.sec, self.registry,
-                                            sorted(held, key=lambda k: (k.kind, k.venue, k.symbol)))
+                                            sorted(held, key=lambda k: (k.kind, k.venue, k.symbol)), funds)
             if found:
                 sync_registry(self.conn, found, self.taxonomy, self.clock())
             results = await collect(self.conn, self.sec, {**found, **self.registry}, self.clock)
@@ -408,6 +411,10 @@ class Collector:
             return
         bad = sorted(k for k, s in results.items() if s == "not_found" or s.startswith("failed")
                      or "without mapped notional" in s)
+        names = {f"{k.kind}:{k.venue}:{k.symbol}" for k in held} | {"discovery"}
+        if unheld := [k for k in bad if k not in names]:
+            log.warning("SEC holdings unavailable for reference ETFs: %s", ", ".join(unheld))
+        bad = [k for k in bad if k in names]
         if bad:
             repo.raise_alert(self.conn, "sec:holdings", "warning",
                              f"SEC holdings unavailable or rejected for {', '.join(bad)}", now)
