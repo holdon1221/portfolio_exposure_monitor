@@ -19,7 +19,7 @@ from pathlib import Path
 import httpx
 
 from portfolio_monitor.adapters import build_adapter, check_distinct_credentials
-from portfolio_monitor.adapters.common import AuthError, ParseError, ProviderError, RateLimitError, guarded_fetch
+from portfolio_monitor.adapters.common import AuthError, ProviderError, RateLimitError, guarded_fetch
 from portfolio_monitor.adapters.kiwoom import KiwoomAdapter
 from portfolio_monitor.adapters.toss import TossAdapter
 from portfolio_monitor.classification.products import ProductLookup, load_products_text, record_products
@@ -59,6 +59,7 @@ SECTOR_INTERVAL = timedelta(hours=24)
 SECTOR_RETRY = timedelta(hours=1)
 FUND_RETRY = timedelta(minutes=5)
 DART_INTERVAL = timedelta(days=7)
+DART_FAILURES = 3
 log = logging.getLogger("portfolio_monitor.collector")
 
 
@@ -116,7 +117,7 @@ class Collector:
         self.dart_task: asyncio.Task | None = None
         self.dart_failed_at: datetime | None = None
         self.dart_at: dict[InstrumentKey, datetime] = {}
-        self.dart_failed: set[InstrumentKey] = set()
+        self.dart_failed: dict[InstrumentKey, datetime] = {}
         self.dart_codes: dict[InstrumentKey, tuple[str, str] | None] = {}
         self.dart_changed = False
         self.corp_codes: dict[str, str] = {}
@@ -236,7 +237,7 @@ class Collector:
                 and (self.dart_failed_at is None or now - self.dart_failed_at >= SECTOR_RETRY):
             if due_codes := self.due_industry_codes(now):
                 self.dart_task = asyncio.create_task(self.refresh_industry_codes(due_codes))
-            else:
+            elif not self.dart_failed:
                 repo.resolve_alert(self.conn, "classification:opendart", now)
         if self.rebalance_at is None or now - self.rebalance_at >= CALENDAR_INTERVAL:
             try:
@@ -277,8 +278,11 @@ class Collector:
         rows, commons = repo.classifications_at(self.conn, now, now), self.commons or {}
         stocks = {commons.get(k, k) for k in self.held(now) if k.kind == "stock" and k.venue == "XKRX"
                   and not rows.get((k.kind, k.venue, k.symbol), {}).get("fund")}
-        due = [k for k in stocks if k not in self.dart_at or now - self.dart_at[k] >= DART_INTERVAL]
-        return sorted(due, key=lambda k: (k in self.dart_failed, k in self.dart_at, k.symbol))
+        self.dart_failed = {k: at for k, at in self.dart_failed.items() if k in stocks}
+        due = [k for k in stocks if (now - self.dart_failed[k] >= SECTOR_RETRY if k in self.dart_failed
+                                     else k not in self.dart_at or now - self.dart_at[k] >= DART_INTERVAL)]
+        asked = self.dart_at | self.dart_failed
+        return sorted(due, key=lambda k: (k in asked, asked.get(k, now), k.symbol))
 
     def industry_codes(self, keys) -> dict[InstrumentKey, tuple[str, str]]:
         stored = repo.latest_by_source(self.conn, DART)
@@ -297,13 +301,15 @@ class Collector:
                                               or now - self.corp_codes_at >= SECTOR_INTERVAL):
             try:
                 self.corp_codes = await self.dart.corp_codes()
-            except ParseError as exc:
-                raise ProviderError(exc.code) from None
+            except Exception:
+                self.dart_failed_at = self.clock()
+                raise
             self.corp_codes_at = now
         return self.corp_codes.get(symbol)
 
     async def refresh_industry_codes(self, keys: list[InstrumentKey]) -> None:
-        known, failure = self.industry_codes(keys), None
+        known, failure, failures = self.industry_codes(keys), None, 0
+        self.dart_failed_at = None
         for key in keys:
             stored = known.get(key, (None, None))[1]
             try:
@@ -312,20 +318,22 @@ class Collector:
                 if code is None and stored and (corp := await self.corp_code(key.symbol)) not in (None, stored):
                     code = await self.dart.industry(corp, key.symbol)
             except Exception as exc:
-                failure = exc
-                self.dart_failed.add(key)
-                if isinstance(exc, ParseError):
-                    continue
-                break
+                failure, failures = exc, failures + 1
+                self.dart_failed[key] = self.clock()
+                if failures == DART_FAILURES or isinstance(exc, (AuthError, RateLimitError)):
+                    self.dart_failed_at = self.clock()
+                if self.dart_failed_at is not None:
+                    break
+                continue
+            failures = 0
             self.dart_at[key] = self.clock()
-            self.dart_failed.discard(key)
+            self.dart_failed.pop(key, None)
             self.dart_codes[key] = (code, corp) if code else None
             self.dart_changed |= self.dart_codes[key] != known.get(key)
         if failure is None:
-            self.dart_failed_at = None
-            repo.resolve_alert(self.conn, "classification:opendart", self.clock())
+            if not self.dart_failed:
+                repo.resolve_alert(self.conn, "classification:opendart", self.clock())
         else:
-            self.dart_failed_at = self.clock()
             repo.raise_alert(self.conn, "classification:opendart", "warning", "OpenDART industry lookup failed "
                              f"({getattr(failure, 'code', type(failure).__name__)})", self.clock())
 
