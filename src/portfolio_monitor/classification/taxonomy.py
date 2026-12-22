@@ -21,7 +21,9 @@ class Taxonomy:
     paths: dict[str, tuple[str, str, str, str]]
     themes: dict[str, tuple[str, ...]]
 
-    def path(self, sub_industry: str) -> tuple[str, str, str, str]:
+    def path(self, sub_industry: str) -> tuple[str | None, ...]:
+        if " > " in sub_industry or sub_industry in SECTORS:
+            return self.prefix(tuple(sub_industry.split(" > ")))
         try:
             return self.paths[sub_industry]
         except KeyError:

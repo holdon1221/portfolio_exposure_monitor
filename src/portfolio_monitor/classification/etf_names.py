@@ -138,6 +138,11 @@ CASH_WORDS = {"채권", "국채", "국공채", "미국", "일본", "달러", "�
               " ", "머니마켓"} | set(OVERNIGHT.split("|"))
 DOMESTIC_BONDS = {"국고채", "통안채", "국고통안", "특수채", "특수은행채", "KOFR금리", "CD금리", "CD1년금리"}
 MAX_NAME = 120
+ETN = re.compile(r"\s*ETN\s*(\(H\))?\s*[A-Z]?$")
+ETN_FACTOR = re.compile(r"(인버스)?\s*(-?\d(?:\.\d)?)X\s*(?:레버리지)?")
+ETN_SPELLINGS = ((r"(?<!미국)S&P\s?500", "미국S&P500"), (r"(?<!미국)나스닥\s?100", "미국나스닥100"),
+                 (r"KOSPI\s?200|코스피\s200", "코스피200"), (r"KOSDAQ\s?150|코스닥\s150", "코스닥150"),
+                 (r"Russell\s?2000", "미국러셀2000"), (r"미국달러\s선물", "미국달러선물"), (r"블룸버그|솔랙티브", ""))
 
 
 @dataclass(frozen=True)
@@ -254,11 +259,27 @@ def _from_name(name: str, multiple: Decimal, tracked: str | None) -> NameFacts |
     return NameFacts(EQUITY, levels=levels, country=country, index=index if pure else None)
 
 
+def _etn(name: str, multiple: Decimal) -> str | None:
+    name = ETN.sub(r"\1", name)
+    for spelling, word in ETN_SPELLINGS:
+        name = re.sub(spelling, word, name)
+    found = ETN_FACTOR.search(name)
+    if found is None:
+        return name
+    if Decimal(found[2]) * (-1 if found[1] else 1) != multiple:
+        return None
+    word = ("인버스" if multiple < 0 else "") + ("레버리지" if abs(multiple) > 1 else "")
+    return f"{name[:found.start()]} {word}{name[found.end():]}"
+
+
 def classify_name(name: str, multiple: Decimal, tracked: str | None = None,
                   tax_exempt: bool = False) -> NameFacts | None:
-    if len(name) > MAX_NAME:
+    note = ETN.search(name[:MAX_NAME])
+    if len(name) > MAX_NAME or note and (name := _etn(name, multiple)) is None:
         return None
     facts = _from_name(name, multiple, tracked)
+    if note and facts is not None and facts.asset_class == CASH_EQUIVALENT:
+        facts = NameFacts(FIXED_INCOME)
     if not tax_exempt:
         return facts
     if facts is None:
