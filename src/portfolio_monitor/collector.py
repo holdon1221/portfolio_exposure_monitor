@@ -227,7 +227,7 @@ class Collector:
                     unseen - self.sectors_reused or self.dart_changed
                     or self.industries_failed_at is not None and now - self.industries_failed_at >= SECTOR_RETRY):
                 self.sectors_task = asyncio.create_task(self.refresh_sectors(reuse=True))
-        if self.dart is not None and (self.commons is not None or self.toss_market is None) \
+        if self.dart is not None and self.commons is not None \
                 and (self.dart_task is None or self.dart_task.done()) \
                 and (self.dart_failed_at is None or now - self.dart_failed_at >= SECTOR_RETRY):
             if due_codes := self.due_industry_codes(now):
@@ -305,7 +305,7 @@ class Collector:
                 code = await self.dart.industry(corp, key.symbol) if corp else None
                 if code is None and stored and (corp := await self.corp_code(key.symbol)) not in (None, stored):
                     code = await self.dart.industry(corp, key.symbol)
-            except (ProviderError, PermissionError, ValueError) as exc:
+            except Exception as exc:
                 failure = exc
                 if isinstance(exc, ParseError):
                     continue
@@ -751,7 +751,8 @@ async def serve(config: Path) -> None:
     try:
         key = load_key(secrets)
         dart = OpenDartClient(key) if key else None
-        repo.resolve_alert(conn, "opendart:key", now)
+        for alert in ("opendart:key",) if dart else ("opendart:key", "classification:opendart"):
+            repo.resolve_alert(conn, alert, now)
     except ConfigError as exc:
         repo.raise_alert(conn, "opendart:key", "warning", f"OpenDART is off: {exc}", now)
     collector = Collector(settings, conn, adapters, toss_market, PublicFeeds(), book, dart=dart)

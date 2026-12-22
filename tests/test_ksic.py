@@ -1,5 +1,6 @@
 import asyncio
 import json
+import zlib
 from datetime import timedelta
 
 import pytest
@@ -9,8 +10,9 @@ from portfolio_monitor.classification.krx import load_krx_mapping
 from portfolio_monitor.classification.ksic import DISAGREES, ksic_paths, ksic_rows, load_ksic_mapping
 from portfolio_monitor.classification.resolver import equity_row
 from portfolio_monitor.classification.taxonomy import TaxonomyError, load_taxonomy
+from portfolio_monitor.models import InstrumentKey as K
 from portfolio_monitor.storage import repo
-from tests.test_krx import A, LATER, NOW, PREFERRED, Harness, levels, upname
+from test_krx import A, LATER, NOW, PREFERRED, Harness, levels, upname
 
 TAX = load_taxonomy()
 MAPPING = load_ksic_mapping(TAX)
@@ -41,7 +43,7 @@ def test_longest_mapped_prefix_decides_and_holding_companies_have_no_industry(co
     ("201", {"toss": "Shipbuilding", "listed": "화학"}, "refused"),
     ("201", {"toss": "Specialty Chemicals", "listed": "금속"}, None),
     ("201", {"toss": "Steel", "listed": "금속"}, None),
-    ("201", {"listed": "제약"}, "refused"),
+    ("201", {"listed": "제약"}, None),
     ("201", {"toss": "Specialty Chemicals"}, None),
     ("212", {"toss": "Health Care"}, ("Health Care", "Pharmaceuticals & Biotechnology")),
     ("192", {"candidates": ("Batteries & Energy Storage", "Specialty Chemicals", "Refining & Marketing"),
@@ -144,13 +146,25 @@ def test_an_outage_keeps_the_class_and_is_retried_hourly(tmp_path):
     assert "900010" in dart.calls and "classification:opendart" not in h.alerts()
 
 
-def test_a_bad_corp_code_file_stops_the_round(tmp_path):
+@pytest.mark.parametrize("error", [ParseError("corp_codes_short"), zlib.error("bad"), RuntimeError("encrypted"),
+                                   RecursionError(), TypeError("unhashable")])
+def test_any_failure_stops_the_round_for_an_hour(tmp_path, error):
     dart = Dart({})
-    dart.error = ParseError("corp_codes_short")
+    dart.error = error
     h = DartHarness(tmp_path, dart)
     h.hold(A, LATER)
-    h.tick()
+    for _ in range(3):
+        h.tick(minutes=1)
     assert dart.calls == ["corp_codes"] and "classification:opendart" in h.alerts()
+
+
+def test_code_never_withdraws_a_class_that_only_krx_gives(tmp_path):
+    dart = Dart({"900030": "201"}, listed=("900030",))
+    h = DartHarness(tmp_path, dart, upname(k900030="제약"))
+    h.hold(K("stock", "XKRX", "900030"))
+    h.tick()
+    assert dart.calls == ["corp_codes", "900030"]
+    assert h.source(K("stock", "XKRX", "900030")) == "krx_industry"
 
 
 def test_refused_class_is_withdrawn_and_returns_when_the_code_changes(tmp_path):
