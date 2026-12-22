@@ -261,10 +261,18 @@ def test_inverse_approximation_uncovered_follows_parent_sign():
 
 
 def test_fund_without_holdings_is_unknown():
-    fund = Classification(EQUITY, "Industrials", entity="Some ETF", fund=True)
+    fund = Classification("Unknown data", entity="Some ETF", fund=True, multiple=ONE)
     out = expand(ACC, A, D(100), "exact", {A: fund}.get, {}.get)
     assert [(leaf.classification.asset_class, leaf.reason) for leaf in out.leaves] == [("Unknown data",
                                                                                        "holdings_missing")]
+
+
+def test_fund_without_a_multiple_is_unvalued_not_long():
+    fund = Classification("Fixed Income", entity="Some ETF", fund=True)
+    out = expand(ACC, A, D(100), "exact", {A: fund}.get, {}.get)
+    assert out.leaves == [] and len(out.unvalued) == 1
+    result = aggregate(out.leaves, D(100), True, out.unvalued)
+    assert not result["exposure_complete"] and result["coverage"]["unvalued_positions"] == 1
 
 
 def test_weakest_quality_survives_recursion():
@@ -615,7 +623,7 @@ def test_regression_currency_metadata_on_every_row_and_leg_and_version_bump():
     assert (row["currency_kind"], row["iso"]) == (None, None) and not result.currency_complete
     legs = {leg["currency"]: leg for leg in result.fx_legs}
     assert legs["CNH"]["currency_kind"] is None and legs["XDR"]["currency_kind"] is None
-    assert CALCULATION_VERSION == "calc-2026.5"
+    assert CALCULATION_VERSION == "calc-2026.6"
 
 
 def test_regression_unknown_and_untyped_currencies_are_incomplete_not_guessed():
@@ -719,7 +727,7 @@ def test_regression_coin_margin_converts_through_collateral_quote_and_side_survi
 
 def test_regression_calculation_version_marks_new_rules():
     from portfolio_monitor.snapshot import CALCULATION_VERSION
-    assert CALCULATION_VERSION == "calc-2026.5"
+    assert CALCULATION_VERSION == "calc-2026.6"
 
 
 def test_regression_cross_margin_row_reports_requirement_not_assigned_margin():

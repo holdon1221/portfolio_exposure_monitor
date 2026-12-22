@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 
 from portfolio_monitor.models import InstrumentKey
@@ -14,6 +14,7 @@ ETF_CASH = "Cash (ETF-internal)"
 ETF_UNITEMIZED = "Unitemized balance (ETF-internal)"
 OTHER = "Other"
 FX = "FX"
+MULTI_ASSET = "Multi-Asset"
 INDEX = "Index"
 FIXED_INCOME = "Fixed Income"
 COMMODITIES = "Commodities"
@@ -103,8 +104,8 @@ def classified_leaf(account: str, key: InstrumentKey, cls: Classification | None
     if cls is None:
         return Leaf(account, entity, Classification(UNKNOWN), value, quality, path, "unclassified")
     if cls.fund:
-        value *= cls.multiple or ONE
-        if cls.asset_class == EQUITY:
+        value *= cls.multiple
+        if cls.asset_class == UNKNOWN:
             return unknown_leaf(account, entity, value, path, "holdings_missing", quality)
         return Leaf(account, symbol(key), cls, value, worst(quality, "approximated"), path)
     return Leaf(account, entity, cls, value, quality, path)
@@ -137,13 +138,17 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
             return out
     if product is not None:
         leaf_quality = worst(quality, "approximated") if product.type == "covered_call" else quality
-        out.leaves.append(Leaf(account, symbol(key), product.classification, value * product.multiple, leaf_quality,
-                               here))
+        out.leaves.append(Leaf(account, symbol(key), replace(product.classification, fund=True),
+                               value * product.multiple, leaf_quality, here))
         out.products.add(product.ref)
         return out
     composition = compose(key)
     if composition is None:
-        out.leaves.append(classified_leaf(account, key, classify(key), value, quality, here))
+        cls = classify(key)
+        if cls is not None and cls.fund and cls.multiple is None:
+            out.unvalued.append("/".join(here))
+        else:
+            out.leaves.append(classified_leaf(account, key, cls, value, quality, here))
         return out
     if symbol(key) in path or len(path) >= MAX_DEPTH:
         out.leaves.append(unknown_leaf(account, symbol(key), value, here, "cycle", quality))

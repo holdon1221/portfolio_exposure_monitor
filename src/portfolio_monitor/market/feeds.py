@@ -276,9 +276,10 @@ async def toss_listings(adapter: TossAdapter) -> tuple[dict[str, tuple[str, str]
 
 
 async def toss_fund_info(adapter: TossAdapter,
-                         keys: list[InstrumentKey]) -> dict[InstrumentKey, tuple[str, Decimal]]:
-    out: dict[InstrumentKey, tuple[str, Decimal]] = {}
-    by_symbol = {k.symbol: k for k in keys}
+                         keys: list[InstrumentKey]) -> dict[InstrumentKey, tuple[str, Decimal | None]]:
+    out: dict[InstrumentKey, tuple[str, Decimal | None]] = {}
+    by_symbol = {k.symbol: k for k in keys
+                 if (KR_SYMBOL_RE if k.venue == "XKRX" else US_SYMBOL_RE).fullmatch(k.symbol)}
     symbols = sorted(by_symbol)
     for start in range(0, len(symbols), MAX_SYMBOLS):
         rows = (await adapter.get(STOCKS, {"symbols": ",".join(symbols[start:start + MAX_SYMBOLS])}))["result"]
@@ -292,9 +293,8 @@ async def toss_fund_info(adapter: TossAdapter,
             try:
                 factor = num(row.get("leverageFactor"), "leverageFactor")
             except ParseError:
-                continue
-            if factor and abs(factor) <= MAX_LEVERAGE:
-                out[key] = name.strip(), factor
+                factor = None
+            out[key] = name.strip(), factor if factor and abs(factor) <= MAX_LEVERAGE else None
     return out
 
 
