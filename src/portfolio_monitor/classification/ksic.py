@@ -78,8 +78,6 @@ def ksic_rows(taxonomy: Taxonomy, rows: dict[InstrumentKey, dict], candidates: d
         elif not toss:
             settled = agree({_target(p) for p in own}, listed) if listed else set(own)
             confidence = "0.7" if listed else "0.6"
-            if not settled:
-                refused.add(key)
         elif len(toss) == 1 and listed and code[:2] not in MARKET_NEUTRAL and not agree(toss, listed):
             refused.add(key)
         levels = common_levels([p + (None,) * (4 - len(p)) for p in settled]) if settled else ()

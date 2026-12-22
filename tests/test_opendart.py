@@ -49,12 +49,14 @@ def test_key_file_is_read_only_when_private(tmp_path):
     assert load_key({"app": {}}) is None
     assert load_key({"opendart": {"api_key_file": str(path)}}) == KEY
     path.chmod(0o640)
-    with pytest.raises(ConfigError, match="group or others"):
+    with pytest.raises(ConfigError, match="mode 600"):
         load_key({"opendart": {"api_key_file": str(path)}})
     link = tmp_path / "link"
     link.symlink_to(path)
-    with pytest.raises(ConfigError, match="cannot open"):
-        load_key({"opendart": {"api_key_file": str(link)}})
+    for bad in (str(link), str(tmp_path), "~no-such-user-here/key", KEY):
+        with pytest.raises(ConfigError, match="mode 600") as caught:
+            load_key({"opendart": {"api_key_file": bad}})
+        assert bad not in str(caught.value)
 
 
 @pytest.mark.parametrize("content", ["", "short", KEY + "x", KEY[:-1] + "&"])

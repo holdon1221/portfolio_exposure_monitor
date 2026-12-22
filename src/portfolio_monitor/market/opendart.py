@@ -47,7 +47,10 @@ def load_key(secrets: dict) -> str | None:
     path = section.get("api_key_file") if isinstance(section, dict) else None
     if not isinstance(path, str) or not path:
         raise ConfigError("secrets [opendart] needs api_key_file")
-    key = read_private(Path(path).expanduser(), "OpenDART key").decode("ascii", "replace").strip()
+    try:
+        key = read_private(Path(path).expanduser(), "OpenDART key").decode("ascii", "replace").strip()
+    except (ConfigError, OSError, RuntimeError):
+        raise ConfigError("the OpenDART key file must be a readable regular file of this user with mode 600") from None
     if not KEY_RE.fullmatch(key):
         raise ConfigError("the OpenDART key file must hold one 40-character key")
     return key
