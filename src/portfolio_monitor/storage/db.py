@@ -7,10 +7,9 @@ from pathlib import Path
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 
 
-def connect(path: Path | str, readonly: bool = False, snapshot: bool = False) -> sqlite3.Connection:
+def connect(path: Path | str, readonly: bool = False) -> sqlite3.Connection:
     if readonly:
-        mode = "ro&immutable=1" if snapshot else "ro"
-        conn = sqlite3.connect(f"file:{path}?mode={mode}", uri=True, isolation_level=None, check_same_thread=False)
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, isolation_level=None, check_same_thread=False)
     else:
         conn = sqlite3.connect(path, isolation_level=None)
         conn.execute("PRAGMA journal_mode=WAL")

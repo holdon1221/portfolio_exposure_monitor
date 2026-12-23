@@ -3,6 +3,7 @@ import base64
 import os
 import stat
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal as D
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,8 +13,13 @@ from portfolio_monitor.adapters.common import ReadOnlyClient
 from portfolio_monitor.adapters.egress_connect import ConnectProxy, main as proxy_main
 from portfolio_monitor.api import create_app
 from portfolio_monitor.auth import hash_password
-from portfolio_monitor.storage.backup import STATUS_FILE, publish_replica
+from portfolio_monitor.models import FetchStatus, AccountFetch, InstrumentKey, Position
+from portfolio_monitor.config import AccountConfig
+from portfolio_monitor.ohlc import compact_history, eligible_minutes
+from portfolio_monitor.storage import repo
+from portfolio_monitor.storage.backup import STATUS_FILE
 from portfolio_monitor.storage.db import connect, migrate
+from portfolio_monitor.storage.replica import publish_replica
 
 TOSS_SPEC = """GET /api/v1/accounts
 GET /api/v1/buying-power
@@ -98,7 +104,7 @@ def test_publish_replica_is_consistent_private_and_journal_free(tmp_path):
     assert (replica / STATUS_FILE).read_text().startswith('{"at"')
     os.chmod(replica, 0o550)
     try:
-        reader = connect(target, readonly=True, snapshot=True)
+        reader = connect(target, readonly=True)
         assert reader.execute("SELECT component FROM heartbeats").fetchone()[0] == "collector"
         assert reader.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
         reader.close()
@@ -107,7 +113,7 @@ def test_publish_replica_is_consistent_private_and_journal_free(tmp_path):
         os.chmod(replica, 0o750)
     conn.execute("INSERT INTO heartbeats (component, at) VALUES ('api', 'x')")
     publish_replica(path, replica)
-    reader = connect(target, readonly=True, snapshot=True)
+    reader = connect(target, readonly=True)
     assert reader.execute("SELECT COUNT(*) FROM heartbeats").fetchone()[0] == 2
     reader.close()
     conn.close()
@@ -121,7 +127,7 @@ def test_api_serves_from_replica_only(tmp_path):
     conn.close()
     os.chmod(replica, 0o550)
     try:
-        app = create_app(replica / "monitor.db", hash_password("pw pw pw pw"), "k" * 48, snapshot=True)
+        app = create_app(replica / "monitor.db", hash_password("pw pw pw pw"), "k" * 48)
         client = TestClient(app, base_url="https://testserver", client=("127.0.0.1", 50000))
         assert client.post("/v1/login", json={"password": "pw pw pw pw"}).status_code == 200
         assert client.get("/v1/health").status_code == 200
@@ -244,10 +250,19 @@ def test_collector_publishes_at_most_once_a_minute(tmp_path):
     collector = Collector(settings, conn, {}, None, None, QuoteBook(), clock=lambda: now)
     asyncio.run(collector.publish(now))
     first = (replica / "monitor.db").stat().st_ino
+
+    def beats():
+        reader = connect(replica / "monitor.db", readonly=True)
+        try:
+            return reader.execute("SELECT COUNT(*) FROM heartbeats").fetchone()[0]
+        finally:
+            reader.close()
+
+    conn.execute("INSERT INTO heartbeats (component, at) VALUES ('api', 'x')")
     asyncio.run(collector.publish(now + timedelta(seconds=30)))
-    assert (replica / "monitor.db").stat().st_ino == first
+    assert beats() == 1
     asyncio.run(collector.publish(now + timedelta(seconds=61)))
-    assert (replica / "monitor.db").stat().st_ino != first
+    assert beats() == 2 and (replica / "monitor.db").stat().st_ino == first
 
 
 def test_symlinked_live_database_into_replica_is_rejected(tmp_path):
@@ -288,4 +303,148 @@ def test_live_database_resolving_inside_replica_dir_is_rejected(tmp_path):
                    f'replica_dir = "{replica}"\n')
     with pytest.raises(ConfigError):
         load_settings(cfg)
+    conn.close()
+
+
+ACCOUNT = AccountConfig(id="00000000-0000-4000-8000-000000000001", provider="toss", type="brokerage", label="T",
+                        secret="synthetic")
+START = datetime(2026, 9, 1, tzinfo=timezone.utc)
+
+
+def record_minute(conn, minute, kind="timely", nav="1000", quality="exact"):
+    fetch = AccountFetch(account_id=ACCOUNT.id, status=FetchStatus.OK, requested_at=minute, received_at=minute,
+                         cash={"KRW": D(nav)}, positions=[
+                             Position("p", InstrumentKey("stock", "US", f"S{minute.minute}"), D(1), "USD", D(2))])
+    repo.record_fetch(conn, fetch, minute, repo.next_attempt(conn, ACCOUNT.id, minute), minute)
+    totals = {"nav_krw": D(nav), "usd_krw": D(1400), "cash": D(nav), "stablecoins": D(0), "long": D(0), "short": D(0),
+              "net": D(0), "gross": D(0), "nav_quality": quality,
+              "completeness": "complete" if quality == "exact" else "partial"}
+    payload = {"totals": {"gross": nav, "net": "0", "gross_pct": None, "net_pct": None}, "nav": nav, "coverage": {},
+               "ratios_defined": True, "accounts": {}, "dimensions": {"asset_class": {}, "sector": {"Tech": {
+                   "long": nav, "short": "0", "net": nav, "gross": nav}}}}
+    later = minute + timedelta(seconds=50 if kind == "timely" else 90)
+    assert repo.write_portfolio_revision(conn, minute, kind, minute, later, later, totals, [("run", f"{kind}{nav}")],
+                                         {"*": payload, ACCOUNT.id: payload}, "v1")
+
+
+def answers(db):
+    client = TestClient(create_app(db, hash_password("pw pw pw pw"), "k" * 48), base_url="https://testserver",
+                        client=("127.0.0.1", 50000))
+    assert client.post("/v1/login", json={"password": "pw pw pw pw"}).status_code == 200
+    span = {"from": "2026-09-01T00:00:00Z", "to": "2026-09-01T02:00:00Z"}
+    out = {}
+    for path, params in [("portfolio/latest", {}), ("portfolio/latest", {"revision": "timely"}),
+                         ("portfolio/history", span), ("portfolio/history", {**span, "revision": "timely"}),
+                         ("portfolio/ohlc", {**span, "interval": "1m"}), ("portfolio/ohlc", {**span, "interval": "5m"}),
+                         ("exposures", {}), ("exposures", {"account": ACCOUNT.id, "at": "2026-09-01T00:03:00Z"}),
+                         ("exposures/history", {**span, "entity": "Tech", "resolution": "1m"}), ("accounts", {}),
+                         (f"accounts/{ACCOUNT.id}/positions", {}), ("etfs", {}), ("etfs/1/holdings", {}),
+                         ("rebalance-events", {}), ("health", {})]:
+        response = client.get(f"/v1/{path}", params=params)
+        body = response.json()
+        for volatile in ("now", "heartbeat_age_seconds", "db_bytes", "disk_free_bytes"):
+            body.pop(volatile, None)
+        out[path, tuple(params.items())] = response.status_code, body
+    return out
+
+
+def test_incremental_replica_answers_like_the_live_database(tmp_path):
+    conn, path = live_db(tmp_path)
+    replica = tmp_path / "replica"
+    replica.mkdir()
+    target = replica / "monitor.db"
+    repo.register_account(conn, ACCOUNT, START)
+
+    def same(rebuild=False):
+        inode = target.stat().st_ino if target.exists() else None
+        publish_replica(path, replica, rebuild)
+        assert rebuild or inode in (None, target.stat().st_ino)
+        live, copy = answers(path), answers(target)
+        assert live == copy
+        return copy
+
+    same()
+    for m in range(12):
+        record_minute(conn, START + timedelta(minutes=m), nav=str(1000 + m))
+    repo.raise_alert(conn, "a", "warning", "synthetic", START)
+    first = same()
+    assert len(first["portfolio/ohlc", (("from", "2026-09-01T00:00:00Z"), ("to", "2026-09-01T02:00:00Z"),
+                                        ("interval", "1m"))][1]["bars"]) == 12
+    record_minute(conn, START + timedelta(minutes=10), "late", "2000")
+    record_minute(conn, START + timedelta(minutes=11), "late", "3000", "partial")
+    repo.resolve_alert(conn, "a", START)
+    repo.record_gap_range(conn, START + timedelta(minutes=20), START + timedelta(minutes=30), "skipped", START)
+    conn.execute("""INSERT INTO etf_versions (etf_id, as_of_date, effective_at, effective_basis, retrieved_at,
+                    recorded_at, source_kind, sha256, completeness) VALUES (1, '2026-08-01', '2026-08-01', 'rule',
+                    '2026-08-01', '2026-08-01', 'issuer_full', 'x', 'complete')""")
+    conn.execute("INSERT INTO etf_holdings (version_id, component_key, kind) VALUES (1, 'c', 'security')")
+    second = same()
+    assert second["health", ()][1]["open_alerts"] == [] and second["etfs/1/holdings", ()][0] == 200
+    now = START + timedelta(days=100)
+    compacted = compact_history(conn, now, eligible_minutes(conn, now))
+    assert compacted["minutes"] == 11
+    third = same()
+    record_minute(conn, START + timedelta(minutes=3), "late", "9000")
+    assert same() != third
+    same(rebuild=True)
+    conn.close()
+
+
+def test_history_of_single_minute_buckets_is_refreshed_after_compaction(tmp_path):
+    conn, path = live_db(tmp_path)
+    replica = tmp_path / "replica"
+    replica.mkdir()
+    repo.register_account(conn, ACCOUNT, START)
+    record_minute(conn, START)
+    publish_replica(path, replica)
+    now = START + timedelta(days=100)
+    assert compact_history(conn, now, eligible_minutes(conn, now)) == {
+        "cutoff": "2026-09-11T00:00:00.000000Z", "minutes": 1, "buckets": 1}
+    publish_replica(path, replica, False)
+    reader = connect(replica / "monitor.db", readonly=True)
+    assert [r["span_minutes"] for r in reader.execute("SELECT * FROM nav_history")] == [5]
+    reader.close()
+    conn.close()
+
+
+def test_replica_leaves_out_what_the_api_does_not_read(tmp_path):
+    conn, path = live_db(tmp_path)
+    replica = tmp_path / "replica"
+    replica.mkdir()
+    repo.register_account(conn, ACCOUNT, START)
+    record_minute(conn, START)
+    publish_replica(path, replica)
+    record_minute(conn, START + timedelta(minutes=1))
+    publish_replica(path, replica, False)
+    reader = connect(replica / "monitor.db", readonly=True)
+    names = {r[0] for r in reader.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert names.isdisjoint({"raw_responses", "price_batches", "snapshot_inputs"})
+    assert reader.execute("SELECT COUNT(*), COUNT(inputs) FROM portfolio_snapshots").fetchone()[:] == (2, 0)
+    reader.close()
+    conn.close()
+
+
+def test_failed_update_is_followed_by_a_rebuild(tmp_path):
+    from portfolio_monitor.collector import Collector
+    from portfolio_monitor.config import Settings
+    from portfolio_monitor.market.book import QuoteBook
+
+    conn, path = live_db(tmp_path)
+    replica = tmp_path / "replica"
+    replica.mkdir()
+    settings = Settings(data_dir=path.parent, secrets_file=tmp_path / "s.toml", accounts=(), replica_dir=replica)
+    now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    collector = Collector(settings, conn, {}, None, None, QuoteBook(), clock=lambda: now)
+    asyncio.run(collector.publish(now))
+    (replica / "monitor.db").write_bytes(b"damaged" * 1000)
+    (replica / "monitor.db-journal").write_bytes(b"left over")
+    asyncio.run(collector.publish(now + timedelta(minutes=2)))
+    alert = "SELECT resolved_at FROM alerts WHERE alert_key = 'replica'"
+    assert conn.execute(alert).fetchone()[0] is None
+    asyncio.run(collector.publish(now + timedelta(minutes=4)))
+    assert conn.execute(alert).fetchone()[0] is not None
+    assert sorted(p.name for p in replica.iterdir()) == ["monitor.db"]
+    reader = connect(replica / "monitor.db", readonly=True)
+    assert reader.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    reader.close()
     conn.close()
