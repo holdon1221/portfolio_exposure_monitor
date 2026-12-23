@@ -187,7 +187,7 @@ def _backup_time(path: Path) -> datetime | None:
 
 
 def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: Path | None = None,
-               sessions: Sessions | None = None, snapshot: bool = False) -> FastAPI:
+               sessions: Sessions | None = None) -> FastAPI:
     app = FastAPI(title="Portfolio Exposure Monitor", docs_url=None, redoc_url=None, openapi_url=None)
     sessions = sessions or Sessions(session_key)
     limiter = LoginLimiter()
@@ -219,7 +219,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         return response
 
     def db():
-        conn = connect(db_path, readonly=True, snapshot=snapshot)
+        conn = connect(db_path, readonly=True)
         try:
             yield conn
         finally:
@@ -529,7 +529,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.replica and Path(f"{settings.db_path}-wal").exists():
             raise ConfigError(f"{settings.db_path} has a live WAL; --replica needs the published replica")
         app = create_app(settings.db_path, app_secrets["password_hash"], app_secrets["session_key"],
-                         web if web.is_dir() else None, snapshot=args.replica)
+                         web if web.is_dir() else None)
     except (ConfigError, KeyError, OSError, ValueError) as exc:
         print(f"api error: {exc}", file=sys.stderr)
         return 2
