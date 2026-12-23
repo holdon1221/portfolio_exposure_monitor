@@ -141,3 +141,22 @@ console.log(JSON.stringify([currencyName("unknown"), currencyName("XCG", false),
                             CURRENCY_KIND_KO.unknown]));"""
     result = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
     assert json.loads(result.stdout) == ["통화 미확인", "XCG · 미확인 통화", "미국 달러 (USD)", "통화 미확인"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("password", [True, False])
+def test_password_controls_follow_the_login_mode(password):
+    source = (WEB / "app.js").read_text()
+    boot = "async function boot(" + source.split("async function boot(", 1)[1].split("\nfunction online(", 1)[0]
+    script = boot + f"""
+const nodes = {{ logout: {{}}, password: {{}}, submit: {{}} }};
+const $ = (id) => id === "login" ? {{ querySelector: () => nodes.submit }} : nodes[id];
+const state = {{ probe: 0, reconnects: 0, authenticated: false }};
+let shown = null;
+const showLogin = (message) => {{ shown = message; }};
+const timedFetch = async () => ({{ response: {{ ok: true }}, body: {{ authenticated: false, password: {json.dumps(password)} }} }});
+boot("expired").then(() => console.log(JSON.stringify([nodes.logout.hidden, nodes.password.hidden, nodes.submit.hidden, shown])));
+"""
+    out = json.loads(subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True, timeout=5).stdout)
+    assert out[:3] == [not password] * 3
+    assert (out[3] == "expired") is password and out[3]
