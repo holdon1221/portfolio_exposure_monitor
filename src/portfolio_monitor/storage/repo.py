@@ -6,6 +6,7 @@ import json
 import sqlite3
 import uuid
 import zlib
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -256,15 +257,15 @@ def insert_price_batch(conn: sqlite3.Connection, kind: str, source: str, receive
     return row["batch_id"], parse_iso(row["recorded_at"])
 
 
-def recent_price_batches(conn: sqlite3.Connection, since: datetime) -> list[dict]:
+def recent_price_batches(conn: sqlite3.Connection, since: datetime) -> Iterator[dict]:
     rows = conn.execute(
         """SELECT batch_id, kind, source, received_at, recorded_at, payload FROM price_batches
            WHERE received_at >= ? ORDER BY received_at, batch_id""",
         (iso(since),),
-    ).fetchall()
-    return [{"batch_id": r["batch_id"], "kind": r["kind"], "source": r["source"],
+    )
+    return ({"batch_id": r["batch_id"], "kind": r["kind"], "source": r["source"],
              "received_at": parse_iso(r["received_at"]), "recorded_at": parse_iso(r["recorded_at"]),
-             "payload": unpack(r["payload"])} for r in rows]
+             "payload": unpack(r["payload"])} for r in rows)
 
 
 CLASSIFICATION_PRECEDENCE = {"override": 0, "sec": 1, "krx": 1, "toss_listing": 1, "share_class": 1,
