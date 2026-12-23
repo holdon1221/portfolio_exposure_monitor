@@ -15,6 +15,13 @@ jobs:
       - run: uv python install 3.12
       - run: uv sync --locked
       - run: uv run pytest
+  container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f deploy/container/Dockerfile -t pem:local .
+      - run: deploy/container/check.sh
   mcp-policy:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

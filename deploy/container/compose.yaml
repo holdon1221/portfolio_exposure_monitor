@@ -35,7 +35,7 @@ services:
     command: [sh, -c, "set -a; . /config/egress.env; exec pem-egress-connect --container --listen 0.0.0.0:3128"]
     volumes: ["egress-config:/config:ro"]
     networks: [collector, internet]
-    mem_limit: 96m
+    mem_limit: 64m
 
   collector:
     <<: *service
@@ -47,7 +47,7 @@ services:
     tmpfs: ["/tmp:size=32m,mode=1777"]
     dns: ["127.0.0.1"]
     networks: [collector]
-    mem_limit: 512m
+    mem_limit: 384m
 
   api:
     <<: *service
@@ -59,7 +59,7 @@ services:
     tmpfs: ["/tmp:size=16m,mode=1777"]
     dns: ["127.0.0.1"]
     networks: [dashboard]
-    mem_limit: 256m
+    mem_limit: 160m
 
   backup:
     <<: *service
@@ -80,7 +80,7 @@ services:
           sleep 21600 & wait $$!
         done
     volumes: ["collector-config:/config:ro", "data:/data", "./export:/export"]
-    mem_limit: 128m
+    mem_limit: 96m
 
 networks:
   collector:

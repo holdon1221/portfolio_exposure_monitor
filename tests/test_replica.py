@@ -202,6 +202,55 @@ def test_proxy_refuses_to_start_without_token(monkeypatch):
     assert proxy_main([]) == 2
 
 
+def test_proxy_listens_beyond_loopback_only_in_a_container(monkeypatch):
+    import portfolio_monitor.adapters.egress_connect as module
+    monkeypatch.setenv("PEM_PROXY_TOKEN", "t" * 40)
+    started = []
+
+    async def serve(host, port, hosts, token):
+        started.append(host)
+
+    monkeypatch.setattr(module, "serve", serve)
+    assert proxy_main(["--listen", "0.0.0.0:3128"]) == 2
+    assert proxy_main(["--container", "--listen", "192.168.1.5:3128"]) == 2
+    assert proxy_main(["--listen", "127.0.0.1:3128"]) == 0
+    assert proxy_main(["--container", "--listen", "0.0.0.0:3128"]) == 0
+    assert started == ["127.0.0.1", "0.0.0.0"]
+
+
+def test_container_api_trusts_forwarded_addresses_only_from_its_gateway(tmp_path, monkeypatch):
+    import uvicorn
+
+    import portfolio_monitor.api as api
+    conn, path = live_db(tmp_path)
+    replica = tmp_path / "replica"
+    replica.mkdir()
+    publish_replica(path, replica)
+    conn.close()
+    secrets = tmp_path / "s" / "secrets.toml"
+    secrets.parent.mkdir(mode=0o700)
+    secrets.write_text(f'[app]\nhash_key = "{"h" * 40}"\npassword_hash = "{hash_password("pw pw pw pw")}"\n'
+                       f'session_key = "{"k" * 48}"\n')
+    os.chmod(secrets, 0o600)
+    cfg = tmp_path / "c.toml"
+    cfg.write_text(f'[service]\ndata_dir = "{replica}"\nsecrets_file = "{secrets}"\n')
+    seen = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: seen.update(app=app, host=kw["host"]))
+    assert api.main(["--config", str(cfg), "--replica"]) == 0 and seen["host"] == "127.0.0.1"
+    assert api.main(["--config", str(cfg), "--replica", "--container-gateway", "172.28.78.1"]) == 0
+    assert seen["host"] == "0.0.0.0"
+
+    def statuses(peer):
+        client = TestClient(seen["app"], base_url="https://testserver", client=(peer, 50000))
+        for _ in range(12):
+            client.post("/v1/login", json={"password": "x"}, headers={"x-forwarded-for": f"100.64.0.{peer[-1]}"})
+        return client.post("/v1/login", json={"password": "pw pw pw pw"},
+                           headers={"x-forwarded-for": "100.64.0.99"}).status_code
+
+    assert statuses("172.28.78.1") == 200
+    assert statuses("172.28.78.5") == 429
+
+
 def test_replica_must_not_alias_live_directory(tmp_path):
     from portfolio_monitor.config import ConfigError, load_settings
     from portfolio_monitor.storage.backup import BackupError
