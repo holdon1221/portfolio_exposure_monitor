@@ -28,7 +28,7 @@ def ok(data):
 FIXTURES = {
     "/api/v5/account/balance": ok([{
         "totalEq": "51020.5", "uid": "999", "acctLv": "SECRET-ACCOUNT-1234", "details": [
-            {"ccy": "USDT", "eq": "1000.5", "eqUsd": "1000.5", "cashBal": "1000", "upl": "0.5", "liab": "0"},
+            {"ccy": "USDT", "eq": "1000.5", "eqUsd": "1000.5", "cashBal": "972", "upl": "0.5", "liab": "0"},
             {"ccy": "BTC", "eq": "0.5", "eqUsd": "50000", "cashBal": "0.5", "upl": "0", "liab": "0"},
             {"ccy": "ETH", "eq": "0", "eqUsd": "0", "cashBal": "0"},
             {"ccy": "USD", "eq": "20", "eqUsd": "20", "cashBal": "20"},
@@ -142,7 +142,8 @@ def test_balances_and_nav_source():
     assert fetch.cash == {"USD": Decimal("20")}
     spot = {p.position_key: p.quantity for p in fetch.positions if p.instrument.kind == "asset"}
     assert spot == {
-        "trading:USDT": Decimal("1000"),
+        "trading:USDT": Decimal("972"),
+        "isolated_margin:USDT": Decimal("28"),
         "trading_upl:USDT": Decimal("0.5"),
         "trading:BTC": Decimal("0.5"),
         "funding:USDC": Decimal("250"),
