@@ -476,3 +476,53 @@ def test_regression_account_without_positions_is_complete(env):
     portfolio = s.exposures["*"]
     assert portfolio["futures_complete"] is True and portfolio["exposure_complete"] is True
     assert portfolio["futures_gross"] == 0 and portfolio["effective_leverage"] == 0
+
+
+def test_only_changed_quotes_add_revisions_and_inputs_stay_exact(tmp_path):
+    from portfolio_monitor.market.feeds import Batch, Entry, Session
+    from portfolio_monitor.models import InstrumentKey, Position
+    from portfolio_monitor.snapshot import write_snapshot
+
+    conn = connect(tmp_path / "q.db")
+    migrate(conn)
+    repo.register_account(conn, A1, M)
+    held = InstrumentKey("stock", "XKRX", "005930")
+    fetch = AccountFetch(account_id=A1.id, status=FetchStatus.OK, requested_at=M, received_at=M, cash={"KRW": D(0)},
+                         positions=[Position("p", held, D(10), "KRW", D(100))])
+    repo.record_fetch(conn, fetch, M, 0, M + timedelta(seconds=1))
+    book, boundary = QuoteBook(), M + timedelta(seconds=50)
+    book.record_calendar(conn, "KR", [Session(M - timedelta(hours=6), M + timedelta(seconds=30))], M)
+
+    def quote(price, received, currency="KRW", kind="price", key="stock:XKRX:005930"):
+        received = M + timedelta(seconds=received)
+        entry = Entry(D(price), currency, M - timedelta(minutes=30))
+        return book.record(conn, Batch(kind, "toss", received, {key: entry}), received)
+
+    def revision(knowledge):
+        now = M + timedelta(seconds=knowledge)
+        snap = compute_snapshot(conn, [A1], book, M, boundary, now, lambda k: None, timedelta(minutes=3),
+                                timedelta(days=1))
+        written = write_snapshot(conn, snap, "timely" if knowledge == 50 else "late", boundary, now)
+        return written and written[1]
+
+    first = quote("100", 10), quote("1400", 11, kind="fx", key="USD")
+    assert revision(50) == 0
+    quote("1400", 52, kind="fx", key="USD")
+    assert revision(55) is None
+    closing = quote("100", 60)
+    assert revision(61) == 1
+    quote("100", 70)
+    assert revision(71) is None
+    corrected = quote("101", 80)
+    assert revision(81) == 2
+    rate = quote("1401", 90, kind="fx", key="USD")
+    assert revision(91) == 3
+    rows = conn.execute("SELECT snapshot_id, inputs, nav_krw FROM portfolio_snapshots ORDER BY revision").fetchall()
+    stored = [{tuple(i) for i in repo.unpack(r["inputs"])} for r in rows]
+    prices = [{i for i in s if i[0] in ("price", "fx")} for s in stored]
+    assert prices[0] == {("price", f"{first[0]}#stock:XKRX:005930"), ("fx", f"{first[1]}#USD")}
+    assert ("price", f"{closing}#stock:XKRX:005930") in prices[1]
+    assert ("price", f"{corrected}#stock:XKRX:005930") in prices[2] and ("fx", f"{rate}#USD") in prices[3]
+    assert {k for k, _ in stored[0]} >= {"calculation", "currencies", "run", "calendar", "price", "fx"}
+    assert conn.execute("SELECT COUNT(*) FROM snapshot_inputs").fetchone()[0] == 0
+    conn.close()

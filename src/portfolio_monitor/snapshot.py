@@ -27,6 +27,7 @@ class Snapshot:
     inputs: list[tuple[str, str]]
     accounts: dict[str, dict] = field(default_factory=dict)
     knowledge_used: datetime | None = None
+    identity: list[tuple[str, str]] = field(default_factory=list)
 
 
 def _price_keys(fetches) -> list[InstrumentKey]:
@@ -155,14 +156,15 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
               "completeness": "complete" if complete else "partial", "missing_accounts": missing + indeterminate,
               "stale_sources": stale_sources}
     knowledge_used = max([boundary] + [r for r in recorded if r is not None])
-    return Snapshot(minute, totals, exposures, inputs, states, min(knowledge_used, knowledge))
+    identity = [i for i in inputs if i[0] not in ("price", "fx")] + list(market.quotes)
+    return Snapshot(minute, totals, exposures, inputs, states, min(knowledge_used, knowledge), identity)
 
 
 def write_snapshot(conn: sqlite3.Connection, snap: Snapshot, kind: str, boundary: datetime,
                    now: datetime) -> tuple[int, int] | None:
     knowledge = boundary if kind == "timely" else snap.knowledge_used
     return repo.write_portfolio_revision(conn, snap.minute, kind, boundary, knowledge, now, snap.totals, snap.inputs,
-                                         snap.exposures, CALCULATION_VERSION)
+                                         snap.exposures, CALCULATION_VERSION, snap.identity)
 
 
 def describe(snap: Snapshot) -> str:

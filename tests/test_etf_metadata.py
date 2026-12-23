@@ -269,7 +269,8 @@ def test_inverse_bond_futures_etf_from_broker_responses_to_api_and_labels(env):
                         "tracked_index": "SYN KTB"}
     clock.now = M + timedelta(seconds=50)
     assert collector.snapshot(M, "timely", clock.now)
-    assert conn.execute("SELECT COUNT(*) FROM snapshot_inputs WHERE input_kind = 'classification'").fetchone()[0] == 1
+    stored = repo.unpack(conn.execute("SELECT inputs FROM portfolio_snapshots").fetchone()[0])
+    assert [kind for kind, _ in stored].count("classification") == 1
     conn.close()
 
     client = TestClient(create_app(db, hash_password("integration pass"), "i" * 48), base_url="https://testserver",

@@ -129,12 +129,17 @@ class QuoteBook:
             return "close"
         return "stale"
 
+    @staticmethod
+    def _identity(key: str, row: Stored, quality: str) -> str:
+        return f"{key}|{row.source}|{row.entry.price}|{row.entry.currency}|{iso(row.observed_at)}|{quality}"
+
     def market(self, keys: list[InstrumentKey], boundary: datetime,
                knowledge: datetime) -> tuple[Market, list[tuple[str, str]], list[str], datetime | None]:
         prices: dict[InstrumentKey, Quote] = {}
         fx: dict[str, Decimal] = {"KRW": ONE}
         refs: list[tuple[str, str]] = []
         stale: list[str] = []
+        identity: list[tuple[str, str]] = []
         recorded: list[datetime] = []
         used_calendars: set[str] = set()
         for key in keys:
@@ -151,6 +156,7 @@ class QuoteBook:
             quality = self._quality("price", text, row, boundary, calendar)
             prices[key] = Quote(row.entry.price, row.entry.currency, quality)
             refs.append(("price", f"{row.batch_id}#{text}"))
+            identity.append(("price", self._identity(text, row, quality)))
             recorded.append(row.recorded_at)
             if quality in ("stale", "extended"):
                 stale.append(text)
@@ -160,7 +166,9 @@ class QuoteBook:
                 continue
             fx[currency] = row.entry.price
             refs.append(("fx", f"{row.batch_id}#{currency}"))
+            quality = self._quality("fx", currency, row, boundary, None)
+            identity.append(("fx", self._identity(currency, row, quality)))
             recorded.append(row.recorded_at)
-            if self._quality("fx", currency, row, boundary, None) == "stale":
+            if quality == "stale":
                 stale.append(f"fx:{currency}")
-        return Market(prices, fx), refs, stale, max(recorded, default=None)
+        return Market(prices, fx, tuple(identity)), refs, stale, max(recorded, default=None)
