@@ -445,6 +445,6 @@ def test_logout_marker_ends_the_session_without_the_server_at_logout_time(client
 def test_snapshots_record_the_currency_configuration(client, tmp_path):
     from portfolio_monitor.models import currency_config_digest
     conn = connect(tmp_path / "m.db")
-    kinds = {r[0]: r[1] for r in conn.execute("SELECT input_kind, input_ref FROM snapshot_inputs")}
+    kinds = dict(repo.unpack(conn.execute("SELECT inputs FROM portfolio_snapshots").fetchone()[0]))
     conn.close()
     assert kinds.get("currencies") == currency_config_digest()
