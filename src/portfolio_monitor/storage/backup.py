@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import secrets
+import shutil
 import sqlite3
 import stat
 import struct
@@ -22,6 +23,7 @@ from portfolio_monitor.storage.db import MIGRATIONS_DIR, connect
 MAGIC = b"PEMBK1\n"
 CHUNK = 4 * 1024 * 1024
 RETENTION = timedelta(days=14)
+ABANDONED = timedelta(hours=3)
 NAME_FORMAT = "%Y%m%dT%H%M%SZ"
 STATUS_FILE = "backup-status.json"
 
@@ -154,6 +156,9 @@ def create_backup(db_path: Path, backup_dir: Path, key: bytes, now: datetime) ->
 
 
 def prune_backups(backup_dir: Path, now: datetime) -> list[Path]:
+    for path in backup_dir.glob("tmp*"):
+        if path.is_dir() and now.timestamp() - path.stat().st_mtime > ABANDONED.total_seconds():
+            shutil.rmtree(path)
     dated = []
     for path in backup_dir.glob("*.enc"):
         try:
