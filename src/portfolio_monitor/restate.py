@@ -4,6 +4,7 @@ import argparse
 import json
 import sqlite3
 import sys
+import zlib
 from collections import Counter
 from collections.abc import Iterator
 from datetime import datetime, timedelta
@@ -97,7 +98,10 @@ def restate(conn: sqlite3.Connection, settings: Settings, now: datetime, apply: 
     counts: Counter = Counter()
     minutes = []
     for row in affected(conn, now):
-        snap = restated(conn, accounts, settings, row)
+        try:
+            snap = restated(conn, accounts, settings, row)
+        except (ArithmeticError, LookupError, TypeError, ValueError, zlib.error):
+            snap = "unreadable"
         if isinstance(snap, str):
             counts[snap] += 1
             continue
