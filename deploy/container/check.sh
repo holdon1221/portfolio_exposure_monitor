@@ -67,6 +67,8 @@ import sqlite3; c = sqlite3.connect('file:/data/monitor.db?mode=ro', uri=True)
 assert c.execute(\"SELECT 1 FROM heartbeats WHERE component = 'restored'\").fetchone()"
 expect "uploads were removed" test -z "$(find import -maxdepth 1 -type f)"
 
+attached=$(docker inspect -f '{{len .NetworkSettings.Networks}}' "$(compose ps -q egress)")
+[ "$attached" = 2 ] && ok "egress has both networks" || bad "egress networks: $attached"
 for service in egress collector api backup; do
   id=$(compose ps -q $service)
   settings=$(docker inspect -f '{{.HostConfig.Privileged}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.RestartPolicy.Name}}' "$id")
