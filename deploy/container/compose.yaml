@@ -1,0 +1,99 @@
+name: pem
+
+x-service: &service
+  image: pem:local
+  restart: always
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: {max-size: 5m, max-file: "3"}
+
+services:
+  setup:
+    <<: *service
+    restart: "no"
+    user: "0:0"
+    network_mode: none
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETPCAP, SETUID]
+    command: [sh, /usr/local/bin/pem-setup]
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    volumes:
+      - ./import:/import
+      - ./export:/export
+      - collector-config:/config/collector
+      - api-config:/config/api
+      - egress-config:/config/egress
+      - data:/data
+      - replica:/replica
+
+  egress:
+    <<: *service
+    user: "20003:20003"
+    depends_on: {setup: {condition: service_completed_successfully}}
+    command: [sh, -c, "set -a; . /config/egress.env; exec pem-egress-connect --container --listen 0.0.0.0:3128"]
+    volumes: ["egress-config:/config:ro"]
+    networks: [collector, internet]
+    mem_limit: 96m
+
+  collector:
+    <<: *service
+    user: "20001:20001"
+    depends_on: {egress: {condition: service_started}}
+    command: [sh, -c, "set -a; . /config/collector.env; exec pem-collector --config /config/config.toml"]
+    stop_grace_period: 60s
+    volumes: ["collector-config:/config:ro", "data:/data", "replica:/replica"]
+    tmpfs: ["/tmp:size=32m,mode=1777"]
+    dns: ["127.0.0.1"]
+    networks: [collector]
+    mem_limit: 512m
+
+  api:
+    <<: *service
+    user: "20002:20002"
+    depends_on: {collector: {condition: service_started}}
+    command: [pem-api, --config, /config/api.toml, --replica, --container-gateway, 172.28.78.1]
+    ports: ["127.0.0.1:8787:8787"]
+    volumes: ["api-config:/config:ro", "replica:/replica:ro"]
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    dns: ["127.0.0.1"]
+    networks: [dashboard]
+    mem_limit: 256m
+
+  backup:
+    <<: *service
+    user: "20001:20001"
+    depends_on: {collector: {condition: service_started}}
+    network_mode: none
+    command:
+      - sh
+      - -c
+      - |
+        trap 'exit 0' TERM
+        sleep 900 & wait $$!
+        while :; do
+          if name=$$(pem-backup create --config /config/config.toml); then
+            cp "/data/backups/$$name" /export/.latest.enc && mv /export/.latest.enc /export/latest.enc
+            echo "backup $$name"
+          fi
+          sleep 21600 & wait $$!
+        done
+    volumes: ["collector-config:/config:ro", "data:/data", "./export:/export"]
+    mem_limit: 128m
+
+networks:
+  collector:
+    internal: true
+    ipam: {config: [{subnet: 172.28.77.0/28, gateway: 172.28.77.1}]}
+  dashboard:
+    driver_opts: {com.docker.network.bridge.enable_ip_masquerade: "false"}
+    ipam: {config: [{subnet: 172.28.78.0/28, gateway: 172.28.78.1}]}
+  internet: {}
+
+volumes:
+  collector-config: {}
+  api-config: {}
+  egress-config: {}
+  data: {}
+  replica: {}
