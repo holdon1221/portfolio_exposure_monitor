@@ -6,7 +6,7 @@ FILES="config.toml secrets.toml products.toml backup.key opendart_api_key collec
 chown $COLLECTOR:$COLLECTOR /data /export && chmod 0700 /data
 chown $COLLECTOR:$API /replica && chmod 2750 /replica
 if [ ! -e /import/config.toml ] && [ ! -e /import/restore.enc ]; then
-  [ -e /config/collector/config.toml ] || { echo "setup: nothing to import and not configured yet" >&2; exit 1; }
+  [ -e /config/config.toml ] || { echo "setup: nothing to import and not configured yet" >&2; exit 1; }
   echo "setup: already configured"
   exit 0
 fi
@@ -21,15 +21,15 @@ put() {
 }
 for f in $FILES; do
   case $f in
-    api*) put "$f" /config/api $API ;;
-    egress.env) put "$f" /config/egress $EGRESS ;;
-    *) put "$f" /config/collector $COLLECTOR ;;
+    api*) put "$f" /api-config $API ;;
+    egress.env) put "$f" /egress-config $EGRESS ;;
+    *) put "$f" /config $COLLECTOR ;;
   esac
 done
 if [ -e /import/restore.enc ]; then
   install -o $COLLECTOR -g $COLLECTOR -m 0600 /import/restore.enc /data/restore.enc
   setpriv --reuid $COLLECTOR --regid $COLLECTOR --clear-groups --inh-caps=-all --bounding-set=-all \
-    pem-backup restore --config /config/collector/config.toml --file /data/restore.enc --target /data/monitor.db
+    pem-backup restore --config /config/config.toml --file /data/restore.enc --target /data/monitor.db
   unlink /data/restore.enc
   unlink /import/restore.enc
 fi
