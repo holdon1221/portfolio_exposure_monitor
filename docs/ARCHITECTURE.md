@@ -216,7 +216,7 @@ Account `nav_quality` values: `exact` (components reconcile with a provider tota
 - Production data lives outside the repository (`/var/lib/portfolio-monitor`). Development and AI verification use synthetic fixtures only.
 - Backups: SQLite online backup API every 6 h and daily, encrypted with a key file (AES-GCM via `cryptography`), retention 14 daily, restore command tested with a synthetic database.
 - Alerts: deduplicated rows in `alerts`, shown in the PWA, optional webhook URL (payload has no amounts or account numbers). Triggers: auth failure, account missing, ETF data stale, disk usage above threshold, heartbeat gap.
-- Health: `/v1/health` reports per-account last success, error streaks, heartbeat age, disk, DB size, backup age.
+- Health: `/v1/health` reports per-account last success, error streaks, heartbeat age, disk, size of the API's database copy, backup age.
 
 ## 13. Testing
 

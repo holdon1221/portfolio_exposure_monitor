@@ -31,7 +31,7 @@ from portfolio_monitor.classification.ksic import DISAGREES as KSIC_DISAGREES, S
 from portfolio_monitor.classification.sic import load_sic_mapping, sic_rows
 from portfolio_monitor.classification.taxonomy import load_taxonomy
 from portfolio_monitor.etf.rebalance import load_rules, maintain as maintain_rebalance
-from portfolio_monitor.storage.backup import BackupError, publish_replica
+from portfolio_monitor.storage.backup import BackupError
 from portfolio_monitor.etf.sec import USER_AGENT_ENV, WITHOUT_NOTIONAL, SecClient, SecError, collect, discover, \
     user_agent
 from portfolio_monitor.etf.versions import component_keys, load_registry, sync_registry
@@ -44,6 +44,7 @@ from portfolio_monitor.models import AccountFetch, FetchStatus, InstrumentKey, i
 from portfolio_monitor.snapshot import compute_snapshot, describe, write_snapshot
 from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.db import connect, migrate, write_tx
+from portfolio_monitor.storage.replica import publish_replica
 
 MAX_ATTEMPTS = 3
 LATE_INTERVAL = timedelta(seconds=10)
@@ -129,6 +130,7 @@ class Collector:
         self.sec_warned: set[str] | None = None
         self.sec_at: datetime | None = None
         self.replica_at: datetime | None = None
+        self.replica_built = False
         self.publish_task: asyncio.Task | None = None
         self.sec: SecClient | None = None
         self.sec_task: asyncio.Task | None = None
@@ -679,7 +681,9 @@ class Collector:
             return
         self.replica_at = now
         try:
-            await asyncio.to_thread(publish_replica, self.settings.db_path, self.settings.replica_dir)
+            rebuild, self.replica_built = not self.replica_built, False
+            await asyncio.to_thread(publish_replica, self.settings.db_path, self.settings.replica_dir, rebuild)
+            self.replica_built = True
             repo.resolve_alert(self.conn, "replica", now)
         except (OSError, sqlite3.Error, BackupError) as exc:
             log.warning("replica publish failed (%s)", type(exc).__name__)
