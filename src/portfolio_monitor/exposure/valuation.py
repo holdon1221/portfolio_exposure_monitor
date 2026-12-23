@@ -214,10 +214,8 @@ def _derivative_leaf(account: str, p: Position, market: Market,
         return None, [f"missing_mark:{p.position_key}"]
     try:
         size = p.quantity * num(spec["ctVal"], "ctVal") * num(spec["ctMult"], "ctMult")
-        if spec["ctType"] == "linear":
-            exposure, quality = _collateral_krw(size * p.price, spec["settleCcy"], market)
-        else:
-            exposure, quality = _collateral_krw(size, spec["ctValCcy"], market)
+        native, currency = (size * p.price, spec["settleCcy"]) if spec["ctType"] == "linear" else (size, spec["ctValCcy"])
+        exposure, quality = _collateral_krw(native, currency, market)
     except ArithmeticError:
         return None, [f"invalid_contract_value:{p.position_key}"]
     if exposure is not None and (abs(exposure) > MAX_NOTIONAL_KRW or (exposure == 0 and p.quantity != 0)):
@@ -232,9 +230,11 @@ def _derivative_leaf(account: str, p: Position, market: Market,
         reported = None
         flags.append(f"notional_unparsed:{p.position_key}")
     if reported is not None and reported != 0:
+        in_dollars = "USD" in (fiat_code(currency), _code_kind(currency, classify, True)[1])
         try:
-            mismatch = None if usd_rate is None else \
-                abs(abs(exposure / usd_rate) - abs(Decimal(reported))) > abs(Decimal(reported)) * NOTIONAL_TOLERANCE
+            dollars = native if in_dollars else None if usd_rate is None else exposure / usd_rate
+            mismatch = None if dollars is None else \
+                abs(abs(dollars) - abs(reported)) > abs(reported) * NOTIONAL_TOLERANCE
         except ArithmeticError:
             mismatch = None
         if mismatch is None:

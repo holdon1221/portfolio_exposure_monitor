@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal as D
 
@@ -57,7 +58,7 @@ def compose(key):
     return COMPOSITIONS.get(key)
 
 
-def eth_swap(qty, key="pos:eth", notional="2142.86"):
+def eth_swap(qty, key="pos:eth", notional="2000"):
     spec = {"ctVal": "0.1", "ctMult": "1", "ctValCcy": "ETH", "ctType": "linear", "settleCcy": "USDT",
             "instFamily": "ETH-USDT"}
     return Position(key, K("swap", "OKX", "ETH-USDT-SWAP"), D(qty), "USDT", D(4000),
@@ -292,15 +293,36 @@ def test_same_named_groups_stay_separate():
                                                          "Communication Services > Services": D(20)}
 
 
-def test_notional_check_converts_to_usd():
+def test_notional_check_ignores_the_korean_stablecoin_premium():
     swap = eth_swap("-1")
     m = market()
-    for reported, flagged in (("428.57", False), ("400", True), ("442", True)):
+    for reported, flagged in (("400", False), ("401.9", False), ("428.57", True), ("397", True)):
         pos = Position(swap.position_key, swap.instrument, D(-1), "USDT", D(4000),
                        extra=dict(swap.extra, notionalUsd=reported))
         result = value_account(fetch([pos]), m, classify, compose)
         assert result.leaves[0].exposure == D(-600_000)
         assert bool(result.flags) is flagged
+
+
+def test_notional_check_catches_a_wrong_contract_size_or_price_at_any_premium():
+    for usdt in (D(1300), D(1400), D(1500)):
+        m = Market({}, {"KRW": ONE, "USD": D(1400), "USDT": usdt})
+        good = eth_swap("5")
+        result = value_account(fetch([good]), m, classify, compose)
+        assert result.flags == [] and result.leaves[0].quality == "exact" and result.leaves[0].exposure == 2000 * usdt
+        for bad in (replace(good, price=D(4040)),
+                    replace(good, extra=dict(good.extra, spec=dict(good.extra["spec"], ctVal="0.01")))):
+            result = value_account(fetch([bad]), m, classify, compose)
+            assert result.flags == ["notional_mismatch:pos:eth"] and result.leaves[0].quality == "estimated"
+
+
+def test_notional_check_converts_other_settlement_currencies_through_krw():
+    good = eth_swap("5", notional="2200")
+    euro = replace(good, currency="EUR", extra=dict(good.extra, spec=dict(good.extra["spec"], settleCcy="EUR")))
+    m = Market({}, {"KRW": ONE, "USD": D(1400), "EUR": D(1540)})
+    assert value_account(fetch([euro]), m, classify, compose).flags == []
+    wrong = replace(euro, extra=dict(euro.extra, notionalUsd="2000"))
+    assert value_account(fetch([wrong]), m, classify, compose).flags == ["notional_mismatch:pos:eth"]
 
 
 def test_okx_upl_legs_count_in_nav_not_risk():
@@ -674,11 +696,10 @@ def test_regression_aliases_use_the_canonical_rate_and_long_pairs_keep_both_legs
 
 
 def test_futures_rows_keep_margin_and_only_isolated_positions_get_position_leverage():
-    from dataclasses import replace
     m = market()
     isolated = replace(eth_swap("5"), margin=D("500"), upnl=D("12"),
                        extra=dict(eth_swap("5").extra, mgnMode="isolated", lever="10"))
-    cross = replace(eth_swap("-3", key="pos:eth2", notional="1285.71"), margin=D("100"),
+    cross = replace(eth_swap("-3", key="pos:eth2", notional="1200"), margin=D("100"),
                     extra=dict(eth_swap("-3").extra, mgnMode="cross", lever="20"))
     result = value_account(fetch([isolated, cross]), m, classify, compose)
     rows = {d["position"]: d for d in result.derivatives}
@@ -709,7 +730,6 @@ def test_usdg_is_a_stablecoin():
 
 
 def test_regression_coin_margin_converts_through_collateral_quote_and_side_survives_unvalued():
-    from dataclasses import replace
     spec = {"ctVal": "100", "ctMult": "1", "ctValCcy": "USD", "ctType": "inverse", "settleCcy": "BTC",
             "instFamily": "BTC-USD"}
     inverse = Position("pos:btc", K("swap", "OKX", "BTC-USD-SWAP"), D(-7), "BTC", D(100_000), margin=D("0.01"),
@@ -798,7 +818,6 @@ def test_regression_unsupported_derivative_types_are_unvalued():
 
 
 def test_regression_zero_imr_and_unsupported_futures_keep_swap_subtotal():
-    from dataclasses import replace
     cross = replace(eth_swap("5"), extra={**eth_swap("5").extra, "mgnMode": "cross", "imr": D(0)})
     dated = Position("pos:f", K("futures", "OKX", "BTC-USD-261225"), D(1), "BTC", D(100_000),
                      extra={"instType": "FUTURES", "spec": {"unsupported": "FUTURES"}})
@@ -922,15 +941,15 @@ def test_regression_inexact_revalued_nav_makes_leverage_approximate():
 
 
 def test_regression_missing_cross_check_rate_keeps_swap_quality():
-    spec = {"ctVal": "1", "ctMult": "1", "ctValCcy": "ETH", "ctType": "linear", "settleCcy": "USDT"}
-    swap = Position("pos:u", K("swap", "OKX", "ETH-USDT-SWAP"), D(2), "USDT", D(4000),
+    spec = {"ctVal": "1", "ctMult": "1", "ctValCcy": "ETH", "ctType": "linear", "settleCcy": "EUR"}
+    swap = Position("pos:u", K("swap", "OKX", "ETH-USDT-SWAP"), D(2), "EUR", D(4000),
                     extra={"instType": "SWAP", "spec": spec, "notionalUsd": "8000"})
-    result = value_account(fetch([swap], equity={"KRW": D(14_000_000)}), Market({}, {"KRW": ONE, "USDT": D(1400)}),
+    result = value_account(fetch([swap], equity={"KRW": D(14_000_000)}), Market({}, {"KRW": ONE, "EUR": D(1400)}),
                            classify, compose)
     assert "notional_unchecked:pos:u" in result.flags
-    huge = Position("pos:h", K("swap", "OKX", "ETH-USDT-SWAP"), D(2), "USDT", D(4000),
+    huge = Position("pos:h", K("swap", "OKX", "ETH-USDT-SWAP"), D(2), "EUR", D(4000),
                     extra={"instType": "SWAP", "spec": spec, "notionalUsd": "1e1000000"})
-    checked = value_account(fetch([huge]), Market({}, {"KRW": ONE, "USDT": D(1400), "USD": D("1E-999999")}),
+    checked = value_account(fetch([huge]), Market({}, {"KRW": ONE, "EUR": D(1400), "USD": D("1E-999999")}),
                             classify, compose)
     assert "notional_unchecked:pos:h" in checked.flags and checked.unvalued == []
     swap_leaves = [leaf for leaf in result.leaves if leaf.path == ("ETH-USDT-SWAP",)]
