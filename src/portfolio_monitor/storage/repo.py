@@ -178,7 +178,8 @@ def write_portfolio_revision(conn: sqlite3.Connection, minute: datetime, kind: s
                              knowledge_at: datetime, computed_at: datetime, totals: dict,
                              inputs: list[tuple[str, str]], exposures: dict[str, dict],
                              calculation_version: str,
-                             identity: list[tuple[str, str]] | None = None) -> tuple[int, int] | None:
+                             identity: list[tuple[str, str]] | None = None,
+                             replaces: int | None = None) -> tuple[int, int] | None:
     if kind not in SNAPSHOT_KINDS:
         raise ValueError(f"unknown snapshot kind {kind}")
     if "*" not in exposures or not all(_account_key_ok(k) for k in exposures):
@@ -203,6 +204,8 @@ def write_portfolio_revision(conn: sqlite3.Connection, minute: datetime, kind: s
         if last is not None and kind == "timely":
             raise ValueError("a timely revision can only be the first revision of a minute")
         if last is not None and (last["inputs_sha256"] == inputs_sha or knowledge_s < last["knowledge_at"]):
+            return None
+        if replaces is not None and (last is None or last["revision"] != replaces):
             return None
         revision = 0 if last is None else last["revision"] + 1
         values = [None if totals.get(f) is None else str(totals[f]) for f in TOTAL_FIELDS]
@@ -257,14 +260,27 @@ def insert_price_batch(conn: sqlite3.Connection, kind: str, source: str, receive
     return row["batch_id"], parse_iso(row["recorded_at"])
 
 
+def _batch(r: sqlite3.Row) -> dict:
+    return {"batch_id": r["batch_id"], "kind": r["kind"], "source": r["source"],
+            "received_at": parse_iso(r["received_at"]), "recorded_at": parse_iso(r["recorded_at"]),
+            "payload": unpack(r["payload"])}
+
+
+def price_batch(conn: sqlite3.Connection, batch_id: int) -> dict:
+    return _batch(conn.execute("SELECT * FROM price_batches WHERE batch_id = ?", (batch_id,)).fetchone())
+
+
+def raw_payloads(conn: sqlite3.Connection, run_id: str) -> dict[str, dict]:
+    return {r["endpoint"]: unpack(r["redacted_payload"]) for r in conn.execute(
+        "SELECT endpoint, redacted_payload FROM raw_responses WHERE run_id = ?", (run_id,))}
+
+
 def recent_price_batches(conn: sqlite3.Connection, since: datetime) -> Iterator[dict]:
     for kind in ("price", "fx"):
         for r in conn.execute(
                 """SELECT batch_id, kind, source, received_at, recorded_at, payload FROM price_batches
                    WHERE kind = ? AND received_at >= ? ORDER BY received_at, batch_id""", (kind, iso(since))):
-            yield {"batch_id": r["batch_id"], "kind": r["kind"], "source": r["source"],
-                   "received_at": parse_iso(r["received_at"]), "recorded_at": parse_iso(r["recorded_at"]),
-                   "payload": unpack(r["payload"])}
+            yield _batch(r)
 
 
 CLASSIFICATION_PRECEDENCE = {"override": 0, "sec": 1, "krx": 1, "toss_listing": 1, "share_class": 1,
@@ -450,13 +466,21 @@ def insert_calendar_version(conn: sqlite3.Connection, market: str, sessions: lis
     return cur.lastrowid
 
 
+def _calendar(r: sqlite3.Row) -> dict:
+    return {"version_id": r["version_id"], "market": r["market"], "sessions": json.loads(r["sessions"]),
+            "recorded_at": parse_iso(r["recorded_at"])}
+
+
+def calendar_version(conn: sqlite3.Connection, version_id: int) -> dict:
+    return _calendar(conn.execute("SELECT * FROM calendar_versions WHERE version_id = ?", (version_id,)).fetchone())
+
+
 def calendar_versions_since(conn: sqlite3.Connection, since: datetime) -> list[dict]:
     rows = conn.execute(
         """SELECT * FROM calendar_versions WHERE recorded_at >= ? OR version_id IN
              (SELECT MAX(version_id) FROM calendar_versions WHERE recorded_at < ? GROUP BY market)
            ORDER BY recorded_at, version_id""", (iso(since), iso(since))).fetchall()
-    return [{"version_id": r["version_id"], "market": r["market"], "sessions": json.loads(r["sessions"]),
-             "recorded_at": parse_iso(r["recorded_at"])} for r in rows]
+    return [_calendar(r) for r in rows]
 
 
 def latest_position_keys(conn: sqlite3.Connection, account_ids: list[str], now: datetime) -> set[InstrumentKey]:
