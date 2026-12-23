@@ -120,14 +120,15 @@ expect "the changed upload was removed" test ! -e import/products.toml
 
 sed -i 's/172.28.78.1\]/172.28.78.1, --tailscale-login]/' compose.yaml
 compose up -d api > /dev/null 2>&1
-health() { curl -s -m 5 -o /dev/null -w '%{http_code}' "$@" http://127.0.0.1:8787/v1/health; }
+health() { curl -s -m 5 -o /dev/null -w '%{http_code}' -H "host: ${ask_host-nas.example.ts.net}" "$@" http://127.0.0.1:8787/v1/health; }
 for _ in $(seq 30); do [ "$(health)" = 401 ] && break; sleep 1; done
 answers() { local label=$1 want=$2; shift 2; local got; got=$("$@"); [ "$got" = "$want" ] && ok "$label" || bad "$label: $got"; }
 answers "tailscale login accepts a tailnet client" 200 health -H 'x-forwarded-for: 100.64.0.9'
 answers "tailscale login refuses a request without a client address" 401 health
 answers "tailscale login refuses a home network client" 401 health -H 'x-forwarded-for: 192.168.1.5'
+ask_host=evil.example:8787 answers "tailscale login refuses a rebound host name" 401 health -H 'x-forwarded-for: 100.64.0.9'
 answers "tailscale login refuses a direct connection with a forged header" 401 docker run --rm --network pem-check_dashboard pem:local python -c "
-import httpx; print(httpx.get('http://api:8787/v1/health', headers={'x-forwarded-for': '100.64.0.9'}).status_code)"
+import httpx; print(httpx.get('http://api:8787/v1/health', headers={'x-forwarded-for': '100.64.0.9', 'host': 'nas.example.ts.net'}).status_code)"
 docker stats --no-stream --format '{{.Name}} {{.MemUsage}} {{.CPUPerc}}' $(compose ps -q)
 [ $fail = 0 ] || compose logs --tail 15
 exit $fail

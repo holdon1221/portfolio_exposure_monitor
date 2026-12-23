@@ -75,7 +75,8 @@ def client_address(request: Request, proxies: frozenset[str]) -> str:
 
 
 def from_tailnet(request: Request, proxies: frozenset[str]) -> bool:
-    if request.client is None or request.client.host not in proxies:
+    name = request.headers.get("host", "").partition(":")[0].lower()
+    if request.client is None or request.client.host not in proxies or not name.endswith(".ts.net"):
         return False
     try:
         address = ipaddress.ip_address(client_address(request, proxies))
