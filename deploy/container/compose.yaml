@@ -22,9 +22,9 @@ services:
     volumes:
       - ./import:/import
       - ./export:/export
-      - collector-config:/config/collector
-      - api-config:/config/api
-      - egress-config:/config/egress
+      - collector-config:/config
+      - api-config:/api-config
+      - egress-config:/egress-config
       - data:/data
       - replica:/replica
 
