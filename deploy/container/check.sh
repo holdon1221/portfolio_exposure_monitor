@@ -46,6 +46,13 @@ refuse() { local label=$1; shift; if "$@" > /dev/null 2>&1; then bad "$label"; e
 py() { local service=$1; shift; compose exec -T "$service" python -c "$@"; }
 connect_to() { echo "import socket; socket.create_connection(('$1', $2), 4)"; }
 
+signed_in_read() {
+  local cookie
+  cookie=$(curl -fsS -D - -o /dev/null -H 'content-type: application/json' -d '{"password": "synthetic password"}' \
+    http://127.0.0.1:8787/v1/login | sed -nE 's/^set-cookie: ([^=]+=[^;"]+);.*/\1/Ip' | head -n 1)
+  curl -fsS -H "cookie: $cookie" http://127.0.0.1:8787/v1/health | grep -q '"heartbeat_age_seconds":[0-9]'
+}
+
 for _ in $(seq 40); do
   curl -fsS -o /dev/null http://127.0.0.1:8787/v1/session 2> /dev/null \
     && py api "import os; assert os.path.exists('/replica/monitor.db')" 2> /dev/null && break
@@ -54,6 +61,7 @@ done
 expect "dashboard answers on the host loopback address" curl -fsS http://127.0.0.1:8787/v1/session
 published=$(docker port "$(compose ps -q api)")
 [ "$published" = "8787/tcp -> 127.0.0.1:8787" ] && ok "only the loopback port is published" || bad "published: $published"
+expect "api reads data from its copy" signed_in_read
 expect "restored history is in the live database" py collector "
 import sqlite3; c = sqlite3.connect('file:/data/monitor.db?mode=ro', uri=True)
 assert c.execute(\"SELECT 1 FROM heartbeats WHERE component = 'restored'\").fetchone()"
@@ -94,6 +102,8 @@ for _ in $(seq 30); do
 done
 [ "$(docker inspect -f '{{.RestartCount}}' "$(compose ps -q collector)")" -gt "$before" ] \
   && ok "collector restarts after it stops" || bad "collector did not restart"
+sleep 5
+expect "api reads data after a collector restart" signed_in_read
 expect "a second start keeps the configuration" compose up -d
 docker stats --no-stream --format '{{.Name}} {{.MemUsage}} {{.CPUPerc}}' $(compose ps -q)
 [ $fail = 0 ] || compose logs --tail 15
