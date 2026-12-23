@@ -16,7 +16,7 @@ services:
     restart: "no"
     user: "0:0"
     network_mode: none
-    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETPCAP, SETUID]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, FSETID, SETGID, SETPCAP, SETUID]
     command: [sh, /usr/local/bin/pem-setup]
     tmpfs: ["/tmp:size=16m,mode=1777"]
     volumes:
