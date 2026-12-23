@@ -89,6 +89,15 @@ def test_retention_keeps_last_day_then_one_per_day(tmp_path):
     assert prune_backups(only_old, NOW) == []
 
 
+def test_plaintext_left_by_a_killed_backup_is_removed(tmp_path):
+    for name, hours in (("tmpkilled", 4), ("tmprunning", 1)):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "snapshot.db").write_text("plain")
+        os.utime(tmp_path / name, times=((NOW - timedelta(hours=hours)).timestamp(),) * 2)
+    prune_backups(tmp_path, NOW)
+    assert [p.name for p in tmp_path.iterdir()] == ["tmprunning"]
+
+
 def test_restore_does_not_replace_a_target_created_meanwhile(db, key, tmp_path, monkeypatch):
     made = create_backup(db, tmp_path / "backups", key, NOW)
     target = tmp_path / "late.db"
