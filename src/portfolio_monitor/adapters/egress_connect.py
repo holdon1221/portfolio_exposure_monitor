@@ -200,12 +200,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--listen", default="127.0.0.1:3128")
     parser.add_argument("--allow", default=",".join(DEFAULT_HOSTS))
     parser.add_argument("--check-firewall", metavar="USER")
+    parser.add_argument("--container", action="store_true")
     args = parser.parse_args(argv)
     if args.check_firewall:
         return check_firewall(args.check_firewall, int(args.listen.rpartition(":")[2]))
     host, _, port = args.listen.rpartition(":")
-    if host not in ("127.0.0.1", "::1") or not port.isdigit():
-        print("--listen must be a loopback address with a port", file=sys.stderr)
+    if host not in (("0.0.0.0",) if args.container else ("127.0.0.1", "::1")) or not port.isdigit():
+        print("--listen must be a loopback address with a port (0.0.0.0 with --container)", file=sys.stderr)
         return 2
     hosts = [h.strip() for h in args.allow.split(",") if h.strip()]
     token = os.environ.get(TOKEN_ENV, "")
