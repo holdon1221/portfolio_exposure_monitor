@@ -14,6 +14,7 @@ LIVE_WINDOW = timedelta(minutes=5)
 CLOSE_GRACE = timedelta(minutes=5)
 VENUE_MARKET = {"XKRX": "KR", "US": "US"}
 SOURCE_PRIORITY = {"toss": 0, "okx": 0, "upbit": 0}
+TRIM_EVERY = 100
 ONE = Decimal(1)
 
 
@@ -29,6 +30,10 @@ class Stored:
     recorded_at: datetime
     received_at: datetime
     batch_id: int
+
+    @property
+    def rank(self) -> tuple[datetime, datetime, int]:
+        return self.observed_at, self.recorded_at, self.batch_id
 
 
 def to_payload(batch: Batch) -> dict:
@@ -59,15 +64,12 @@ class QuoteBook:
     def trim(self, floor: datetime) -> None:
         self.floor = floor if self.floor is None else max(self.floor, floor)
         for key, rows in self._rows.items():
-            keep = [r for r in rows if r.observed_at >= self.floor]
-            for source in {r.source for r in rows}:
-                frontier = None
-                for r in sorted((r for r in rows if r.source == source and r.observed_at < self.floor),
-                                key=lambda r: (r.recorded_at, -r.observed_at.timestamp(), r.batch_id)):
-                    if frontier is None or r.observed_at >= frontier:
-                        keep.append(r)
-                        frontier = r.observed_at
-            self._rows[key] = keep
+            known: dict[str, Stored] = {}
+            for r in rows:
+                if r.observed_at <= self.floor and r.recorded_at <= self.floor and (
+                        r.source not in known or r.rank > known[r.source].rank):
+                    known[r.source] = r
+            self._rows[key] = [r for r in rows if r.source not in known or r.rank >= known[r.source].rank]
 
     def record(self, conn: sqlite3.Connection, batch: Batch, now: datetime) -> int:
         batch_id, recorded_at = repo.insert_price_batch(conn, batch.kind, batch.source, batch.received_at,
@@ -75,13 +77,16 @@ class QuoteBook:
         self.add(batch, recorded_at, batch_id)
         return batch_id
 
-    def warm(self, conn: sqlite3.Connection, since: datetime) -> None:
-        for row in repo.recent_price_batches(conn, since):
+    def warm(self, conn: sqlite3.Connection, since: datetime, floor: datetime) -> None:
+        for count, row in enumerate(repo.recent_price_batches(conn, since)):
+            if count % TRIM_EVERY == 0:
+                self.trim(floor)
             batch = Batch(row["kind"], row["source"], row["received_at"], from_payload(row["payload"]))
             self.add(batch, row["recorded_at"], row["batch_id"])
         for row in repo.calendar_versions_since(conn, since):
             sessions = [Session(parse_iso(s), parse_iso(e)) for s, e in row["sessions"]]
             self.set_calendar(row["market"], sessions, row["recorded_at"], row["version_id"])
+        self.trim(floor)
 
     def set_calendar(self, market: str, sessions: list[Session], recorded_at: datetime, version_id: int) -> None:
         versions = self.calendars.setdefault(market, [])
@@ -98,7 +103,7 @@ class QuoteBook:
         return eligible[-1] if eligible else None
 
     def _pick(self, kind: str, key: str, boundary: datetime, knowledge: datetime) -> Stored | None:
-        if self.floor is not None and boundary < self.floor:
+        if self.floor is not None and min(boundary, knowledge) < self.floor:
             raise ReplayRequired(f"{kind}:{key}")
         eligible = [r for r in self._rows.get((kind, key), ()) if r.observed_at <= boundary
                     and r.recorded_at <= knowledge]
@@ -106,7 +111,7 @@ class QuoteBook:
             return None
         best_priority = min(SOURCE_PRIORITY.get(r.source, 9) for r in eligible)
         return max((r for r in eligible if SOURCE_PRIORITY.get(r.source, 9) == best_priority),
-                   key=lambda r: (r.observed_at, r.recorded_at, r.batch_id))
+                   key=lambda r: r.rank)
 
     def _quality(self, kind: str, key: str, row: Stored, boundary: datetime,
                  calendar: tuple[datetime, int, list[Session]] | None) -> str:

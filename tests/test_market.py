@@ -1,4 +1,5 @@
 import asyncio
+import random
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal as D
 
@@ -19,7 +20,7 @@ from portfolio_monitor.market.feeds import (
     toss_sessions,
     toss_usd_krw,
 )
-from portfolio_monitor.models import InstrumentKey as K
+from portfolio_monitor.models import InstrumentKey as K, parse_iso
 from portfolio_monitor.storage.db import connect, migrate
 
 NOW = datetime(2026, 12, 1, 1, 0, tzinfo=timezone.utc)
@@ -208,6 +209,43 @@ def test_trim_keeps_answers_above_floor_and_requires_replay_below():
     assert len(book._rows[("price", "asset:CRYPTO:BTC")]) == 2
     with pytest.raises(ReplayRequired):
         book.market([BTC], floor - timedelta(seconds=1), NOW)
+    with pytest.raises(ReplayRequired):
+        book.market([BTC], floor, floor - timedelta(seconds=1))
+
+
+def test_trimmed_and_warmed_books_answer_like_the_full_history(tmp_path, monkeypatch):
+    monkeypatch.setitem(book_module.SOURCE_PRIORITY, "backup", 5)
+    monkeypatch.setattr(book_module, "TRIM_EVERY", 7)
+    rng = random.Random(124)
+    sessions = [Session(NOW - timedelta(hours=8), NOW - timedelta(minutes=8))]
+    for case in range(40):
+        conn = connect(tmp_path / f"{case}.db")
+        migrate(conn)
+        full, trimmed = QuoteBook(), QuoteBook()
+        floor = NOW - timedelta(minutes=15)
+        for _ in range(120):
+            received = NOW - timedelta(seconds=rng.choice((rng.randrange(1800), rng.randrange(90000))))
+            entries = {key: Entry(D(rng.randrange(1, 5)), "KRW", None if rng.random() < .1 else
+                                  received - timedelta(seconds=rng.choice((0, 5, 600, 40000))))
+                       for key in ("stock:XKRX:005930", "asset:CRYPTO:BTC") if rng.random() < .8}
+            b = Batch("price", rng.choice(("toss", "backup")), received, entries)
+            batch_id = full.record(conn, b, received + timedelta(seconds=rng.choice((0, 1, 400))))
+            recorded = conn.execute("SELECT recorded_at FROM price_batches WHERE batch_id = ?", (batch_id,)).fetchone()[0]
+            trimmed.add(b, parse_iso(recorded), batch_id)
+            if rng.random() < .1:
+                trimmed.trim(floor - timedelta(seconds=rng.randrange(5000)))
+        full.record_calendar(conn, "KR", sessions, NOW - timedelta(hours=9))
+        trimmed.set_calendar("KR", sessions, NOW - timedelta(hours=9), 1)
+        trimmed.trim(floor)
+        warmed = QuoteBook()
+        warmed.warm(conn, NOW - timedelta(days=2), floor)
+        for _ in range(25):
+            boundary, knowledge = (floor + timedelta(seconds=rng.randrange(1500)) for _ in range(2))
+            answer = full.market([BTC, SAMSUNG], boundary, knowledge)
+            assert trimmed.market([BTC, SAMSUNG], boundary, knowledge) == answer
+            assert warmed.market([BTC, SAMSUNG], boundary, knowledge) == answer
+        assert sum(map(len, trimmed._rows.values())) < sum(map(len, full._rows.values()))
+        conn.close()
 
 
 def test_primary_source_survives_many_backup_quotes(monkeypatch):
@@ -283,7 +321,7 @@ def test_persistence_round_trip(tmp_path):
     assert book.record(conn, b, NOW + timedelta(minutes=5)) == first
     assert book._rows[("price", "asset:CRYPTO:BTC")][0].recorded_at == NOW
     fresh = QuoteBook()
-    fresh.warm(conn, NOW - timedelta(days=1))
+    fresh.warm(conn, NOW - timedelta(days=1), NOW - timedelta(minutes=15))
     assert fresh.market([BTC], NOW, NOW)[0].prices[BTC].price == D("100000.5")
 
 

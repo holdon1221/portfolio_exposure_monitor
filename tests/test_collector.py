@@ -380,8 +380,7 @@ def test_warm_keeps_older_eligible_quotes(env):
     old = M - timedelta(days=2)
     book.record(conn, Batch("price", "okx", old, {"asset:CRYPTO:BTC": Entry(D(1), "USDT", old)}), old)
     fresh = QuoteBook()
-    fresh.warm(conn, M - timedelta(days=8))
-    fresh.trim(M - timedelta(minutes=15))
+    fresh.warm(conn, M - timedelta(days=8), M - timedelta(minutes=15))
     btc = InstrumentKey("asset", "CRYPTO", "BTC")
     assert fresh.market([btc], M, M)[0].prices[btc].price == D(1)
 
