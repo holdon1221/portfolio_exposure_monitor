@@ -231,3 +231,24 @@ sudo -u pem-api curl -s -o /dev/null -w '%{http_connect}\n' -x http://127.0.0.1:
 sudo -u pem curl -s -m 5 --noproxy '*' https://www.okx.com >/dev/null && echo FAIL || echo "ok: collector user has no direct egress"
 systemd-analyze security pem-api.service pem-collector.service | tail -3
 ```
+
+## 12. Synology Container Manager
+
+On a Synology NAS the monitor runs as one Compose project instead of systemd units; sections 1, 2, 5 and 11 do not apply. One image provides four long-running containers and a setup step that runs once per project start:
+
+| Service | User | Network | Can read |
+|---|---|---|---|
+| `egress` | 20003 | `collector` and `internet` | the proxy token |
+| `collector` | 20001 | `collector` (internal, no route out, no outside DNS) | broker credentials, live database |
+| `api` | 20002 | `dashboard` (no address translation, no outside DNS), published on `127.0.0.1:8787` | its login secrets and the read-only database copy |
+| `backup` | 20001 | none | live database, backup key |
+
+All of them run without capabilities, with a read-only root file system and with a restart policy that also covers a reboot. Configuration, credentials and databases live in named volumes, which are not visible in File Station and are not synchronized. The networks limit what a container can reach outside the NAS; services that DSM itself offers on all interfaces remain reachable from a container at its network's gateway address, as they are from the home network. On Linux hosts with systemd the units of section 5 stay the stricter choice.
+
+1. Build and save the image on a computer: `docker build -f deploy/container/Dockerfile -t pem:local .`, then `docker save pem:local | gzip > pem-image.tar.gz`. `deploy/container/check.sh` verifies the isolation with synthetic data.
+2. In File Station create the folder `docker/pem`, readable by administrators only, with `compose.yaml` and the empty folders `import` and `export`. Upload to `import`: `config.toml`, `secrets.toml`, `collector.env`, `egress.env`, `backup.key`, `api.toml`, `api-secrets.toml`, optionally `products.toml` and `opendart_api_key`, and for a migration an encrypted backup named `restore.enc`. Paths inside the files are `/data`, `/replica` and `/config/<file>`; the proxy address is `http://pem:<token>@egress:3128`.
+3. In Container Manager import `pem-image.tar.gz` under Image, then create a project named `pem` from the folder `docker/pem`. The `setup` container copies the uploads into the volumes, restores the backup, deletes the uploads and stops with exit code 0. It refuses to restore over an existing database.
+4. To change configuration later, upload only the changed files to `import` (always including `config.toml`) and start the project again.
+5. Publish the dashboard with the Tailscale package as in section 6, using `tailscale serve --bg --https=8443 http://127.0.0.1:8787` in a one-time Task Scheduler script, because DSM uses port 443.
+
+The `backup` container writes an encrypted backup 15 minutes after it starts and then every six hours, with the retention of section 8, and keeps the newest one as `export/latest.enc` for copying to another device. Do not delete the project's volumes: they hold the database.

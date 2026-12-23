@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import math
@@ -34,7 +35,7 @@ MAX_EXPOSURE_POINTS = 1000
 MAX_PAYLOAD_BYTES = 8 * 1024 * 1024
 MAX_REQUEST_DECOMPRESSED = 256 * 1024 * 1024
 MAX_BODY = 4096
-LOOPBACK = {"127.0.0.1", "::1"}
+LOOPBACK = frozenset({"127.0.0.1", "::1"})
 EARLIEST = datetime(2000, 1, 1).astimezone()
 LATEST = datetime(2100, 1, 1).astimezone()
 MAX_RANGE = timedelta(days=366)
@@ -64,10 +65,10 @@ def unpack_limited(blob: bytes, budget: list[int]) -> dict:
     return json.loads(data.decode("utf-8"))
 
 
-def client_address(request: Request) -> str:
+def client_address(request: Request, proxies: frozenset[str]) -> str:
     host = request.client.host if request.client else "unknown"
     forwarded = request.headers.get("x-forwarded-for")
-    if host in LOOPBACK and forwarded:
+    if host in proxies and forwarded:
         return forwarded.split(",")[-1].strip()[:64] or host
     return host
 
@@ -187,7 +188,7 @@ def _backup_time(path: Path) -> datetime | None:
 
 
 def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: Path | None = None,
-               sessions: Sessions | None = None) -> FastAPI:
+               sessions: Sessions | None = None, proxies: frozenset[str] = LOOPBACK) -> FastAPI:
     app = FastAPI(title="Portfolio Exposure Monitor", docs_url=None, redoc_url=None, openapi_url=None)
     sessions = sessions or Sessions(session_key)
     limiter = LoginLimiter()
@@ -242,7 +243,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
 
     @app.post("/v1/login", dependencies=[Depends(same_origin)])
     def login(body: Login, request: Request) -> JSONResponse:
-        client = client_address(request)
+        client = client_address(request, proxies)
         ticket = limiter.reserve(client)
         if ticket is None:
             raise HTTPException(429, "too many failed logins; try again later")
@@ -521,6 +522,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--replica", action="store_true")
     parser.add_argument("--port", type=int, default=8787)
+    parser.add_argument("--container-gateway", type=ipaddress.ip_address)
     args = parser.parse_args(argv)
     try:
         settings = load_settings(args.config)
@@ -529,11 +531,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.replica and Path(f"{settings.db_path}-wal").exists():
             raise ConfigError(f"{settings.db_path} has a live WAL; --replica needs the published replica")
         app = create_app(settings.db_path, app_secrets["password_hash"], app_secrets["session_key"],
-                         web if web.is_dir() else None)
+                         web if web.is_dir() else None,
+                         proxies=frozenset({str(args.container_gateway)}) if args.container_gateway else LOOPBACK)
     except (ConfigError, KeyError, OSError, ValueError) as exc:
         print(f"api error: {exc}", file=sys.stderr)
         return 2
-    uvicorn.run(app, host="127.0.0.1", port=args.port, proxy_headers=False, access_log=False)
+    uvicorn.run(app, host="0.0.0.0" if args.container_gateway else "127.0.0.1", port=args.port, proxy_headers=False, access_log=False)
     return 0
 
 

@@ -258,14 +258,13 @@ def insert_price_batch(conn: sqlite3.Connection, kind: str, source: str, receive
 
 
 def recent_price_batches(conn: sqlite3.Connection, since: datetime) -> Iterator[dict]:
-    rows = conn.execute(
-        """SELECT batch_id, kind, source, received_at, recorded_at, payload FROM price_batches
-           WHERE received_at >= ? ORDER BY received_at, batch_id""",
-        (iso(since),),
-    )
-    return ({"batch_id": r["batch_id"], "kind": r["kind"], "source": r["source"],
-             "received_at": parse_iso(r["received_at"]), "recorded_at": parse_iso(r["recorded_at"]),
-             "payload": unpack(r["payload"])} for r in rows)
+    for kind in ("price", "fx"):
+        for r in conn.execute(
+                """SELECT batch_id, kind, source, received_at, recorded_at, payload FROM price_batches
+                   WHERE kind = ? AND received_at >= ? ORDER BY received_at, batch_id""", (kind, iso(since))):
+            yield {"batch_id": r["batch_id"], "kind": r["kind"], "source": r["source"],
+                   "received_at": parse_iso(r["received_at"]), "recorded_at": parse_iso(r["recorded_at"]),
+                   "payload": unpack(r["payload"])}
 
 
 CLASSIFICATION_PRECEDENCE = {"override": 0, "sec": 1, "krx": 1, "toss_listing": 1, "share_class": 1,
