@@ -181,6 +181,56 @@ def test_forwarded_clients_get_separate_buckets_and_global_limit(client):
                        headers={"x-forwarded-for": "100.64.0.2"}).status_code == 200
 
 
+@pytest.fixture
+def tailnet_app(client, tmp_path):
+    return create_app(tmp_path / "m.db", "", KEY, tailscale_login=True)
+
+
+NAS = "https://nas.example.ts.net:8443"
+
+
+def test_tailscale_login_covers_every_data_endpoint(tailnet_app):
+    paths = [r.path.format(account_id=A1.id, etf_id=1) for r in tailnet_app.routes
+             if "GET" in getattr(r, "methods", ()) and r.path != "/v1/session"]
+    assert len(paths) >= 10
+    through_serve = TestClient(tailnet_app, base_url=NAS, client=("127.0.0.1", 1), headers={"x-forwarded-for": "100.101.102.103"})
+    direct = TestClient(tailnet_app, base_url=NAS, client=("192.168.1.5", 1), headers={"x-forwarded-for": "100.101.102.103"})
+    for path in paths:
+        assert through_serve.get(path).status_code != 401 and direct.get(path).status_code == 401, path
+
+
+@pytest.mark.parametrize("peer, forwarded, allowed", [
+    ("127.0.0.1", ["100.64.0.1"], True), ("::1", ["fd7a:115c:a1e0::9"], True),
+    ("127.0.0.1", [], False), ("127.0.0.1", [""], False), ("127.0.0.1", ["not an address"], False),
+    ("127.0.0.1", ["203.0.113.7"], False), ("127.0.0.1", ["192.168.1.5"], False),
+    ("127.0.0.1", ["100.128.0.1"], False), ("127.0.0.1", ["127.0.0.1"], False),
+    ("127.0.0.1", ["100.64.0.1, 203.0.113.7"], False), ("127.0.0.1", ["100.64.0.1", "203.0.113.7"], False),
+    ("192.168.1.5", ["100.64.0.1"], False), ("100.64.0.1", [], False), ("100.64.0.1", ["100.64.0.1"], False),
+])
+def test_tailscale_login_needs_the_proxy_and_a_tailnet_address(tailnet_app, peer, forwarded, allowed):
+    client = TestClient(tailnet_app, base_url=NAS, client=(peer, 1), cookies={"pem_logout": "1"})
+    headers = [("x-forwarded-for", f) for f in forwarded] + [("tailscale-user-login", "someone@example.com")]
+    assert client.get("/v1/session", headers=headers).json() == {"authenticated": allowed, "password": False}
+    assert client.get("/v1/portfolio/latest", headers=headers).status_code == (200 if allowed else 401)
+    assert client.post("/v1/login", headers=headers, json={"password": "x"}).status_code == 403
+
+
+@pytest.mark.parametrize("host, status", [
+    ("nas.example.ts.net:8443", 200), ("NAS.Example.TS.net", 200), ("evil.example:8787", 401), ("100.64.0.9:8787", 401),
+    ("nas.example.ts.net.evil.example", 401), ("evilts.net", 401), ("[fd7a:115c:a1e0::9]:8787", 401), ("", 401),
+])
+def test_tailscale_login_refuses_rebound_host_names(tailnet_app, host, status):
+    client = TestClient(tailnet_app, client=("127.0.0.1", 1))
+    headers = {"host": host, "x-forwarded-for": "100.64.0.1", "x-forwarded-host": "nas.example.ts.net"}
+    assert client.get("/v1/portfolio/latest", headers=headers).status_code == status
+
+
+def test_tailnet_address_alone_does_not_replace_the_password(client):
+    headers = {"x-forwarded-for": "100.64.0.1"}
+    assert client.get("/v1/session", headers=headers).json() == {"authenticated": False, "password": True}
+    assert client.get("/v1/portfolio/latest", headers=headers).status_code == 401
+
+
 def test_limiter_reserves_atomically_under_concurrency():
     import threading
     limiter = auth.LoginLimiter()
@@ -380,13 +430,13 @@ def test_category_level_cash_total_and_history(client):
 
 
 def test_session_probe_reports_only_login_state(client):
-    assert client.get("/v1/session").json() == {"authenticated": False}
+    assert client.get("/v1/session").json()["authenticated"] is False
     login(client)
-    assert client.get("/v1/session").json() == {"authenticated": True}
+    assert client.get("/v1/session").json()["authenticated"] is True
     assert client.post("/v1/logout").status_code == 200
-    assert client.get("/v1/session").json() == {"authenticated": False}
+    assert client.get("/v1/session").json()["authenticated"] is False
     client.cookies.set(COOKIE_NAME, "forged.token")
-    assert client.get("/v1/session").json() == {"authenticated": False}
+    assert client.get("/v1/session").json()["authenticated"] is False
 
 
 def test_cash_total_treats_missing_cash_equivalents_in_legacy_snapshots_as_zero(client, tmp_path):
@@ -433,7 +483,7 @@ def test_ohlc_returns_every_overlapping_gap(client, tmp_path):
 def test_logout_marker_ends_the_session_without_the_server_at_logout_time(client):
     login(client)
     client.cookies.set("pem_logout", "1", domain="testserver.local")
-    assert client.get("/v1/session").json() == {"authenticated": False}
+    assert client.get("/v1/session").json()["authenticated"] is False
     assert client.get("/v1/portfolio/latest").status_code == 401
     r = login(client)
     assert "pem_logout" in r.headers.get("set-cookie", "") and "pem_logout" not in client.cookies
