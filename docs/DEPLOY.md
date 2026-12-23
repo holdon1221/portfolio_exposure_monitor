@@ -252,3 +252,5 @@ All of them run without capabilities, with a read-only root file system and with
 5. Publish the dashboard with the Tailscale package as in section 6, using `tailscale serve --bg --https=8443 http://127.0.0.1:8787` in a one-time Task Scheduler script, because DSM uses port 443.
 
 The `backup` container writes an encrypted backup 15 minutes after it starts and then every six hours, with the retention of section 8, and keeps the newest one as `export/latest.enc` for copying to another device. Do not delete the project's volumes: they hold the database.
+
+`pem-restate --config <config.toml>` reports how many minutes that excluded an OKX account because of its isolated swap margin can be corrected from stored responses. With `--apply` it first writes an encrypted backup and then adds the corrected revisions; existing revisions are never changed. It may run while the collector is running, as the collector's user, because it skips the last 15 minutes. In the container: `docker exec <collector> pem-restate --config /config/config.toml`.

@@ -217,6 +217,13 @@ class OkxAdapter:
         received_at = self.clock()
         return self._build(results, specs, raws, requested_at, received_at)
 
+    def rebuild(self, payloads: dict[str, dict], specs: dict, requested_at: datetime,
+                received_at: datetime) -> AccountFetch:
+        results = {name: payloads[path]["data"] for name, path in (
+            ("balance", BALANCE), ("positions", POSITIONS), ("funding", FUNDING), ("savings", SAVINGS),
+            ("valuation", VALUATION))}
+        return self._build(results, specs, [], requested_at, received_at)
+
     def _build(self, results: dict, specs: dict, raws: list, requested_at: datetime,
                received_at: datetime) -> AccountFetch:
         if len(results["balance"]) != 1 or len(results["valuation"]) != 1:
