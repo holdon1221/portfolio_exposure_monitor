@@ -21,6 +21,7 @@ from portfolio_monitor.market.feeds import (
     toss_usd_krw,
 )
 from portfolio_monitor.models import InstrumentKey as K, parse_iso
+from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.db import connect, migrate
 
 NOW = datetime(2026, 12, 1, 1, 0, tzinfo=timezone.utc)
@@ -226,7 +227,7 @@ def test_trimmed_and_warmed_books_answer_like_the_full_history(tmp_path, monkeyp
         for _ in range(120):
             received = NOW - timedelta(seconds=rng.choice((rng.randrange(1800), rng.randrange(90000))))
             entries = {key: Entry(D(rng.randrange(1, 5)), "KRW", None if rng.random() < .1 else
-                                  received - timedelta(seconds=rng.choice((0, 5, 600, 40000))))
+                                  received - timedelta(seconds=rng.choice((-900, 0, 5, 600, 40000))))
                        for key in ("stock:XKRX:005930", "asset:CRYPTO:BTC") if rng.random() < .8}
             b = Batch("price", rng.choice(("toss", "backup")), received, entries)
             batch_id = full.record(conn, b, received + timedelta(seconds=rng.choice((0, 1, 400))))
@@ -323,6 +324,20 @@ def test_persistence_round_trip(tmp_path):
     fresh = QuoteBook()
     fresh.warm(conn, NOW - timedelta(days=1), NOW - timedelta(minutes=15))
     assert fresh.market([BTC], NOW, NOW)[0].prices[BTC].price == D("100000.5")
+
+
+def test_loading_stored_batches_needs_no_temporary_storage(tmp_path):
+    conn = connect(tmp_path / "m.db")
+    migrate(conn)
+    statements = []
+    conn.set_trace_callback(statements.append)
+    list(repo.recent_price_batches(conn, NOW))
+    conn.set_trace_callback(None)
+    assert len(statements) == 2
+    for statement in statements:
+        plan = " ".join(r["detail"] for r in conn.execute(f"EXPLAIN QUERY PLAN {statement}"))
+        assert "TEMP B-TREE" not in plan and "ix_price_batches" in plan
+    conn.close()
 
 
 def test_upbit_decimal_precision_and_strict_times():

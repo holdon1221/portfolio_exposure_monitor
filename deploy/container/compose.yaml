@@ -56,7 +56,7 @@ services:
     command: [pem-api, --config, /config/api.toml, --replica, --container-gateway, 172.28.78.1]
     ports: ["127.0.0.1:8787:8787"]
     volumes: ["api-config:/config:ro", "replica:/replica:ro"]
-    tmpfs: ["/tmp:size=16m,mode=1777"]
+    tmpfs: ["/tmp:size=32m,mode=1777"]
     dns: ["127.0.0.1"]
     networks: [dashboard]
     mem_limit: 160m
