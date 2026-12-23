@@ -239,6 +239,12 @@ class OkxAdapter:
             else:
                 positions.append(Position(key, InstrumentKey("asset", "CRYPTO", ccy), qty, ccy, extra=extra))
 
+        isolated: dict[str, Decimal] = {}
+        for p in results["positions"]:
+            if p.get("instType") == "SWAP" and p.get("mgnMode") == "isolated":
+                ccy = _code(p.get("ccy")) or "unknown"
+                isolated[ccy] = isolated.get(ccy, Decimal(0)) + (opt_num(p.get("margin"), "margin") or Decimal(0))
+
         eq_usd_sum = Decimal(0)
         for d in details:
             ccy = d["ccy"]
@@ -247,12 +253,15 @@ class OkxAdapter:
             upl = opt_num(d.get("upl"), "upl") or Decimal(0)
             liab = opt_num(d.get("liab"), "liab") or Decimal(0)
             eq_usd_sum += num(d.get("eqUsd"), "eqUsd")
-            if abs(cash_bal + upl - liab - eq) > max(ROW_TOLERANCE, abs(eq) * ROW_TOLERANCE):
+            margin = isolated.pop(ccy, Decimal(0))
+            if abs(cash_bal + upl + margin - liab - eq) > max(ROW_TOLERANCE, abs(eq) * ROW_TOLERANCE):
                 row_mismatches.append(ccy)
             asset(f"trading:{ccy}", ccy, cash_bal, {"wallet": "trading"})
             asset(f"trading_upl:{ccy}", ccy, upl, {"wallet": "trading_upl"})
+            asset(f"isolated_margin:{ccy}", ccy, margin, {"wallet": "isolated_margin"})
             if liab:
                 liabilities[ccy] = liabilities.get(ccy, Decimal(0)) + liab
+        row_mismatches.extend(ccy for ccy, margin in isolated.items() if margin)
         for d in results["funding"]:
             asset(f"funding:{d['ccy']}", d["ccy"], num(d["bal"], "bal"), {"wallet": "funding"})
         for d in results["savings"]:
@@ -307,8 +316,8 @@ class OkxAdapter:
                 "row_mismatches": row_mismatches,
                 "nav_rule_confirmed": self.nav_confirmed,
                 "trading_total_eq_usd": total_eq,
-                "nav_rule": "asset-valuation total (USDT); trading rows itemized as cashBal, uPnL and liabilities, "
-                            "checked against eq; funding and savings itemized; remainder is Unknown data; "
+                "nav_rule": "asset-valuation total (USDT); trading rows itemized as cashBal, uPnL, isolated swap margin "
+                            "and liabilities, checked against eq; funding and savings itemized; remainder is Unknown data; "
                             "EXACT only after G0a confirmation",
             },
         )
