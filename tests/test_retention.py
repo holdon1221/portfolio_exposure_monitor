@@ -137,14 +137,16 @@ def test_upgrade_from_version_ten_clears_empty_markers_and_preserves_observation
     for path in sorted(MIGRATIONS_DIR.glob("*.sql"))[:10]:
         c.executescript(path.read_text())
     c.execute("PRAGMA user_version = 10")
-    write(c, CUT - timedelta(minutes=10), 100)
+    insert = """INSERT INTO nav_history (bucket, span_minutes, open, high, low, close, first_at, last_at, samples,
+                quality, usd_krw) VALUES (?1, 1, ?2, ?2, ?2, ?2, ?1, ?1, 1, 'exact', '1400')"""
+    c.execute(insert, ("2026-09-20T23:55:00.000000Z", "100"))
     compact_history(c, NOW, eligible_minutes(c, NOW))
-    write(c, CUT, 110)
+    c.execute(insert, ("2026-09-21T00:05:00.000000Z", "110"))
     marker = "2026-09-20T23:40:00.000000Z"
     c.execute("""INSERT INTO nav_history (bucket, span_minutes, samples, high, last_at, usd_open, usd_quality)
                  VALUES (?, 5, 0, '100', ?, '0.1', 'exact')""", (marker, marker))
     observed = [row for row in rows(c) if row["samples"] > 0]
-    assert migrate(c) == 11
+    assert migrate(c) == len(list(MIGRATIONS_DIR.glob("*.sql")))
     assert [row for row in rows(c) if row["samples"] > 0] == observed
     empty = dict(c.execute("SELECT * FROM nav_history WHERE bucket = ?", (marker,)).fetchone())
     assert {key: value for key, value in empty.items() if value is not None} == {

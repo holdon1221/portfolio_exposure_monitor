@@ -50,6 +50,7 @@ class Quote:
 class Market:
     prices: dict[InstrumentKey, Quote]
     fx: dict[str, Decimal]
+    quotes: tuple[tuple[str, str], ...] = ()
 
     def fx_rate(self, currency: str | None) -> Decimal | None:
         for code in (currency, fiat_code(currency)):

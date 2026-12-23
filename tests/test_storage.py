@@ -97,8 +97,15 @@ def test_snapshot_rows_cannot_be_updated_or_deleted(conn):
         "UPDATE portfolio_snapshots SET nav_krw = '0'",
         "DELETE FROM portfolio_snapshots",
         "UPDATE exposure_snapshots SET account_key = 'x'",
-        "DELETE FROM snapshot_inputs",
     ]:
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute(sql)
+
+
+def test_input_rows_of_earlier_revisions_stay_append_only(conn):
+    repo.write_portfolio_revision(conn, T0, "timely", T0, T0, T0, totals(), [("run", "a")], {"*": {}}, "v1")
+    conn.execute("INSERT INTO snapshot_inputs (snapshot_id, input_kind, input_ref) VALUES (1, 'run', 'a')")
+    for sql in ("DELETE FROM snapshot_inputs", "UPDATE snapshot_inputs SET input_ref = 'b'"):
         with pytest.raises(sqlite3.IntegrityError, match="append-only"):
             conn.execute(sql)
 

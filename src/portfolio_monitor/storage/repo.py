@@ -176,7 +176,8 @@ def _account_key_ok(key: str) -> bool:
 def write_portfolio_revision(conn: sqlite3.Connection, minute: datetime, kind: str, valuation_at: datetime,
                              knowledge_at: datetime, computed_at: datetime, totals: dict,
                              inputs: list[tuple[str, str]], exposures: dict[str, dict],
-                             calculation_version: str) -> tuple[int, int] | None:
+                             calculation_version: str,
+                             identity: list[tuple[str, str]] | None = None) -> tuple[int, int] | None:
     if kind not in SNAPSHOT_KINDS:
         raise ValueError(f"unknown snapshot kind {kind}")
     if "*" not in exposures or not all(_account_key_ok(k) for k in exposures):
@@ -187,7 +188,8 @@ def write_portfolio_revision(conn: sqlite3.Connection, minute: datetime, kind: s
             raise ValueError(f"total {f} must be a finite Decimal")
     valuation_s, knowledge_s, computed_s = iso(valuation_at), iso(knowledge_at), iso(computed_at)
     unique_inputs = sorted(set(inputs))
-    inputs_sha = hashlib.sha256(dumps([calculation_version, unique_inputs]).encode()).hexdigest()
+    compared = unique_inputs if identity is None else sorted(set(identity))
+    inputs_sha = hashlib.sha256(dumps([calculation_version, compared]).encode()).hexdigest()
     minute_s = iso(minute_floor(minute))
     with write_tx(conn):
         last = conn.execute(
@@ -206,17 +208,13 @@ def write_portfolio_revision(conn: sqlite3.Connection, minute: datetime, kind: s
         cur = conn.execute(
             f"""INSERT INTO portfolio_snapshots (minute, revision, kind, valuation_at, knowledge_at, computed_at,
                   inputs_sha256, {", ".join(TOTAL_FIELDS)}, nav_quality, completeness, missing_accounts,
-                  stale_sources, calculation_version)
-                VALUES ({", ".join("?" * (len(TOTAL_FIELDS) + 12))})""",
+                  stale_sources, calculation_version, inputs)
+                VALUES ({", ".join("?" * (len(TOTAL_FIELDS) + 13))})""",
             (minute_s, revision, kind, valuation_s, knowledge_s, computed_s, inputs_sha, *values,
              totals["nav_quality"], totals["completeness"], dumps(totals.get("missing_accounts", [])),
-             dumps(totals.get("stale_sources", [])), calculation_version),
+             dumps(totals.get("stale_sources", [])), calculation_version, pack(unique_inputs)),
         )
         snapshot_id = cur.lastrowid
-        conn.executemany(
-            "INSERT INTO snapshot_inputs (snapshot_id, input_kind, input_ref) VALUES (?, ?, ?)",
-            [(snapshot_id, k, r) for k, r in unique_inputs],
-        )
         conn.executemany(
             "INSERT INTO exposure_snapshots (snapshot_id, account_key, payload) VALUES (?, ?, ?)",
             [(snapshot_id, key, pack(payload)) for key, payload in exposures.items()],
