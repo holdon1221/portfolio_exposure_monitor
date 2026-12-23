@@ -9,16 +9,16 @@ from portfolio_monitor.exposure.lookthrough import CRYPTO, STABLECOINS, Classifi
 from portfolio_monitor.exposure.valuation import Market, Quote, value_account
 from portfolio_monitor.models import InstrumentKey, NavQuality
 
-KRW = D(1400)
+KRW, DOLLAR = D(1400), D(1370)
 BTC, ETH, USDT = (InstrumentKey("asset", "CRYPTO", c) for c in ("BTC", "ETH", "USDT"))
 MARKET = Market({BTC: Quote(D(100_000), "USDT", "live"), ETH: Quote(D(4000), "USDT", "live")},
-                {"KRW": D(1), "USDT": KRW, "USD": KRW})
+                {"KRW": D(1), "USDT": KRW, "USD": DOLLAR})
 CLASSES = {BTC: Classification(CRYPTO, entity="BTC"), ETH: Classification(CRYPTO, entity="ETH"),
            USDT: Classification(STABLECOINS, entity="USDT")}
 LINEAR = {"inst": "ETH-USDT-SWAP", "ccy": "USDT", "usd": D(1), "mark": "4000", "contracts": D(5),
-          "exposure_usd": D(2000), "cash": D(10_000), "margin": D(200), "upl": D("-12.5")}
+          "exposure_usd": D(2000), "cash": D(10_000), "rate": KRW, "margin": D(200), "upl": D("-12.5")}
 INVERSE = {"inst": "BTC-USD-SWAP", "ccy": "BTC", "usd": D(100_000), "mark": "100000", "contracts": D(7),
-           "exposure_usd": D(700), "cash": D("0.5"), "margin": D("0.0007"), "upl": D("0.00002")}
+           "exposure_usd": D(700), "cash": D("0.5"), "rate": DOLLAR, "margin": D("0.0007"), "upl": D("0.00002")}
 
 
 def leg(case, mode, side, lever="10", pos_id="1"):
@@ -67,10 +67,10 @@ def test_swap_equity_margin_profit_and_exposure_are_counted_once(case, mode, sid
         assert fetch.nav_quality is NavQuality.EXACT and fetch.detail["row_mismatches"] == []
         result = value(fetch)
         equity_usd = (case["cash"] + case["upl"]) * case["usd"]
-        assert result.nav_quality == "exact" and result.nav_krw == equity_usd * KRW
+        assert result.flags == [] and result.nav_quality == "exact" and result.nav_krw == equity_usd * KRW
         assert not [k for k in result.currencies if k.startswith("unattributed")]
         [derivative] = result.derivatives
-        signed = case["exposure_usd"] * KRW * (1 if side == "long" else -1)
+        signed = case["exposure_usd"] * case["rate"] * (1 if side == "long" else -1)
         assert derivative["notional_krw"] == signed and derivative["side"] == ("long" if side == "long" else "short")
         assert derivative["upnl"] == case["upl"] and derivative["margin_mode"] == mode
         if mode == "isolated":

@@ -49,7 +49,7 @@ def eth_swap():
     spec = {"ctVal": "0.1", "ctMult": "1", "ctValCcy": "ETH", "ctType": "linear", "settleCcy": "USDT",
             "instFamily": "ETH-USDT"}
     return Position("pos:eth", K("swap", "OKX", "ETH-USDT-SWAP"), D(-5), "USDT", D(4000),
-                    extra={"instType": "SWAP", "spec": spec, "notionalUsd": "2142.86"})
+                    extra={"instType": "SWAP", "spec": spec, "notionalUsd": "2000"})
 
 
 def seed(conn):
