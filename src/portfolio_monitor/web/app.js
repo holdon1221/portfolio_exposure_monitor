@@ -669,7 +669,8 @@ async function boot(message = "") {
       if (probe !== state.probe || state.authenticated) return;
       state.probing = false;
       state.startupFailed = false;
-      return authenticated ? start() : showLogin(message);
+      for (const node of [$("logout"), $("password"), $("login").querySelector("button")]) node.hidden = body.password === false;
+      return authenticated ? start() : showLogin(body.password === false ? "Tailscale로 연결된 기기에서 Tailscale 주소로 여세요." : message);
     } catch {
       if (probe !== state.probe || state.authenticated) return;
       if (state.reconnects === seen) break;
