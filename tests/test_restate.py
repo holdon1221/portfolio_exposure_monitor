@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import zlib
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal as D
@@ -146,6 +147,21 @@ def test_minutes_whose_accounts_cannot_be_reproduced_are_left_alone(env):
     before = dump(conn)
     assert restate(conn, replace(settings, accounts=(OKX,)), NOW, apply=True) == {"values_differ": 3}
     assert dump(conn) == before
+
+
+def test_a_damaged_minute_is_counted_and_the_others_continue(env, monkeypatch):
+    conn, settings, _ = env
+    damaged, quotes_used = [], module.quotes_used
+
+    def fail_once(*args):
+        if not damaged:
+            damaged.append(True)
+            raise zlib.error("damaged")
+        return quotes_used(*args)
+
+    monkeypatch.setattr(module, "quotes_used", fail_once)
+    result = restate(conn, settings, NOW, apply=True)
+    assert (result["unreadable"], result["restated"]) == (1, 2)
 
 
 def test_recent_minutes_and_minutes_with_a_newer_revision_are_left_to_the_collector(env, monkeypatch):

@@ -74,8 +74,11 @@ services:
         sleep 900 & wait $$!
         while :; do
           if name=$$(pem-backup create --config /config/config.toml); then
-            cp "/data/backups/$$name" /export/.latest.enc && mv /export/.latest.enc /export/latest.enc
-            echo "backup $$name"
+            if cp "/data/backups/$$name" /export/.latest.enc && mv /export/.latest.enc /export/latest.enc; then
+              echo "backup $$name"
+            else
+              echo "backup $$name was made, but copying it to the export folder failed" >&2
+            fi
           fi
           sleep 21600 & wait $$!
         done

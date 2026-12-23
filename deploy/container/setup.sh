@@ -5,8 +5,15 @@ COLLECTOR=20001 API=20002 EGRESS=20003
 FILES="config.toml secrets.toml products.toml backup.key opendart_api_key collector.env api.toml api-secrets.toml egress.env"
 chown $COLLECTOR:$COLLECTOR /data /export && chmod 0700 /data
 chown $COLLECTOR:$API /replica && chmod 2750 /replica
-if [ ! -e /import/config.toml ] && [ ! -e /import/restore.enc ]; then
-  [ -e /config/config.toml ] || { echo "setup: nothing to import and not configured yet" >&2; exit 1; }
+uploads=""
+for f in $FILES restore.enc; do
+  [ ! -e "/import/$f" ] || uploads="$uploads $f"
+done
+if [ ! -e /config/config.toml ] && [ ! -e /import/config.toml ]; then
+  echo "setup: config.toml is missing in the import folder" >&2
+  exit 1
+fi
+if [ -z "$uploads" ]; then
   echo "setup: already configured"
   exit 0
 fi
@@ -36,4 +43,4 @@ fi
 for f in $FILES; do
   [ ! -e "/import/$f" ] || unlink "/import/$f"
 done
-echo "setup: configuration imported and uploads removed"
+echo "setup: imported and removed$uploads"

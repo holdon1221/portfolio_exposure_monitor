@@ -89,13 +89,17 @@ proxy=$(docker inspect -f '{{(index .NetworkSettings.Networks "pem-check_collect
 expect "collector reaches the proxy address" py collector "$(connect_to "$proxy" 3128)"
 refuse "api cannot reach the proxy" py api "$(connect_to "$proxy" 3128)"
 refuse "backup has no network" py backup "$(connect_to 1.1.1.1 443)"
-expect "collector reaches an allowed host through the proxy" compose exec -T collector sh -c '
-  set -a; . /config/collector.env; python -c "import httpx; httpx.get(\"https://www.okx.com/api/v5/public/time\", timeout=15)"'
+if out=$(compose exec -T collector sh -c '
+  set -a; . /config/collector.env; python -c "import httpx; httpx.get(\"https://www.okx.com/api/v5/public/time\", timeout=15)"' 2>&1)
+then ok "collector reaches an allowed host through the proxy"
+else bad "collector reaches an allowed host through the proxy: $(printf '%s' "$out" | tail -n 1)"; fi
 refuse "proxy refuses other hosts" compose exec -T collector sh -c '
   set -a; . /config/collector.env; python -c "import httpx; httpx.get(\"https://example.com\", timeout=15)"'
 refuse "proxy refuses callers without the token" py collector "
 import httpx; httpx.Client(proxy='http://egress:3128').get('https://www.okx.com', timeout=15)"
 
+copy() { compose exec -T api stat -c %i /replica/monitor.db; }
+old_copy=$(copy)
 before=$(docker inspect -f '{{.RestartCount}}' "$(compose ps -q collector)")
 compose exec -T collector sh -c 'kill -9 1; kill 1' > /dev/null 2>&1 || true
 for _ in $(seq 30); do
@@ -104,9 +108,15 @@ for _ in $(seq 30); do
 done
 [ "$(docker inspect -f '{{.RestartCount}}' "$(compose ps -q collector)")" -gt "$before" ] \
   && ok "collector restarts after it stops" || bad "collector did not restart"
-sleep 5
+for _ in $(seq 30); do [ "$(copy)" != "$old_copy" ] && break; sleep 1; done
+[ "$(copy)" != "$old_copy" ] && ok "collector rebuilt the api copy" || bad "the api copy was not rebuilt"
 expect "api reads data after a collector restart" signed_in_read
 expect "a second start keeps the configuration" compose up -d
+printf '# changed\n' > import/products.toml
+compose stop > /dev/null 2>&1
+expect "a start with one changed file succeeds" compose up -d
+expect "the changed file was imported" compose exec -T collector grep -q changed /config/products.toml
+expect "the changed upload was removed" test ! -e import/products.toml
 docker stats --no-stream --format '{{.Name}} {{.MemUsage}} {{.CPUPerc}}' $(compose ps -q)
 [ $fail = 0 ] || compose logs --tail 15
 exit $fail
