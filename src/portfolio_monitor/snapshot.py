@@ -61,7 +61,7 @@ def merge_currencies(valuations: dict, states: dict) -> tuple[dict, bool]:
 
 def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], book: QuoteBook, minute: datetime,
                      boundary: datetime, knowledge: datetime, compose, stale_after: timedelta,
-                     drop_after: timedelta, products=None) -> Snapshot:
+                     drop_after: timedelta, products=None, corrected: dict | None = None) -> Snapshot:
     states: dict[str, dict] = {}
     fetches = {}
     inputs: list[tuple[str, str]] = [("calculation", CALCULATION_VERSION), ("currencies", currency_config_digest())]
@@ -74,8 +74,11 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
             continue
         states[account.id] = {"status": "fresh" if age <= stale_after else "stale", "observed_at": run["observed_at"],
                               "age_seconds": int(age.total_seconds())}
-        fetches[account.id] = repo.load_fetch(conn, run["run_id"])
+        rebuilt = (corrected or {}).get(run["run_id"])
+        fetches[account.id] = rebuilt or repo.load_fetch(conn, run["run_id"])
         inputs.append(("run", run["run_id"]))
+        if rebuilt is not None:
+            inputs.append(("rebuilt", run["run_id"]))
         recorded.append(parse_iso(run["recorded_at"]))
     keys = _price_keys(fetches.values())
     if compose is None:
