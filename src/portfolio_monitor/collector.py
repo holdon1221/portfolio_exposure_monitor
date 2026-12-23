@@ -779,8 +779,7 @@ async def serve(config: Path) -> None:
     toss = next((a for a in accounts if a.provider == "toss"), None)
     toss_market = adapters[toss.id] if toss else None
     book = QuoteBook()
-    book.warm(conn, now - WARM_WINDOW)
-    book.trim(now - BOOK_WINDOW)
+    book.warm(conn, now - WARM_WINDOW, now - BOOK_WINDOW)
     dart = None
     try:
         key = load_key(secrets)
