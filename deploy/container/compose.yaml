@@ -34,7 +34,7 @@ services:
     depends_on: {setup: {condition: service_completed_successfully}}
     command: [sh, -c, "set -a; . /config/egress.env; exec pem-egress-connect --container --listen 0.0.0.0:3128"]
     volumes: ["egress-config:/config:ro"]
-    networks: [collector, internet]
+    networks: {collector: {}, internet: {priority: 1000}}
     mem_limit: 64m
 
   collector:
