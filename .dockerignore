@@ -1,0 +1,6 @@
+*
+!pyproject.toml
+!uv.lock
+!src
+!deploy/container/setup.sh
+**/__pycache__
