@@ -250,6 +250,13 @@ def test_container_api_trusts_forwarded_addresses_only_from_its_gateway(tmp_path
     assert statuses("172.28.78.1") == 200
     assert statuses("172.28.78.5") == 429
 
+    secrets.write_text(secrets.read_text().replace("password_hash", "unused"))
+    assert api.main(["--config", str(cfg), "--replica"]) == 2
+    assert api.main(["--config", str(cfg), "--replica", "--container-gateway", "172.28.78.1", "--tailscale-login"]) == 0
+    for peer, expected in (("172.28.78.1", 200), ("172.28.78.5", 401), ("127.0.0.1", 401), ("192.168.1.5", 401)):
+        client = TestClient(seen["app"], base_url="https://testserver", client=(peer, 50000))
+        assert client.get("/v1/health", headers={"x-forwarded-for": "100.64.0.9"}).status_code == expected
+
 
 def test_replica_must_not_alias_live_directory(tmp_path):
     from portfolio_monitor.config import ConfigError, load_settings

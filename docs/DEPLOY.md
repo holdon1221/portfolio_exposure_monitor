@@ -146,7 +146,7 @@ Enable `pem-egress@<b>` and `pem-mcp@<b>` only for brokers set up in section 4.
 
 Check the current state first (read-only): `tailscale status`, `tailscale serve status`. If this host already runs Tailscale for other services, do not run `tailscale up` with new flags (it resets flags you do not repeat); and do not tag it either: tagging changes the machine's identity, so existing rules that match it by owner can stop working. Address it in the policy through a `hosts` alias of its Tailscale IP instead (`"hosts": {"pem-host": "100.x.y.z"}` and `"dst": ["pem-host:443"]`). If port 443 is already served, use another HTTPS port such as 8443 everywhere below.
 
-In the admin console, add the two tags and an accept rule for them to the tailnet policy. Do not delete rules other services need. Tailscale policies only grant access, so while an allow-all rule remains, every tailnet device can reach the dashboard (it still requires the password); restricting it to `tag:pem-client` requires removing allow-all, which is your decision for the whole tailnet:
+In the admin console, add the two tags and an accept rule for them to the tailnet policy. Do not delete rules other services need. Tailscale policies only grant access, so while an allow-all rule remains, every tailnet device can reach the dashboard (it still requires the password, unless `--tailscale-login` is on); restricting it to `tag:pem-client` requires removing allow-all, which is your decision for the whole tailnet:
 
 ```
 {"tagOwners": {"tag:pem-host": ["autogroup:admin"], "tag:pem-client": ["autogroup:admin"]},
@@ -156,6 +156,10 @@ In the admin console, add the two tags and an accept rule for them to the tailne
 Then, on the server: tag it only if Tailscale is not otherwise used on that host (`tailscale up --advertise-tags=tag:pem-host`), otherwise use the `hosts` alias above, and run `tailscale serve --bg --https=443 http://127.0.0.1:8787` (or `--https=8443`). Do not enable Funnel. Tag the user's phone and computer as `tag:pem-client` in the admin console.
 
 Verify the restriction on the port you configured: from a tailnet device without `tag:pem-client`, `curl -m 5 https://<host>.<tailnet>.ts.net:<port>/` must time out or be refused, while the same command from a tagged device returns the page. Then open the URL on the phone and use "Add to Home Screen".
+
+### Without a password (optional)
+
+Add `--tailscale-login` to the `pem-api` command (in `compose.yaml`: `command: [pem-api, --config, /config/api.toml, --replica, --container-gateway, 172.28.78.1, --tailscale-login]`) to let every tailnet device that the policy admits open the dashboard directly. The API then answers only requests that come from the host itself and carry the tailnet client address written by `tailscale serve`; connections from the home network, other containers and Funnel are refused even with forged headers. Programs running on the host can forge that address, so use this only on a host whose local users you trust, and only with a tailnet whose members and shared devices may all see the data. Without the flag the password stays required.
 
 ## 7. Gate 0
 

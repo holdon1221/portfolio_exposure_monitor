@@ -36,6 +36,7 @@ MAX_PAYLOAD_BYTES = 8 * 1024 * 1024
 MAX_REQUEST_DECOMPRESSED = 256 * 1024 * 1024
 MAX_BODY = 4096
 LOOPBACK = frozenset({"127.0.0.1", "::1"})
+TAILNET = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 EARLIEST = datetime(2000, 1, 1).astimezone()
 LATEST = datetime(2100, 1, 1).astimezone()
 MAX_RANGE = timedelta(days=366)
@@ -67,10 +68,20 @@ def unpack_limited(blob: bytes, budget: list[int]) -> dict:
 
 def client_address(request: Request, proxies: frozenset[str]) -> str:
     host = request.client.host if request.client else "unknown"
-    forwarded = request.headers.get("x-forwarded-for")
+    forwarded = ",".join(request.headers.getlist("x-forwarded-for"))
     if host in proxies and forwarded:
         return forwarded.split(",")[-1].strip()[:64] or host
     return host
+
+
+def from_tailnet(request: Request, proxies: frozenset[str]) -> bool:
+    if request.client is None or request.client.host not in proxies:
+        return False
+    try:
+        address = ipaddress.ip_address(client_address(request, proxies))
+    except ValueError:
+        return False
+    return any(address in network for network in TAILNET)
 
 
 def jsonable(value):
@@ -188,7 +199,8 @@ def _backup_time(path: Path) -> datetime | None:
 
 
 def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: Path | None = None,
-               sessions: Sessions | None = None, proxies: frozenset[str] = LOOPBACK) -> FastAPI:
+               sessions: Sessions | None = None, proxies: frozenset[str] = LOOPBACK,
+               tailscale_login: bool = False) -> FastAPI:
     app = FastAPI(title="Portfolio Exposure Monitor", docs_url=None, redoc_url=None, openapi_url=None)
     sessions = sessions or Sessions(session_key)
     limiter = LoginLimiter()
@@ -227,6 +239,8 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
             conn.close()
 
     def signed_in(request: Request) -> bool:
+        if tailscale_login:
+            return from_tailnet(request, proxies)
         return LOGOUT_MARKER not in request.cookies and sessions.valid(request.cookies.get(COOKIE_NAME))
 
     def user(request: Request) -> None:
@@ -243,6 +257,8 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
 
     @app.post("/v1/login", dependencies=[Depends(same_origin)])
     def login(body: Login, request: Request) -> JSONResponse:
+        if tailscale_login:
+            raise HTTPException(403, "password login is off")
         client = client_address(request, proxies)
         ticket = limiter.reserve(client)
         if ticket is None:
@@ -258,7 +274,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
 
     @app.get("/v1/session")
     def session(request: Request) -> dict:
-        return {"authenticated": signed_in(request)}
+        return {"authenticated": signed_in(request), "password": not tailscale_login}
 
     @app.post("/v1/logout", dependencies=[Depends(same_origin)])
     def logout() -> JSONResponse:
@@ -523,6 +539,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--replica", action="store_true")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--container-gateway", type=ipaddress.ip_address)
+    parser.add_argument("--tailscale-login", action="store_true",
+                        help="accept tailnet devices that arrive through tailscale serve instead of a password")
     args = parser.parse_args(argv)
     try:
         settings = load_settings(args.config)
@@ -530,9 +548,11 @@ def main(argv: list[str] | None = None) -> int:
         web = Path(__file__).with_name("web")
         if args.replica and Path(f"{settings.db_path}-wal").exists():
             raise ConfigError(f"{settings.db_path} has a live WAL; --replica needs the published replica")
-        app = create_app(settings.db_path, app_secrets["password_hash"], app_secrets["session_key"],
+        app = create_app(settings.db_path, "" if args.tailscale_login else app_secrets["password_hash"],
+                         app_secrets["session_key"],
                          web if web.is_dir() else None,
-                         proxies=frozenset({str(args.container_gateway)}) if args.container_gateway else LOOPBACK)
+                         proxies=frozenset({str(args.container_gateway)}) if args.container_gateway else LOOPBACK,
+                         tailscale_login=args.tailscale_login)
     except (ConfigError, KeyError, OSError, ValueError) as exc:
         print(f"api error: {exc}", file=sys.stderr)
         return 2
