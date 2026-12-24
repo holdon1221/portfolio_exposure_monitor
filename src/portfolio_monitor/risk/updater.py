@@ -110,27 +110,24 @@ class RiskUpdater:
             repo.resolve_alert(self.conn, "risk:calendar", self.clock())
 
     def _window(self, horizon: str, stocks: list[InstrumentKey], rows: dict,
-                now: datetime) -> tuple[date, list[tuple[date, date]]] | None:
+                now: datetime) -> tuple[date, list[tuple[date, date]]]:
         end = last_completed(now.astimezone(NEW_YORK).date(), horizon)
         for closing in (end, last_completed(end, horizon)):
             clock = self.calendar.clock(horizon, closing)
             cutoff, us = clock[-1]
-            if not covers(rows.get(REFERENCES["US"]), us):
-                continue
             started = self.conn.execute("SELECT 1 FROM risk_estimates WHERE horizon = ? AND window_end = ? AND version = ?",
                                         (horizon, closing.isoformat(), VERSION)).fetchone()
             ready = all(covers(rows.get(k), us) for k in (FX_KEY, *self.proxies.values())) \
                 and covers(rows.get(REFERENCES["XKRX"]), cutoff) \
                 and all(covers(rows.get(k), us if k.venue == "US" else cutoff) or settled(rows.get(k)) for k in stocks)
-            if started or ready or closing < end or now - datetime.combine(closing, SETTLED, NEW_YORK) >= GRACE[horizon]:
-                return closing, clock
-        return None
+            usable = any(covers(rows.get(k), us) for k in self.proxies.values())
+            late = now - datetime.combine(closing, SETTLED, NEW_YORK) >= GRACE[horizon]
+            if started or ready or usable and late:
+                break
+        return closing, clock
 
     async def _refresh_horizon(self, horizon: str, stocks: list[InstrumentKey], rows: dict, now: datetime) -> None:
-        window = self._window(horizon, stocks, rows, now)
-        if window is None:
-            return
-        end, clock = window
+        end, clock = self._window(horizon, stocks, rows, now)
         cutoff, us = clock[-1]
         shared = tuple(sorted((k.symbol, r["changed_at"] or "") for k, r in rows.items()
                               if k == FX_KEY or k in REFERENCES.values() or k in self.proxies.values()))

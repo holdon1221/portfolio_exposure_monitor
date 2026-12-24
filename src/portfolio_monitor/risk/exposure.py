@@ -59,8 +59,8 @@ class Estimates:
         self.rows: dict[InstrumentKey, list[sqlite3.Row]] = {}
         self.cache: dict[int, dict] = {}
         self.bases: dict[str, tuple[str | None, str | None]] = {}
-        self.windows = conn.execute("""SELECT version, window_end, MIN(recorded_at) AS since FROM risk_estimates
-                                       WHERE horizon = ? GROUP BY version, window_end""", (horizon,)).fetchall()
+        self.recorded = conn.execute("""SELECT DISTINCT recorded_at, version, window_end FROM risk_estimates
+                                        WHERE horizon = ? ORDER BY recorded_at""", (horizon,)).fetchall()
         for r in conn.execute("""SELECT e.estimate_id, e.window_end, e.recorded_at, e.version, i.kind, i.venue, i.symbol
                                  FROM risk_estimates e JOIN instruments i USING (instrument_id) WHERE e.horizon = ?
                                  ORDER BY e.window_end DESC, e.revision DESC""", (horizon,)):
@@ -75,16 +75,11 @@ class Estimates:
         return self.bases[known]
 
     def _basis(self, known: str) -> tuple[str | None, str | None]:
-        started: dict[str, str] = {}
-        for r in self.windows:
-            if r["since"] <= known:
-                started[r["version"]] = min(started.get(r["version"], r["since"]), r["since"])
-        if not started:
+        rows = [r for r in self.recorded if r["recorded_at"] <= known]
+        if not rows:
             return None, None
-        version = max(started, key=started.get)
-        if version == PER_MARKET:
-            return version, None
-        return version, max(r["window_end"] for r in self.windows if r["version"] == version and r["since"] <= known)
+        version = rows[-1]["version"]
+        return version, None if version == PER_MARKET else max(r["window_end"] for r in rows if r["version"] == version)
 
     def at(self, key: InstrumentKey, minute: datetime) -> dict:
         known = iso(minute.replace(second=59, microsecond=999999))

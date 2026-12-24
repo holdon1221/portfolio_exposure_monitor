@@ -25,7 +25,7 @@ from portfolio_monitor.models import AccountFetch, CashQuality, FetchStatus, Ins
     dumps, iso
 from portfolio_monitor.risk import history as risk_history
 from portfolio_monitor.risk.clock import HORIZONS, ExchangeCalendar, UnknownSession, last_completed
-from portfolio_monitor.risk.compare import compare, out_of_sample
+from portfolio_monitor.risk.compare import compare, out_of_sample, paired
 from portfolio_monitor.risk.estimate import VERSION, Series, benchmark_volatility, estimate, load_benchmarks, observed, \
     ols, returns, sample
 from portfolio_monitor.risk.exposure import Estimates, account_payload, contributions, load_days, modeled_volatility, \
@@ -930,6 +930,12 @@ def test_earlier_estimates_keep_their_method_and_show_no_r2(ledger):
     assert estimates.basis(NOW) == ("risk-2026.1", None) and estimates.at(key("X"), NOW)["version"] == "risk-2026.1"
     later = NOW + timedelta(hours=3)
     assert estimates.basis(later) == (VERSION, "2026-12-04") and estimates.at(key("X"), later)["version"] == VERSION
+    ledger.execute("""INSERT INTO risk_estimates (instrument_id, horizon, window_end, revision, recorded_at, version,
+                        inputs_sha256, payload) VALUES (?, 'weekly', '2026-12-04', 1, ?, 'risk-2026.1', '', ?)""",
+                   (row["instrument_id"], iso(NOW + timedelta(hours=4)), repo.pack(payload)))
+    rolled_back = Estimates(ledger, "weekly", {key("X")})
+    assert rolled_back.basis(later)[0] == VERSION
+    assert rolled_back.at(key("X"), NOW + timedelta(hours=5))["version"] == "risk-2026.1"
 
 
 def test_alignment_check_reads_stored_prices_only(world):
@@ -951,12 +957,103 @@ def test_alignment_check_reads_stored_prices_only(world):
 
 def test_alignment_check_fits_only_returns_before_the_hedge():
     rng = random.Random(12)
-    prices, price, market = [], 100.0, 100.0
-    for i in range(265):
-        prices.append((price, market))
-        move = rng.gauss(0, 0.02)
-        market *= 1 + move
-        price *= 1 + (1 if i < 104 else 0) * move + rng.gauss(0, 0.001)
-    count, ratio = out_of_sample({m: prices for m in ("calendar", "per_market", "common")}, prices)
-    assert count == 40
-    assert ratio["common"] > 1
+    moves = [rng.gauss(0, 0.02) for _ in range(264)]
+    own = [rng.choice((-3, 3)) * m if i >= 104 and (i - 104) // 4 % 2 else m for i, m in enumerate(moves)]
+    prices = list(zip(*([float(p) for p in bars_from([round(r, 8) for r in rs])] for rs in (own, moves))))
+    methods = ("calendar", "per_market", "common")
+    count, ratio = out_of_sample({m: prices for m in methods}, prices)
+    held, left = [], []
+    for start in range(104, 261, 4):
+        past = [returns([p[i] for p in prices[start - 104:start + 1]]) for i in (0, 1)]
+        gain = [prices[start + 4][i] / prices[start][i] - 1 for i in (0, 1)]
+        held.append(gain[0])
+        left.append(gain[0] - statistics.linear_regression(past[1], past[0]).slope * gain[1])
+    assert count == len(held) == 40
+    assert ratio["common"] == pytest.approx(statistics.variance(left) / statistics.variance(held))
+
+
+def test_alignment_check_refuses_an_unpublished_exchange_rate():
+    clock = CALENDAR.clock("weekly", date(2026, 12, 18))
+    days = {d: "10" for d in weekdays(date(2024, 11, 1), date(2026, 12, 18))}
+    whole, late = (Series("t", "c", {d: c for d, c in days.items() if d <= end}, True, end)
+                   for end in (date(2026, 12, 18), date(2026, 12, 11)))
+    for method in ("calendar", "per_market", "common"):
+        assert paired(method, whole, "XKRX", whole, whole, "weekly", clock)[-1] == (1, 10)
+        assert paired(method, whole, "XKRX", whole, late, "weekly", clock)[-1] is None
+
+
+def test_a_stale_window_or_other_benchmark_data_is_never_mixed_in(ledger):
+    market = noise(13, 104)
+    estimated(ledger, "weekly", {"X": market, "Y": market}, market)
+    row = dict(ledger.execute("""SELECT e.* FROM risk_estimates e JOIN instruments USING (instrument_id)
+                                 WHERE symbol = 'X'""").fetchone())
+    payload = json.loads(zlib.decompress(row["payload"]))
+
+    def add(window_end, revision, benchmarks):
+        ledger.execute("""INSERT INTO risk_estimates (instrument_id, horizon, window_end, revision, recorded_at,
+                            version, inputs_sha256, payload) VALUES (?, 'weekly', ?, ?, ?, ?, '', ?)""",
+                       (row["instrument_id"], window_end, revision, iso(NOW), VERSION,
+                        repo.pack(payload | {"benchmarks": benchmarks})))
+
+    add(row["window_end"], 1, "z")
+    mixed = view(ledger, "weekly", {"X": "500", "Y": "500"})
+    assert mixed["beta"] is not None and mixed["r2"] is None and mixed["volatility_exposure_pct"] is None
+    add("2026-12-25", 0, "x")
+    moved = view(ledger, "weekly", {"X": "500", "Y": "500"})
+    assert moved["estimated"] == 1 and moved["reason"] is None and moved["coverage_pct"] == 50
+    assert Estimates(ledger, "weekly", {key("Y")}).at(key("Y"), NOW) == {"reason": "estimate_pending"}
+
+
+FRIDAY_NIGHT = datetime(2026, 12, 19, 6, 0, tzinfo=timezone.utc)
+
+
+def test_a_failing_security_is_waited_for_only_until_its_third_failure(world):
+    world.fed.last = date(2026, 12, 18)
+    world.clock[0] = FRIDAY_NIGHT - timedelta(days=2)
+    world.run()
+    world.broker.fail["INV3"] = 500, "internal-error"
+    ends = []
+    for hour in range(4):
+        world.clock[0] = FRIDAY_NIGHT + timedelta(hours=hour)
+        world.run()
+        ends.append(newest(world.conn, key("LEV2"), "weekly")["window_end"])
+    assert ends == ["2026-12-11", "2026-12-11", "2026-12-18", "2026-12-18"]
+    assert newest(world.conn, key("INV3"), "weekly") == {"reason": "estimate_pending"}
+
+
+def test_a_started_window_is_kept_when_a_new_holding_fails(world):
+    world.clock[0] = FRIDAY_NIGHT
+    world.run()
+    world.held.add(key("SLOW"))
+    world.broker.fail["SLOW"] = 500, "internal-error"
+    world.market.bars[key("LEV2")] = {d: f"{float(c) * 2:.6f}" for d, c in world.market.bars[key("LEV2")].items()}
+    for bars in world.market.bars.values():
+        bars[date(2026, 12, 21)] = bars[max(d for d in bars if d < date(2026, 12, 21))]
+    world.clock[0] = datetime(2026, 12, 22, 3, 0, tzinfo=timezone.utc)
+    world.run()
+    ends = world.conn.execute("""SELECT window_end FROM risk_estimates JOIN instruments USING (instrument_id)
+                                 WHERE symbol = 'LEV2' AND horizon = 'weekly' ORDER BY recorded_at""").fetchall()
+    assert [r[0] for r in ends] == ["2026-12-18", "2026-12-18"]
+
+
+def test_a_lasting_spy_failure_leaves_the_other_benchmarks_working(world):
+    world.clock[0] = FRIDAY_NIGHT - timedelta(days=2)
+    world.run()
+    world.broker.fail["SPY"] = 500, "internal-error"
+    world.clock[0] = FRIDAY_NIGHT + timedelta(days=5)
+    world.run()
+    found = newest(world.conn, key("LEV2"), "weekly")
+    assert found["window_end"] == "2026-12-18" and found["results"]["SP500"] == "benchmark_missing"
+    assert isinstance(found["results"]["NDX"], list)
+
+
+def test_an_outage_of_every_us_price_keeps_the_last_estimates(world):
+    world.clock[0] = FRIDAY_NIGHT - timedelta(days=2)
+    world.run()
+    before = newest(world.conn, key("360750", "XKRX"), "weekly")
+    for k in world.market.bars:
+        if k.venue == "US":
+            world.broker.fail[k.symbol] = 500, "internal-error"
+    world.clock[0] = FRIDAY_NIGHT + timedelta(days=5)
+    world.run()
+    assert before["window_end"] == "2026-12-11" and newest(world.conn, key("360750", "XKRX"), "weekly") == before
