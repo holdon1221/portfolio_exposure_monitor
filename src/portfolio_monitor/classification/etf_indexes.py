@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+import re
+import tomllib
+from dataclasses import dataclass
+from datetime import date
+from functools import lru_cache
+from pathlib import Path
+
+from portfolio_monitor.classification.taxonomy import TaxonomyError
+
+DEFAULT_EVIDENCE = Path(__file__).with_name("etf_evidence.toml")
+DOCUMENT_RE = re.compile(r"https://[A-Za-z0-9.-]+\.[A-Za-z]{2,}/\S{1,300}")
+SYMBOL_RE = re.compile(r"[0-9][0-9A-Z]{5}")
+FIELDS = {"symbol", "name", "index", "document", "date"}
+VARIANT = re.compile(r"\((?:총수익(?:지수)?|시장가격|원화환산|TR|PR|ER|NTR|KRW|USD|H|(?:Net )?Total Return|Price Return)\)", re.I)
+ENDING = re.compile(r"\s*(?:지수|인덱스|\bIndex)$", re.I)
+RETURNS = re.compile(r"\s*(?:(?:(?:Net )?Total|Price|Excess) Return|\bN?TR|\bPR|\bER)$", re.I)
+SELECT_SECTOR = re.compile(r"(?:S&P )?(?:(?P<a>.+) Select Sector|Select Sector (?P<b>.+))", re.I)
+FAMILIES = {
+    "KOSPI": "종합(KOSPI)", "KOSDAQ": "종합(KOSDAQ)", "KOSDAQ Global": "코스닥글로벌", "Korea Value-up": "코리아밸류업",
+    "Hang Seng China Enterprises": "HSCEI(Hang Seng China Enterprise Index)|HSCEI", "Nifty 50": "CNX NIFTY",
+    "NASDAQ 100": "NASDAQ-100",
+    "3-Year KTB Futures": "국채선물지수(F-KTB)|국채선물(F-KTB)",
+    "10-Year KTB Futures": "10년국채선물|10년국채선물지수(F-LKTB)|국채10년선물지수(F-LKTB Index)",
+}
+MARKETS = {"200": "KOSPI 200", "코스피200": "KOSPI 200", "코스피 200": "KOSPI 200", "코스피": "KOSPI"}
+DOMESTIC = ("KRX", "KOSPI", "KOSDAQ", "KTB", "3-Year KTB", "10-Year KTB")
+
+
+@dataclass(frozen=True)
+class FundEvidence:
+    symbol: str
+    name: str
+    index: str
+    document: str
+    date: str
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"\s", "", text).upper()
+
+
+def index_family(name: str, core: str, broad: tuple[str, ...]) -> str:
+    text = RETURNS.sub("", ENDING.sub("", VARIANT.sub("", " ".join(name.split())).strip()))
+    known = {_squash(label): label for label in broad}
+    known |= {_squash(alias): label for label, aliases in FAMILIES.items() for alias in aliases.split("|")}
+    for spelling in (text, re.sub(r"^F-", "", text), re.sub(r"\s*Futures$", "", text)):
+        if (label := known.get(_squash(spelling))) is not None:
+            return label
+    if (sector := SELECT_SECTOR.fullmatch(text)) is not None:
+        return f"{sector['a'] or sector['b']} Select Sector"
+    text = re.sub(r"^KRX(?=[^\s\d])", "KRX ", re.sub(r"^(?:K|코스피\s?)200\s*(?=\D)", "KOSPI 200 ", text))
+    text = re.sub(r"^코스피\s*(?=\S)", "KOSPI ", text)
+    if re.fullmatch(r"[가-힣]+", text):
+        text = next((f"{label} {text}" for word, label in MARKETS.items() if core.startswith(word)), text)
+    return text
+
+
+def index_sizes(text: str) -> set[str]:
+    return set(re.findall(r"(?<![\d.~-])\d{2,3}(?![\d~-])", re.sub(r"TOP\s?\d+|\d+\s?(?:년|개월)", " ", text, flags=re.I)))
+
+
+def index_terms(text: str) -> set[str]:
+    return set(re.findall(r"(?<![\d~])(\d{1,2})년", text))
+
+
+def subject(name: str) -> str:
+    text = ENDING.sub("", VARIANT.sub("", name).strip())
+    return re.sub(r"^(?:KRX|FnGuide|WISE)\s*|\s*TOP\s?\d+$", "", text)
+
+
+def load_evidence(path: Path = DEFAULT_EVIDENCE) -> dict[str, FundEvidence]:
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    entries = data.get("fund", [])
+    if set(data) - {"fund"} or not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        raise TaxonomyError("ETF evidence must contain only [[fund]] tables")
+    out = {}
+    for item in entries:
+        if set(item) != FIELDS or not all(isinstance(v, str) and v.strip() == v and v for v in item.values()):
+            raise TaxonomyError(f"ETF evidence needs exactly the text fields {sorted(FIELDS)}")
+        if not SYMBOL_RE.fullmatch(item["symbol"]) or not DOCUMENT_RE.fullmatch(item["document"]):
+            raise TaxonomyError(f"ETF evidence for {item['symbol']!r} needs a KRX code and an https document")
+        try:
+            date.fromisoformat(item["date"])
+        except ValueError:
+            raise TaxonomyError(f"ETF evidence for {item['symbol']} needs an ISO date") from None
+        if item["symbol"] in out:
+            raise TaxonomyError(f"duplicate ETF evidence for {item['symbol']}")
+        out[item["symbol"]] = FundEvidence(**item)
+    return out
+
+
+@lru_cache(maxsize=1)
+def reviewed_funds() -> dict[str, FundEvidence]:
+    return load_evidence()

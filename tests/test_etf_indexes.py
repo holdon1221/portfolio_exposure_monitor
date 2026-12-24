@@ -1,0 +1,183 @@
+from datetime import datetime, timezone
+from decimal import Decimal as D
+
+import pytest
+
+from portfolio_monitor.classification import resolver
+from portfolio_monitor.classification.etf_indexes import FundEvidence, index_family, load_evidence, reviewed_funds
+from portfolio_monitor.classification.etf_names import INDEXES, classify_name
+from portfolio_monitor.classification.resolver import classifier_at, sync_listing_funds
+from portfolio_monitor.classification.taxonomy import TaxonomyError, load_taxonomy
+from portfolio_monitor.exposure.aggregate import DIMENSIONS, aggregate
+from portfolio_monitor.exposure.lookthrough import expand
+from portfolio_monitor.models import InstrumentKey as K
+from portfolio_monitor.storage import repo
+from portfolio_monitor.storage.db import connect, migrate
+
+M = datetime(2026, 12, 1, tzinfo=timezone.utc)
+SEMI, HEALTH, BOND, ACTIVE, BANK = (K("stock", "XKRX", s) for s in ("390390", "453640", "900012", "900013", "900014"))
+HEAD = '[[fund]]\nsymbol = "900011"\nname = "SYN A"\nindex = "X Index"\n'
+TAIL = 'document = "https://example.com/a.pdf"\ndate = "2026-12-01"\n'
+
+
+@pytest.mark.parametrize("name, core, family", [
+    ("KOSPI200", "200", "KOSPI 200"), ("F-KOSPI200", "인버스", "KOSPI 200"), ("종합(KOSPI)", "코스피", "KOSPI"),
+    ("CNX NIFTY INDEX(PR)", "인도Nifty50", "Nifty 50"), ("S&P 500 Futures Total Return Index", "미국S&P500선물(H)", "S&P 500"),
+    ("S&P Health Care Select Sector Index (KRW)", "x", "Health Care Select Sector"),
+    ("S&P Select Sector Energy Index", "x", "Energy Select Sector"),
+    ("Health Care Select Sector Index", "x", "Health Care Select Sector"),
+    ("MVIS US Listed Semiconductor 25 Index (KRW)", "x", "MVIS US Listed Semiconductor 25"),
+    ("MVIS US Listed Semiconductor 25 Index", "x", "MVIS US Listed Semiconductor 25"),
+    ("NYSE Semiconductor Index(Price Return)", "x", "NYSE Semiconductor"),
+    ("10년국채선물지수(F-LKTB)", "국채선물10년", "10-Year KTB Futures"),
+    ("국채선물지수(F-KTB)", "국채선물3년", "3-Year KTB Futures"),
+    ("국채 10년 선물지수(F-LKTB Index)", "국채선물10년", "10-Year KTB Futures"),
+    ("KIS 국고채 10년(총수익)", "국고채10년", "KIS 국고채 10년"), ("금융", "200 금융", "KOSPI 200 금융"),
+    ("금융", "금융테마", "금융"), ("K200 중소형주", "200 중소형", "KOSPI 200 중소형주"), ("KRX반도체", "반도체", "KRX 반도체"),
+    ("코스피 200 정보기술", "200 IT", "KOSPI 200 정보기술"), ("코스피200 금융", "200금융", "KOSPI 200 금융"),
+    ("코스피배당성장50", "배당성장", "KOSPI 배당성장50"), ("코스피 고배당 50 지수", "코스피고배당", "KOSPI 고배당 50"),
+    ("S&P 500 TR", "x", "S&P 500"), ("KRX300 TR", "x", "KRX 300"), ("NASDAQ-100 Index", "x", "NASDAQ 100"),
+    ("건설", "코스피200 건설", "KOSPI 200 건설"),
+    ("S&P GSCI Gold Index(TR)", "골드선물(H)", "S&P GSCI Gold"), ("S&P 500 Dividend Aristocrats Index", "x",
+                                                                  "S&P 500 Dividend Aristocrats"),
+])
+def test_index_names_map_to_one_family(name, core, family):
+    assert index_family(name, core, tuple(INDEXES)) == family
+
+
+def test_similar_indexes_stay_apart():
+    names = ("MVIS US Listed Semiconductor 25 Index", "NYSE Semiconductor Index", "PHLX US AI Semiconductor Index",
+             "KRX반도체", "S&P 500", "S&P 500 Dividend Aristocrats Index", "KRX 삼성전자 지수", "KRX 삼성전자 선물 지수",
+             "S&P GSCI Gold Index", "S&P GSCI Cash Copper Index", "S&P GSCI North American Copper Index(TR)")
+    assert len({index_family(n, "x", tuple(INDEXES)) for n in names}) == len(names)
+
+
+@pytest.mark.parametrize("name, multiple, tracked, asset, sector, index", [
+    ("SYN 반도체", 1, "KRX반도체", "Equity", "Information Technology", "KRX 반도체"),
+    ("SYN 반도체레버리지", 2, "KRX반도체", "Equity", "Information Technology", "KRX 반도체"),
+    ("SYN 2차전지TOP10", 1, "KRX 2차전지 TOP 10", "Equity", None, "KRX 2차전지 TOP 10"),
+    ("SYN 국고채10년", 1, "KIS 국고채 10년(총수익)", "Fixed Income", None, "KIS 국고채 10년"),
+    ("SYN 국채선물10년인버스", -1, "10년국채선물지수", "Fixed Income", None, "10-Year KTB Futures"),
+    ("SYN 골드선물(H)", 1, "S&P GSCI Gold Index(TR)", "Commodities", None, "S&P GSCI Gold"),
+    ("SYN 유로스탁스레버리지(합성 H)", 2, "EURO STOXX50", "Index", None, "EURO STOXX 50"),
+    ("SYN 바이오액티브", 1, "KRX바이오", "Equity", "Health Care", None),
+    ("SYN 은행", 1, "KRX금융", "Equity", "Financials", None),
+    ("SYN 헬스케어", 1, "KRX바이오", "Equity", "Health Care", None),
+    ("SYN 중국본토대형주CSI100", 1, "CSI 300", "Index", None, "CSI 100"),
+    ("SYN 차이나우량주30", 1, "Hang Seng Mainland 25", "Equity", None, None),
+    ("SYN 반도체", 1, None, "Equity", "Information Technology", None),
+    ("SYN 국고채10년", 1, "KIS 국고채 3년(총수익)", "Fixed Income", None, None),
+    ("SYN 국채선물3년", 1, "10년국채선물지수", "Fixed Income", None, None),
+    ("SYN 골드선물(H)", 1, "S&P GSCI Silver Index(TR)", "Commodities", None, None),
+    ("SYN 금은선물(H)", 1, "S&P GSCI Precious Metals Index(TR)", "Commodities", None, "S&P GSCI Precious Metals"),
+    ("SYN 미국반도체", 1, "KRX반도체", "Equity", "Information Technology", None),
+    ("SYN 삼성전자단일종목레버리지", 2, "KRX 삼성전자 지수", "Equity", None, "KRX 삼성전자"),
+    ("SYN 삼성전자단일종목레버리지", 2, "KRX SK하이닉스 지수", "Equity", None, None),
+    ("SYN 2차전지TOP10", 1, "KRX은행", "Equity", None, None),
+    ("SYN 미국달러선물", 1, "KRX300", "FX", None, None),
+])
+def test_index_is_independent_of_class_and_sector(name, multiple, tracked, asset, sector, index):
+    facts = classify_name(name, D(multiple), tracked)
+    assert (facts.asset_class, facts.levels[0] if facts.levels else None, facts.index) == (asset, sector, index)
+
+
+@pytest.mark.parametrize("name, multiple, tracked, index", [
+    ("SYN 수수께끼30", 1, "KRX 수수께끼 30", "KRX 수수께끼 30"), ("SYN 수수께끼30", 1, "KRX 수수께끼 25", None),
+    ("SYN 수수께끼인버스2X", -2, "KRX 수수께끼", "KRX 수수께끼"), ("SYN 수수께끼액티브", 1, "S&P 500", None), ("SYN 수수께끼", -1, "S&P 500", None), ("SYN 수수께끼", 1, None, None),
+])
+def test_index_does_not_wait_for_an_asset_class(conn, name, multiple, tracked, index):
+    classify = collect(conn, {BANK: (name, D(multiple))}, {BANK: (tracked, None)})
+    out = aggregate(expand("a", BANK, D(100), "exact", classify, lambda _: None).leaves, D(1000), True)
+    assert {k: b["net"] for k, b in out["dimensions"]["asset_class"].items()} == {"Unknown data": D(100 * multiple)}
+    assert {k: b["net"] for k, b in out["dimensions"]["index"].items()} == {index or "unassigned": D(100 * multiple)}
+
+
+def test_every_reviewed_index_is_shown(conn):
+    funds = {K("stock", "XKRX", f.symbol): f for f in reviewed_funds().values()}
+    sign = {k: D(-1 if "인버스" in f.name else 1) * (2 if "레버리지" in f.name or "2X" in f.name else 1)
+            for k, f in funds.items()}
+    classify = collect(conn, {k: (f.name, sign[k]) for k, f in funds.items()})
+    leaves = {k: expand("a", k, D(100), "exact", classify, lambda _: None).leaves for k in funds}
+    assert [funds[k].name for k, found in leaves.items() if len(found) != 1 or not found[0].classification.index] == []
+    index = aggregate([leaf for found in leaves.values() for leaf in found], D(100000), True)["dimensions"]["index"]
+    assert "unassigned" not in index and sum(b["net"] for b in index.values()) == sum(sign.values()) * 100
+
+
+def test_a_domestic_index_fills_the_country_only():
+    facts = classify_name("SYN 삼성전자단일종목레버리지", D(2), "KRX 삼성전자 지수")
+    assert (facts.asset_class, facts.country, facts.levels) == ("Equity", "KR", ())
+    assert classify_name("SYN 2차전지TOP10", D(1), "KRX 2차전지 TOP 10").country == "KR"
+    assert classify_name("SYN 2차전지TOP10", D(1), "Solactive Battery Index").country is None
+
+
+def test_a_fund_without_a_readable_name_keeps_its_exempt_class_and_index():
+    facts = classify_name("SYN 동학개미30", D(1), "KRX 동학개미 30", True)
+    assert (facts.asset_class, facts.country, facts.index) == ("Equity", "KR", "KRX 동학개미 30")
+
+
+def test_reviewed_evidence_file_is_valid_and_covers_the_reported_funds():
+    funds = reviewed_funds()
+    assert funds["390390"].index == "MVIS US Listed Semiconductor 25 Index (KRW)"
+    assert funds["453640"].index == "S&P Health Care Select Sector Index (KRW)"
+    assert all("액티브" not in f.name for f in funds.values())
+
+
+@pytest.mark.parametrize("text", [
+    HEAD + TAIL + HEAD + TAIL, HEAD, HEAD + TAIL + 'multiple = "2"\n', HEAD + TAIL.replace("https", "http"),
+    HEAD + TAIL.replace("2026-12-01", "someday"), HEAD.replace("900011", "9000111") + TAIL,
+    HEAD.replace("X Index", " ") + TAIL, "[other]\n"])
+def test_bad_evidence_is_refused(tmp_path, text):
+    path = tmp_path / "evidence.toml"
+    path.write_text(text)
+    with pytest.raises(TaxonomyError):
+        load_evidence(path)
+
+
+def collect(conn, info, profiles=None, now=M):
+    sync_listing_funds(conn, load_taxonomy(), set(info), dict.fromkeys(info, True), now, info, profiles)
+    return classifier_at(conn, now, now)
+
+
+@pytest.fixture
+def conn(tmp_path):
+    conn = connect(tmp_path / "pem.sqlite3")
+    migrate(conn)
+    return conn
+
+
+def test_index_view_holds_sector_and_inverse_bond_funds_once(conn):
+    info = {SEMI: ("KODEX 미국반도체", D(1)), HEALTH: ("KODEX 미국S&P500헬스케어", D(1)),
+            BOND: ("SYN 국채선물10년인버스", D(-1)), ACTIVE: ("SYN 바이오액티브", D(1)), BANK: ("SYN 은행", D(1))}
+    classify = collect(conn, info, {BOND: ("10년국채선물지수", None), ACTIVE: ("KRX바이오", None),
+                                    BANK: ("KRX금융", None)})
+    leaves = []
+    for account, key, value in (("a", SEMI, 100), ("b", SEMI, 50), ("a", HEALTH, 30), ("b", BOND, 20),
+                                ("a", ACTIVE, 7), ("a", BANK, 3)):
+        leaves += expand(account, key, D(value), "exact", classify, lambda _: None).leaves
+    out = aggregate(leaves, D(1000), True)
+    index = out["dimensions"]["index"]
+    assert {k: b["net"] for k, b in index.items()} == {
+        "MVIS US Listed Semiconductor 25": D(150), "Health Care Select Sector": D(30), "10-Year KTB Futures": D(-20),
+        "unassigned": D(10)}
+    assert out["dimensions"]["industry_group"][
+        "Information Technology > Semiconductors & Equipment"]["net"] == D(150)
+    assert out["totals"]["gross"] == D(210)
+    assert all(sum(b["gross"] for b in out["dimensions"][d].values()) == D(210) for d in DIMENSIONS)
+    rows = {r["symbol"]: r for r in map(dict, conn.execute(
+        "SELECT symbol, evidence FROM classifications JOIN instruments USING (instrument_id)"))}
+    assert '"reviewed_index"' in rows["390390"]["evidence"] and "samsungfund.com" in rows["390390"]["evidence"]
+    assert '"tracked_index"' in rows["900013"]["evidence"]
+
+
+def test_evidence_for_another_name_is_not_used(conn, monkeypatch):
+    monkeypatch.setattr(resolver, "reviewed_funds", lambda: {
+        "900014": FundEvidence("900014", "SYN 은행", "KRX 은행", "https://example.com/a", "2026-12-01")})
+    assert collect(conn, {BANK: ("SYN 은행", D(1))}, {BANK: ("KRX금융", None)})(BANK).index == "KRX 은행"
+    assert collect(conn, {BANK: ("SYN 은행TOP10", D(1))}, {BANK: (None, None)}, M.replace(day=2))(BANK).index is None
+
+
+def test_reviewed_index_survives_a_provider_outage(conn):
+    collect(conn, {SEMI: ("KODEX 미국반도체", D(1))})
+    sync_listing_funds(conn, load_taxonomy(), {SEMI}, {SEMI: True}, M.replace(day=2), {SEMI: ("KODEX 미국반도체", None)})
+    assert classifier_at(conn, M.replace(day=3), M.replace(day=3))(SEMI).index == "MVIS US Listed Semiconductor 25"
+    assert len(repo.latest_by_source(conn, "toss_listing")) == 1

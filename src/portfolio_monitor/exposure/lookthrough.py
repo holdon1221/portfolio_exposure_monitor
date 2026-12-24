@@ -106,7 +106,8 @@ def classified_leaf(account: str, key: InstrumentKey, cls: Classification | None
     if cls.fund:
         value *= cls.multiple
         if cls.asset_class == UNKNOWN:
-            return unknown_leaf(account, entity, value, path, "holdings_missing", quality)
+            leaf = unknown_leaf(account, entity, value, path, "holdings_missing", quality)
+            return replace(leaf, classification=replace(leaf.classification, index=cls.index))
         return Leaf(account, symbol(key), cls, value, worst(quality, "approximated"), path)
     return Leaf(account, entity, cls, value, quality, path)
 
