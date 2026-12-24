@@ -52,7 +52,7 @@ def paired(method: str, security: Series, venue: str, market: Series, fx: Series
             other = rated = [d and last_at(market, date.fromordinal(d.toordinal() - 1)) for d in own]
     out: Prices = []
     for d, m, r in zip(own, other, rated):
-        rate = last_at(fx, r) if venue != "US" and fx else None
+        rate = last_at(fx, r) if venue != "US" and fx and r and r <= fx.covered_through else None
         if d is None or m is None or venue != "US" and rate is None:
             out.append(None)
         else:
@@ -149,6 +149,8 @@ def compare(conn: sqlite3.Connection, today: date) -> list[str]:
     head = "".join(f"{m:>12}" for m in METHODS)
     lines += ["", f"Out of sample: beta from {ESTIMATION} weekly returns, hedge held for the next {EVALUATION} weeks, no overlap.",
               "Variance of the hedged return divided by the variance of the unhedged return; lower is better.",
+              "With the common target, the calendar beta already contains about one US session of the first hedge week,",
+              "which favours the calendar method slightly.",
               "Both target alignments are shown because the target return needs one too.",
               f"{'class':38}{'symbol':10}{'index':6}{'target':10}{'n':>4}{head}", *tests, "",
               f"Median per class\n{'class':38}{'index':6}{'target':10}{'n':>4}{head}"]

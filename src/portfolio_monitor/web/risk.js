@@ -119,13 +119,15 @@ async function riskDetail() {
   const c = chart("risk-history-chart");
   if (!c) return;
   const points = past.points.filter((p) => p.exposure !== null);
-  const changed = points.find((p, i) => i && p.version !== points[i - 1].version);
-  const line = (list) => ({ name: "베타 조정 금액", type: "line", showSymbol: points.length < 30, itemStyle: { color: "#38bdf8" },
-    data: list.map((p) => [p.as_of, convert(p.exposure, p.usd_krw)]) });
+  const runs = [];
+  for (const p of points) {
+    if (!runs.length || runs.at(-1)[0].version !== p.version) runs.push([]);
+    runs.at(-1).push(p);
+  }
   c.setOption({ backgroundColor: "transparent", title: { text: "일별 기록", textStyle: { fontSize: 12 } }, tooltip: { trigger: "axis" },
     xAxis: { type: "time", axisLabel: { hideOverlap: true } },
     yAxis: { type: "value", scale: true, axisLabel: { formatter: (v) => v.toLocaleString("ko-KR", { notation: "compact", maximumSignificantDigits: 5 }) } },
-    series: changed ? [line(points.filter((p) => p.as_of < changed.as_of)), { ...line(points.filter((p) => p.as_of >= changed.as_of)),
-      markLine: { silent: true, symbol: "none", data: [{ xAxis: changed.as_of }], label: { formatter: "추정 방식 변경", position: "insideEndTop" } } }]
-      : [line(points)] }, true);
+    series: runs.map((run, i) => ({ name: "베타 조정 금액", type: "line", showSymbol: points.length < 30 || run.length === 1, itemStyle: { color: "#38bdf8" },
+      data: run.map((p) => [p.as_of, convert(p.exposure, p.usd_krw)]),
+      markLine: i ? { silent: true, symbol: "none", data: [{ xAxis: run[0].as_of }], label: { formatter: "추정 방식 변경", position: "insideEndTop" } } : undefined })) }, true);
 }
