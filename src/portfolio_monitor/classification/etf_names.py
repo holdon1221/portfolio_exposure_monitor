@@ -113,6 +113,8 @@ WORDS = {
     "exchange": "ICE",
     "theme": THEMES, "equity": EQUITY_WORDS,
 }
+FOREIGN = re.compile("|".join(["한·중", *(re.escape(w) for code, words in COUNTRIES.items() if code != "KR"
+                                          for w in words.split("|"))]))
 LITERALS: dict[str, tuple[str, object]] = {w: (kind, None) for kind, words in WORDS.items() for w in words.split("|")}
 for _path, _words in SECTORS.items():
     LITERALS |= {w: ("sector", _path) for w in _words.split("|")}
@@ -323,7 +325,8 @@ def classify_name(name: str, multiple: Decimal, tracked: str | None = None,
 def _indexed(facts: NameFacts | None, name: str, multiple: Decimal, tracked: str | None) -> NameFacts | None:
     if facts is None or facts.index or (index := tracked_index(name, multiple, tracked, facts)) is None:
         return facts
-    return replace(facts, index=index, country=facts.country or ("KR" if index.startswith(DOMESTIC) else None))
+    return replace(facts, index=index, country=facts.country or ("KR" if index.startswith(DOMESTIC) and not FOREIGN.search(index)
+                                                                   else None))
 
 
 def registered_type(name: str, multiple: Decimal, tracked: str | None, asset_class: str,

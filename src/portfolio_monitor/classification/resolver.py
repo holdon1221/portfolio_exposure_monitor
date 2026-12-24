@@ -263,7 +263,8 @@ def _maturity(facts: NameFacts, now: datetime) -> str | None:
 def sync_listing_funds(conn: sqlite3.Connection, taxonomy: Taxonomy, targets: set[InstrumentKey],
                        listings: dict[InstrumentKey, bool | None], now: datetime,
                        info: dict[InstrumentKey, tuple[str, Decimal | None]],
-                       profiles: dict[InstrumentKey, tuple[str | None, bool | None]] | None = None) -> None:
+                       profiles: dict[InstrumentKey, tuple[str | None, bool | None]] | None = None,
+                       official: dict[str, str] | None = None) -> None:
     source = "toss_listing"
     previous = repo.latest_by_source(conn, source)
     rows = {}
@@ -287,7 +288,13 @@ def sync_listing_funds(conn: sqlite3.Connection, taxonomy: Taxonomy, targets: se
             if key.venue == "XKRX":
                 known = reviewed_funds().get(key.symbol)
                 known = known if known is not None and known.name == name else None
-                if known is not None and known.index:
+                published = (official or {}).get(key.symbol)
+                if published is None and stored.get("name") == name:
+                    published = stored.get("official_index")
+                if published:
+                    tracked = published
+                    evidence["official_index"] = published
+                elif known is not None and known.index:
                     tracked = known.index
                     evidence |= {"reviewed_index": known.index, "document": known.document}
                 facts = classify_name(name, multiple, tracked, bool(exempt))
