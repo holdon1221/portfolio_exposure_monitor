@@ -11,9 +11,11 @@ from portfolio_monitor.ohlc import bucket_start
 from portfolio_monitor.storage.backup import STATUS_FILE, BackupError
 
 APPENDED = ("portfolio_snapshots", "exposure_snapshots", "collection_runs", "account_snapshots", "position_snapshots",
-            "etf_versions", "etf_holdings", "rebalance_observations", "cash_flows", "collection_gaps")
+            "etf_versions", "etf_holdings", "rebalance_observations", "cash_flows", "collection_gaps",
+            "risk_estimates")
 MIRRORED = ("accounts", "instruments", "etf_metadata", "rebalance_events", "alerts", "heartbeats")
 HISTORY = "nav_history"
+RISK_DAYS = "risk_days"
 OMITTED = {("portfolio_snapshots", "inputs")}
 
 
@@ -36,13 +38,13 @@ def _append(conn: sqlite3.Connection) -> None:
 
 
 def _create(conn: sqlite3.Connection) -> None:
-    tables = (*APPENDED, *MIRRORED, HISTORY)
+    tables = (*APPENDED, *MIRRORED, HISTORY, RISK_DAYS)
     for (sql,) in conn.execute(f"""SELECT sql FROM live.sqlite_master WHERE type IN ('table', 'index')
                                    AND sql IS NOT NULL AND tbl_name IN ({', '.join('?' * len(tables))})
                                    ORDER BY type DESC""", tables).fetchall():
         conn.execute(sql)
     _append(conn)
-    for table in (*MIRRORED, HISTORY):
+    for table in (*MIRRORED, HISTORY, RISK_DAYS):
         _copy(conn, table)
 
 
@@ -63,6 +65,9 @@ def _update(conn: sqlite3.Connection) -> None:
     last_snapshot = conn.execute("SELECT COALESCE(MAX(snapshot_id), 0) FROM main.portfolio_snapshots").fetchone()[0]
     _append(conn)
     _refresh_history(conn, last_snapshot)
+    last_day = (conn.execute(f"SELECT COALESCE(MAX(day), '') FROM main.{RISK_DAYS}").fetchone()[0],)
+    conn.execute(f"DELETE FROM main.{RISK_DAYS} WHERE day >= ?", last_day)
+    _copy(conn, RISK_DAYS, "WHERE day >= ?", last_day)
     for table in MIRRORED:
         conn.execute(f"DELETE FROM main.{table}")
         _copy(conn, table)

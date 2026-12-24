@@ -72,7 +72,7 @@ def env(tmp_path):
 
 def dump(conn):
     tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")]
-    return {t: [tuple(r) for r in conn.execute(f"SELECT * FROM {t} ORDER BY rowid")] for t in tables}
+    return {t: [tuple(r) for r in conn.execute(f"SELECT * FROM {t}")] for t in tables}
 
 
 def test_affected_minutes_get_a_corrected_revision_and_originals_stay(env):

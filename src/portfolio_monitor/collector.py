@@ -42,6 +42,9 @@ from portfolio_monitor.market.feeds import PublicFeeds, toss_fund_info, toss_lis
 from portfolio_monitor.market.etf_index import EtfIndexClient, load_key as load_index_key
 from portfolio_monitor.market.opendart import OpenDartClient, load_key
 from portfolio_monitor.models import AccountFetch, FetchStatus, InstrumentKey, iso, minute_floor, parse_iso, utc_now
+from portfolio_monitor.risk.exposure import record_day
+from portfolio_monitor.risk.history import FedRates, PriceHistory
+from portfolio_monitor.risk.updater import RiskUpdater
 from portfolio_monitor.snapshot import compute_snapshot, describe, write_snapshot
 from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.db import connect, migrate, write_tx
@@ -97,7 +100,7 @@ class Collector:
     def __init__(self, settings: Settings, conn, adapters: dict, toss_market: TossAdapter | None,
                  feeds: PublicFeeds | None, book: QuoteBook, compose=None,
                  clock: Callable[[], datetime] = utc_now, sleep=asyncio.sleep, dart: OpenDartClient | None = None,
-                 etf_index: EtfIndexClient | None = None):
+                 etf_index: EtfIndexClient | None = None, risk: RiskUpdater | None = None):
         self.settings, self.conn, self.adapters = settings, conn, adapters
         self.accounts = [a for a in settings.accounts if a.enabled]
         self.toss_market, self.feeds, self.book, self.compose = toss_market, feeds, book, compose
@@ -142,6 +145,8 @@ class Collector:
         self.registry = load_registry()
         self.taxonomy = load_taxonomy()
         self.rules = load_rules()
+        self.risk = risk
+        self.risk_task: asyncio.Task | None = None
         self.stopping = False
 
     def cutoff(self, minute: datetime) -> datetime:
@@ -256,12 +261,30 @@ class Collector:
             except (sqlite3.Error, ValueError, KeyError, ArithmeticError) as exc:
                 log.warning("rebalance maintenance failed (%s)", type(exc).__name__)
                 repo.raise_alert(self.conn, "rebalance", "warning", "rebalance maintenance failed", now)
+        self.start_risk()
         if self.sec_gaps:
             self.warn_sec_gaps(repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now), now)
         if (self.sec_at is None or now - self.sec_at >= SEC_INTERVAL) and \
                 (self.sec_task is None or self.sec_task.done()):
             self.sec_at = now
             self.sec_task = asyncio.create_task(self.refresh_sec(now))
+
+    def start_risk(self) -> None:
+        if self.risk is None or self.risk_task is not None and not self.risk_task.done():
+            return
+        now = self.clock()
+        held = repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now)
+        if self.risk.due(held, now):
+            self.risk_task = asyncio.create_task(self.refresh_risk(held))
+
+    async def refresh_risk(self, held: set[InstrumentKey]) -> None:
+        try:
+            await self.risk.run(held)
+            repo.resolve_alert(self.conn, "risk:update", self.clock())
+        except Exception as exc:
+            log.warning("risk update failed (%s)", type(exc).__name__)
+            repo.raise_alert(self.conn, "risk:update", "warning", f"risk update failed ({type(exc).__name__})",
+                             self.clock())
 
     def unclassified_since_refresh(self, now: datetime) -> set[InstrumentKey]:
         return {k for k in repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now)
@@ -675,6 +698,7 @@ class Collector:
                 repo.raise_alert(self.conn, "snapshot", "critical", "snapshot computation failed", self.clock())
             return False
         if written is not None:
+            self.record_risk(snap)
             log.info("snapshot %s rev %s %s", kind, written[1], describe(snap))
         if kind != "timely":
             return True
@@ -694,6 +718,16 @@ class Collector:
             elif state.get("nav_krw") is not None:
                 repo.resolve_alert(self.conn, f"residual:{account_id}", self.clock())
         return True
+
+    def record_risk(self, snap) -> None:
+        try:
+            record_day(self.conn, snap.minute, snap.risk)
+        except (sqlite3.Error, ValueError, TypeError) as exc:
+            log.warning("risk positions were not recorded (%s)", type(exc).__name__)
+            repo.raise_alert(self.conn, "risk:positions", "warning", "risk positions could not be recorded",
+                             self.clock())
+        else:
+            repo.resolve_alert(self.conn, "risk:positions", self.clock())
 
     async def publish(self, now: datetime) -> None:
         due = self.replica_at is None or now - self.replica_at >= REPLICA_INTERVAL
@@ -774,7 +808,7 @@ class Collector:
                     delay = 1.0
                 await self.sleep(delay)
         finally:
-            tasks = [t for t in list(self.inflight.values()) + [self.market_task] if t is not None]
+            tasks = [t for t in list(self.inflight.values()) + [self.market_task, self.risk_task] if t is not None]
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -816,7 +850,11 @@ async def serve(config: Path) -> None:
             repo.resolve_alert(conn, alert, now)
     except ConfigError as exc:
         repo.raise_alert(conn, "etf_index:key", "warning", f"ETF index names are off: {exc}", now)
-    collector = Collector(settings, conn, adapters, toss_market, PublicFeeds(), book, dart=dart, etf_index=etf_index)
+    fed = FedRates()
+    kiwoom = next((a for a in adapters.values() if isinstance(a, KiwoomAdapter)), None)
+    risk = RiskUpdater(conn, PriceHistory(conn, toss_market, kiwoom, fed), utc_now) if toss_market or kiwoom else None
+    collector = Collector(settings, conn, adapters, toss_market, PublicFeeds(), book, dart=dart, etf_index=etf_index,
+                          risk=risk)
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, lambda: setattr(collector, "stopping", True))
@@ -828,6 +866,7 @@ async def serve(config: Path) -> None:
         for adapter in adapters.values():
             await adapter.aclose()
         await collector.feeds.aclose()
+        await fed.aclose()
         if dart is not None:
             if collector.dart_task is not None:
                 collector.dart_task.cancel()

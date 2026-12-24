@@ -58,6 +58,8 @@ ul.bars .bar i { display: block; height: 100%; background: var(--accent); }
 ul.bars .bar i.neg { background: var(--bad); }
 ul.bars .num { text-align: right; }
 
+h2.section { margin-top: 18px; }
+#risk-detail { scroll-margin-top: 90px; }
 .filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 #exposure-path { margin: 6px 0; }
 .exposure-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 12px; align-items: start; }
