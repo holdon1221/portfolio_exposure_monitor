@@ -41,6 +41,7 @@ class Classification:
     index: str | None = None
     maturity: str | None = None
     multiple: Decimal | None = None
+    active: bool = False
 
 
 @dataclass(frozen=True)
@@ -64,6 +65,7 @@ class Composition:
     multiple: Decimal | None = None
     shares_outstanding: Decimal | None = None
     quality: str | None = None
+    index: str | None = None
 
 
 @dataclass(frozen=True)
@@ -107,7 +109,7 @@ def classified_leaf(account: str, key: InstrumentKey, cls: Classification | None
         value *= cls.multiple
         if cls.asset_class == UNKNOWN:
             leaf = unknown_leaf(account, entity, value, path, "holdings_missing", quality)
-            return replace(leaf, classification=replace(leaf.classification, index=cls.index))
+            return replace(leaf, classification=replace(leaf.classification, index=cls.index, active=cls.active))
         return Leaf(account, symbol(key), cls, value, worst(quality, "approximated"), path)
     return Leaf(account, entity, cls, value, quality, path)
 
@@ -121,6 +123,15 @@ def _per_share(composition: Composition, component: Component, shares: Decimal |
             or component.price_krw is None:
         return None
     return shares * component.quantity / composition.shares_outstanding * component.price_krw
+
+
+def _tag_benchmark(leaves: list[Leaf], start: int, fund: Classification | None, index: str | None) -> None:
+    index = (fund.index if fund else None) or index
+    active = index is None and fund is not None and fund.active
+    if index or active:
+        leaves[start:] = [replace(leaf, classification=replace(leaf.classification, active=active,
+                                                               index=index or leaf.classification.index))
+                          for leaf in leaves[start:]]
 
 
 def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
@@ -163,7 +174,7 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
         disclosed = sum((c.weight for c in physical), ZERO)
         estimate = sum((c.weight * _effective_return(c) for c in physical), ZERO) + max(ZERO, ONE - disclosed)
         base_return = estimate if BASE_LOW <= estimate <= BASE_HIGH else None
-    physical = ZERO
+    physical, start = ZERO, len(out.leaves)
     for component in composition.components:
         exact_value = None if approximated else _per_share(composition, component, shares)
         use_exact = exact_value is not None and not component.corporate_action
@@ -210,4 +221,5 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
         residual = value - physical - uncovered
         if residual:
             out.residuals.append((here, residual))
+    _tag_benchmark(out.leaves, start, classify(key), composition.index)
     return out

@@ -74,7 +74,7 @@ def test_index_and_country_are_separate_views_of_the_same_exposure(products):
     assert sector["Index > US Broad Market"]["short"] == D(50)
     assert sector["Information Technology"]["gross"] == D(280)
     assert agg["dimensions"]["index"]["US Semiconductors"]["gross"] == D(280)
-    assert agg["dimensions"]["index"]["unassigned"]["gross"] == D(60)
+    assert agg["dimensions"]["index"]["index_missing"]["gross"] == D(60)
     assert agg["dimensions"]["country"]["US"]["gross"] == D(330)
     total = agg["totals"]["gross"]
     for dimension in ("sector", "index", "country", "asset_class"):
