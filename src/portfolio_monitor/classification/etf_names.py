@@ -105,7 +105,7 @@ WORDS = {
     "strategy": "커버드콜|커버드콜OTM|커버드콜ATM|타겟|위클리|데일리|위클리고정|데일리고정|타겟커버드콜|변동성확대시커버드콜",
     "shape": "액티브|플러스|PLUS|Plus|plus|+|&|동일가중|산업|테마|기업|포커스|핵심|그룹주|주|Fn|FnGuide|iSelect|INDXX|Indxx|"
              "SOLACTIVE|FACTSET|FactSet|STOXX|NYSE|ESG|유니버설|리더스|AI|퀄리티|Enhanced|1호|2호|탑픽|주도주|인덱스|S&P|MSCI|다우존스|"
-             "코어|맞춤형|파운드리|공정|장비|필라델피아",
+             "코어|맞춤형|파운드리|핵심공정|핵심장비|필라델피아",
     "government": GOVERNMENT, "corporate": CORPORATE,
     "bond": "채권|국공채|통안채|국고통안|특수은행채|특수채|변동금리부채권|머니마켓|CD1년금리|" + OVERNIGHT,
     "bond_detail": "달러|엔화|대한민국|초단기|중단기|중장기|단기|중기|장기|종합|우량|선진|투자등급|인플레이션|만기|자동연장|스트립|울트라|"
