@@ -25,6 +25,9 @@ from portfolio_monitor.auth import COOKIE_NAME, SESSION_SECONDS, LoginLimiter, S
 from portfolio_monitor.exposure.aggregate import CATEGORY, DIMENSIONS, INDEX_GROUP, buckets_at
 from portfolio_monitor.etf.rebalance import status_of
 from portfolio_monitor.etf.versions import version_at
+from portfolio_monitor.risk.estimate import HORIZONS, load_benchmarks
+from portfolio_monitor.risk.exposure import Estimates, contributions, excluded, holdings as risk_holdings, load_days, \
+    summarize
 from portfolio_monitor.models import InstrumentKey, iso, minute_floor, parse_iso, utc_now
 from portfolio_monitor.ohlc import INTERVALS, bucket_start, build_bars, minutes_in
 from portfolio_monitor.storage.db import connect
@@ -205,6 +208,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
     app = FastAPI(title="Portfolio Exposure Monitor", docs_url=None, redoc_url=None, openapi_url=None)
     sessions = sessions or Sessions(session_key)
     limiter = LoginLimiter()
+    registry, benchmarks = load_benchmarks()
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -480,6 +484,71 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                             (version["version_id"], limit, offset)).fetchall()
         return {**_envelope_or_empty(snap), "version": dict(version), "holdings": [dict(r) for r in rows],
                 "limit": limit, "offset": offset}
+
+    def risk_rows(conn: sqlite3.Connection, account: str, horizon: str, since: str | None = None):
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'risk_days'").fetchone() is None:
+            return [], None
+        days = [(minute, accounts) for minute, accounts in load_days(conn, since) if account in accounts]
+        keys = {key for _, accounts in days for _, key, _ in risk_holdings(accounts, account)}
+        return days, Estimates(conn, horizon, keys)
+
+    def risk_envelope(conn: sqlite3.Connection, days: list, account: str, horizon: str) -> dict:
+        minute, accounts = days[-1] if days else (None, {})
+        payload = accounts.get(account) or {}
+        return {**_common(conn), "as_of": minute, "account": account, "horizon": horizon,
+                "observations_required": HORIZONS[horizon], "registry": registry, "nav": payload.get("nav"),
+                "status": payload.get("status", "unavailable"), "usd_krw": (accounts.get("*") or {}).get("usd_krw")}
+
+    def described(benchmark) -> dict:
+        return {f: getattr(benchmark, f) for f in ("id", "group", "index", "label", "proxy")} \
+            | {"valid_from": benchmark.valid_from.isoformat() if benchmark.valid_from else None}
+
+    def known_benchmark(benchmark: str):
+        found = next((b for b in benchmarks if b.id == benchmark), None)
+        if found is None:
+            raise HTTPException(404, "unknown benchmark")
+        return found
+
+    @app.get("/v1/risk", dependencies=[Depends(user)])
+    def risk(account: str = Query("*", pattern=ACCOUNT_KEY), horizon: Literal["monthly", "weekly"] = "monthly",
+             conn=Depends(db)) -> dict:
+        days, estimates = risk_rows(conn, account, horizon)
+        body = {**risk_envelope(conn, days, account, horizon), "benchmarks": [], "excluded": {}}
+        if days:
+            minute, accounts = days[-1]
+            rows = {b.id: contributions(accounts, account, b, estimates, minute) for b in benchmarks}
+            body |= {"benchmarks": [described(b) | summarize(rows[b.id], accounts[account]) for b in benchmarks],
+                     "excluded": excluded(rows[benchmarks[0].id])}
+        return jsonable(body)
+
+    @app.get("/v1/risk/{benchmark}", dependencies=[Depends(user)])
+    def risk_detail(benchmark: str = PathParam(max_length=40), account: str = Query("*", pattern=ACCOUNT_KEY),
+                    horizon: Literal["monthly", "weekly"] = "monthly", conn=Depends(db)) -> dict:
+        found = known_benchmark(benchmark)
+        days, estimates = risk_rows(conn, account, horizon)
+        body = {**risk_envelope(conn, days, account, horizon), "benchmark": described(found), "securities": []}
+        if days:
+            minute, accounts = days[-1]
+            rows = contributions(accounts, account, found, estimates, minute)
+            labels = {r["account_id"]: r["label"] for r in conn.execute("SELECT account_id, label FROM accounts")}
+            body |= {"summary": summarize(rows, accounts[account]), "securities": sorted(
+                ({**r, "account_label": labels.get(r["account"], r["account"])} for r in rows),
+                key=lambda r: (r["exposure"] is None, -abs(r["exposure"] or 0), -abs(r["value"] or 0)))}
+        return jsonable(body)
+
+    @app.get("/v1/risk/{benchmark}/history", dependencies=[Depends(user)])
+    def risk_history(benchmark: str = PathParam(max_length=40), account: str = Query("*", pattern=ACCOUNT_KEY),
+                     horizon: Literal["monthly", "weekly"] = "monthly", days: int = Query(90, ge=1, le=366),
+                     conn=Depends(db)) -> dict:
+        found = known_benchmark(benchmark)
+        stored, estimates = risk_rows(conn, account, horizon, iso(utc_now() - timedelta(days=days))[:10])
+        points = []
+        for minute, accounts in stored:
+            summary = summarize(contributions(accounts, account, found, estimates, minute), accounts[account])
+            points.append({"as_of": minute, "usd_krw": accounts["*"].get("usd_krw"),
+                           **{f: summary[f] for f in ("exposure", "beta", "coverage_pct", "complete")}})
+        return jsonable({**risk_envelope(conn, stored, account, horizon), "benchmark": described(found),
+                         "points": points})
 
     @app.get("/v1/rebalance-events", dependencies=[Depends(user)])
     def rebalance_events(limit: int = Query(200, ge=1, le=2000), conn=Depends(db)) -> dict:

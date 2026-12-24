@@ -70,7 +70,7 @@ def test_vendor_license_present():
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_scripts_parse():
-    for name in ("app.js", "sw.js", "labels.js"):
+    for name in ("app.js", "risk.js", "sw.js", "labels.js"):
         subprocess.run(["node", "--check", str(WEB / name)], check=True)
 
 
@@ -166,3 +166,13 @@ boot("expired").then(() => console.log(JSON.stringify([nodes.logout.hidden, node
     out = json.loads(subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True, timeout=5).stdout)
     assert out[:3] == [not password] * 3
     assert (out[3] == "expired") is password and out[3]
+
+
+def test_risk_tab_replaces_etf_and_keeps_holdings_under_accounts():
+    html = (WEB / "index.html").read_text()
+    assert re.findall(r'data-view="(\w+)"', html) == ["overview", "exposure", "accounts", "risk"]
+    accounts = html.split('<section id="accounts"', 1)[1].split("</section>", 1)[0]
+    assert 'id="etf-list"' in accounts and 'id="holdings"' in accounts
+    assert html.index("/labels.js") < html.index("/risk.js") < html.index("/app.js")
+    assert '"/risk.js"' in re.search(r"const ASSETS = \[(.*?)\];", (WEB / "sw.js").read_text(), re.S).group(1)
+    assert "innerHTML" not in (WEB / "risk.js").read_text()
