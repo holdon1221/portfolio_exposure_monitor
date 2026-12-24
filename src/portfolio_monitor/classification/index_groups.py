@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from portfolio_monitor.classification.etf_names import COUNTRIES, MIX, SECTORS
+from portfolio_monitor.classification.etf_names import BOND_MIX, COUNTRIES, MIX, SECTORS
 from portfolio_monitor.exposure.lookthrough import COMMODITIES, CRYPTO, EQUITY, FIXED_INCOME, FX, INDEX, MULTI_ASSET
 
 DEFAULT_RULES = Path(__file__).with_name("index_groups.toml")
@@ -29,6 +29,11 @@ MATURITIES = ("short", "intermediate", "long")
 NOISE = re.compile(r"[\s\W_]+|\d+(?:\.\d+)?%?")
 CJK = re.compile(r"[가-힣]")
 SPLIT = re.compile(r"(?<!\d)(\d0)\s?[:/]?\s?(\d0)(?!\d)")
+STOCKS = re.compile(r"주식|\b(?:equit(?:y|ies)|stocks?)\b", re.I)
+TOP_PICKS = re.compile(r"(?<![A-Za-z])TOP\s?\d", re.I)
+JOINED_TOP = re.compile(r"(?:(?<=[a-z])|(?<=[A-Z]{2}))(?=T(?:OP|op)\s?\d)")
+OVERLAY = re.compile(r"커버드콜|covered call|buy-?write", re.I)
+REFERENCE = re.compile(r"\((?!(?:PUT|CALL|IPO|SPAC|BDC|CTA|FRN|INV|LEV|BEAR|BULL|HDG)\))[A-Z]{3,4}\)")
 MIX_TAIL = re.compile(r"채권?혼합\d*$|혼합\d*$")
 BUSINESS_GROUP = re.compile(r"([가-힣A-Za-z]{2,8}?)그룹")
 FUTURES_THEMES = ("Energy", "Materials", "Nuclear & Power Infrastructure", "Batteries", "Agribusiness", "Clean Energy")
@@ -57,9 +62,9 @@ class Reading:
 
 
 def _literal(word: str) -> str:
-    pattern = "".join(re.escape(c) + (r"\s?" if CJK.match(c) and CJK.match(n) else "")
-                      for c, n in zip(word, word[1:] + " "))
-    pattern = re.sub(r"(?<=[가-힣])\\ (?=[가-힣])", r"[\\s-]*", pattern).replace(r"\ ", r"[\s-]+")
+    pattern = "".join(r"[\s-]*" if c in " -" else re.escape(c) + (
+        r"\s?" if CJK.match(c + n) and n.isalpha() or c.isascii() and c.isalpha() and CJK.match(n) else "")
+        for c, n in zip(word, word[1:] + " "))
     if len(word) == 1 and CJK.match(word):
         return rf"(?<![가-힣]){pattern}(?![가-힣])"
     left = r"(?<![A-Za-z])" if word[0].isascii() and word[0].isalpha() else ""
@@ -85,7 +90,7 @@ class Rules:
                 self._add(word, "company", word)
         for kind, words in data["providers"].items():
             self._add(words, "provider", kind)
-        for kind in ("neutral", "vague", "broad", "mixed", "balanced", "allocation"):
+        for kind in ("neutral", "vague", "broad", "mixed", "balanced", "target", "allocation"):
             self._add(data[kind]["words"], kind, kind)
         for word in data["strategy"]["words"].split("|"):
             self._add(word, "strategy", word)
@@ -120,6 +125,9 @@ class Rules:
     def read(self, name: str) -> Reading:
         for alias, written in self.aliases.items():
             name = re.sub(rf"\b{re.escape(alias)}\b", written, name)
+        name = JOINED_TOP.sub(" ", name)
+        if OVERLAY.search(name):
+            name = REFERENCE.sub(lambda m: m[0] if m[0][1:-1].lower() in self.meanings else " ", name)
         text = MIX.sub(lambda m: f" {MIX_TAIL.sub('', m[0])} 혼합 ", YEARS.sub(" ", MONTHS.sub(" ", name)))
         text = SPLIT.sub(lambda m: " Blend " if int(m[1]) + int(m[2]) == 100 else m[0], text)
         matches = list(self.token.finditer(text))
@@ -168,6 +176,8 @@ def _maturity(name: str, evidence: Mapping) -> str | None:
     if not spans and len(named) == 1:
         return named[0]
     stated = [m for m in evidence.get("maturity", ()) if m in MATURITIES or m == "ultra_short"]
+    if not stated and not spans and "long_government" in evidence.get("named", ()):
+        return MATURITIES[2]
     return None if len(stated) != 1 or spans else "short" if stated[0] == "ultra_short" else stated[0]
 
 
@@ -242,8 +252,18 @@ def _bond(name: str, read: Reading, evidence: Mapping) -> tuple[tuple[str, ...] 
     return (FIXED_INCOME, region, kind, *([maturity] if maturity else [])), None
 
 
-def _commodity(read: Reading) -> tuple[str, ...] | None:
-    kinds = set(read.get("commodity") or ("Energy",))
+def _mix(name: str, read: Reading, evidence: Mapping, kinds: set[str]) -> tuple[str, ...] | None:
+    if STOCKS.search(name) or TOP_PICKS.search(name) and not read.unknown:
+        kinds = kinds | {"equity"}
+    if BOND_MIX.search(name) or "bond_mix" in evidence.get("named", ()):
+        kinds = kinds | {"bond"}
+    if len(kinds) > 1:
+        return MULTI_ASSET, EQUITY_BOND if kinds == {"equity", "bond"} else OTHER_MIX
+    return (MULTI_ASSET, ALLOCATION) if read.get("balanced") else None
+
+
+def _commodity(read: Reading, energy: bool) -> tuple[str, ...] | None:
+    kinds = set(read.get("commodity")) | ({"Energy"} if energy else set())
     kinds = kinds - {"Broad Commodities"} or kinds
     if len(kinds) > 1 and kinds <= PRECIOUS:
         kinds = {"Precious Metals"}
@@ -255,15 +275,19 @@ def index_group(name: str, evidence: Mapping | None = None) -> IndexGroup:
     read = _reading(name)
     stated = {EQUITY if c == INDEX else c for c in evidence.get("asset_class", ())}
     bonds, commodities = read.get("bond"), read.get("commodity")
-    commodity = read.get("context") and (commodities or read.get("theme") == ("Energy",) and not read.get("region"))
     if any(word != "Short" or not bonds for word in read.get("strategy")):
         return IndexGroup(None, "strategy")
-    equities = any(read.get(kind) for kind in ("theme", "style", "benchmark", "company", "broad", "business"))
-    assets = [kind for kind in ("bond", "commodity", "crypto", "currency") if read.get(kind)]
-    if read.get("allocation") or read.get("balanced"):
+    others = any(read.get(kind) for kind in ("style", "benchmark", "company", "broad", "business"))
+    energy = bool(read.get("context")) and read.get("theme") == ("Energy",) and not (
+        others or read.get("region") or read.get("vague"))
+    equities = others or bool(read.get("theme")) and not energy
+    assets = [kind for kind in ("bond", "commodity", "crypto", "currency")
+              if read.get(kind) or kind == "commodity" and energy]
+    if read.get("allocation") or read.get("target"):
         path, problem = (MULTI_ASSET, ALLOCATION), None
-    elif read.get("mixed") and (bonds or commodities or stated == {MULTI_ASSET} or MIX.search(name)):
-        path, problem = (MULTI_ASSET, OTHER_MIX if commodities and not (bonds and equities) else EQUITY_BOND), None
+    elif read.get("mixed") or read.get("balanced"):
+        path = _mix(name, read, evidence, {*assets, *(["equity"] if equities else [])})
+        problem = None if path else "unread" if read.unknown else "composite"
     elif len(assets) > 1 or equities and (
             read.get("crypto") or read.get("currency") or commodities and not read.get("theme")):
         path, problem = None, "composite"
@@ -275,9 +299,9 @@ def index_group(name: str, evidence: Mapping | None = None) -> IndexGroup:
         path, problem = (CRYPTO, read.get("crypto")[0] if len(read.get("crypto")) == 1 else "Crypto Basket"), None
     elif read.get("currency"):
         path, problem = (FX, read.get("currency")[0]), None
-    elif commodity or commodities and (stated == {COMMODITIES} or not (
+    elif energy or commodities and (read.get("context") or stated == {COMMODITIES} or not (
             equities or stated or read.get("vague") or read.get("region"))):
-        path = None if equities and commodities else _commodity(read)
+        path = None if equities and commodities else _commodity(read, energy)
         problem = None if path else "composite"
     elif commodities and not equities:
         path, problem = None, "asset_class"

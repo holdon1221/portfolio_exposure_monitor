@@ -33,6 +33,7 @@ FAMILIES = {
     "KOSPI": "종합(KOSPI)|코스피", "KOSDAQ": "종합(KOSDAQ)|코스닥", "KOSDAQ Global": "코스닥글로벌", "Korea Value-up": "코리아밸류업",
     "KOSPI 200": "코스피200|코스피200선물", "KOSDAQ 150": "코스닥150|코스닥150선물",
     "Hang Seng China Enterprises": "HSCEI(Hang Seng China Enterprise Index)|HSCEI|Hang Seng China H", "Nifty 50": "CNX NIFTY",
+    "Hang Seng Tech": "HSTECH",
     "NASDAQ 100": "NASDAQ-100", "Russell 2000": "FTSE Russell 2000", "ChiNext": "SZSE ChiNext Price|SZSE ChiNext",
     "CSI 100": "CSI A100", "Philadelphia Semiconductor": "PHLX Semiconductor Sector|PHLX Semiconductor",
     "NYSE Semiconductor": "NYSE Semicondoctor", "S&P 500 Scored & Screened": "S&P500 Scored&Screened",
@@ -79,7 +80,7 @@ def index_family(name: str, core: str, broad: tuple[str, ...]) -> str:
 
 
 def index_sizes(text: str) -> set[str]:
-    return set(re.findall(r"(?<![\d.~-])\d{2,3}(?![\d~-])", re.sub(r"TOP\s?\d+|\d+\s?(?:년|개월)", " ", text, flags=re.I)))
+    return set(re.findall(r"(?<![\d.~])(?<!\d-)\d{2,3}(?![\d~-])", re.sub(r"TOP\s?\d+|\d+\s?(?:년|개월)", " ", text, flags=re.I)))
 
 
 def index_terms(text: str) -> set[int]:

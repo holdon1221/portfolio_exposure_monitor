@@ -57,7 +57,7 @@ def index_evidence(leaves: list[Leaf]) -> dict[str, dict[str, list]]:
         levels = [level for level in (c.sector, c.industry_group, c.industry, c.sub_industry) if level]
         facts = out.setdefault(c.index, {})
         for name, value in (("asset_class", c.asset_class), ("country", c.country), ("levels", levels),
-                            ("maturity", c.maturity)):
+                            ("maturity", c.maturity), *(("named", fact) for fact in c.named)):
             if value and value not in facts.setdefault(name, []):
                 facts[name].append(value)
     return {index: {name: sorted(values) for name, values in facts.items() if values} for index, facts in out.items()}

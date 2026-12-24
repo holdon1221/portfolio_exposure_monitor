@@ -261,6 +261,7 @@ const KO_LABELS = {
   "Construction": "건설",
   "Infrastructure": "인프라",
   "Agribusiness": "농업",
+  "Defensive Sectors": "경기방어",
   "Holding Companies": "지주회사",
   "Cosmetics": "화장품",
   "Media & Communications": "미디어·통신",

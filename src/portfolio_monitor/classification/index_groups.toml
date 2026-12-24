@@ -1,9 +1,9 @@
 [regions]
-KR = "Korea|Korean|South Korea|코스피|코스닥|국내|국고채|통안채|국고통안|MSB|KTB|KTB Futures|국채선물|KOFR|KOSPI|KOSDAQ|KTOP|KRW Cash|K|KQ|한·중|한중"
-US = "US|U.S.|USA|United States|America|American|S&P 500|S&P 100|S&P 400|S&P 600|S&P MidCap 400|S&P SmallCap 600|S&P Composite 1500|NASDAQ 100|NASDAQ Composite|Dow Jones Industrial Average|DJIA|Russell|US Corporate|PHLX|SOFR|SOFR Daily|미국채|미국국채"
-CN = "China|Chinese|CSI|Hang Seng|HSTECH|Hong Kong|Hong Kong-listed|홍콩|항셍|SSE|SZSE|한·중|한중"
+KR = "Korea|Korean|South Korea|코스피|코스닥|코스피 200|코스닥 150|종합(KOSPI)|종합(KOSDAQ)|국내|국고채|통안채|국고통안|MSB|KTB|KTB Futures|국채선물|KOFR|KOSPI|KOSDAQ|KTOP|KRW Cash|K|KQ|한·중|한중"
+US = "US|U.S.|USA|United States|America|American|S&P 500|S&P 100|S&P 400|S&P 600|S&P MidCap 400|S&P SmallCap 600|S&P Composite 1500|NASDAQ 100|나스닥 100|NASDAQ Composite|Dow Jones Industrial Average|DJIA|Russell|US Corporate|PHLX|SOFR|SOFR Daily|미국채|미국국채"
+CN = "China|Chinese|CSI|HSCEI|HSCEI(Hang Seng China Enterprise Index)|Hang Seng China H|Hang Seng|HSTECH|Hong Kong|Hong Kong-listed|홍콩|항셍|SSE|SZSE|한·중|한중"
 JP = "Japan|Japanese|Nikkei|TOPIX|Tokyo Stock Exchange|JPX|도쿄"
-IN = "India|Indian|Nifty|Sensex"
+IN = "India|Indian|Nifty|CNX NIFTY|Sensex"
 EU = "Europe|European|EURO|Eurozone|Euro|STOXX|EURO STOXX|DAX|독일|Germany|German|France|CAC 40|Italy|Spain|Netherlands|프랑스"
 GB = "UK|United Kingdom|FTSE 100|FTSE 250|영국"
 CH = "Switzerland|Swiss|스위스"
@@ -57,7 +57,7 @@ words = "Index|Subindex|Leveraged|레버리지|지수|지수PR|인덱스|Select|
 words = "Industry|Industries|Sector|산업|테마|Thematic|Themes|Theme|업종|섹터|Companies|Company|기업|혁신기업|Group|그룹|그룹주|Fixed|고정|핵심|포커스|Focus|주도|Leaders|Leading|리더스|밸류체인|Value Chain|Supply Chain|관련주|대표|Securities|ETF|가격|Next Generation|Exponential|Innovative|Exposure|주요|상위|코어테크|소부장|장비|설비|공정|부품|소재부품장비"
 
 [strategy]
-words = "Long/Short|Long-Short|롱숏|롱|숏|Short|Inverse|인버스|Market Neutral|마켓뉴트럴|Merger|Arbitrage|Buffer|버퍼|Volatility|VIX|변동성지수|ex|Excluding|제외|Dispersion|Managed Futures|Dividend Futures|배당선물"
+words = "Non|Long/Short|Long-Short|롱숏|롱|숏|Short|Inverse|인버스|Market Neutral|마켓뉴트럴|Merger|Arbitrage|Buffer|버퍼|Volatility|VIX|변동성지수|ex|Excluding|제외|Dispersion|Managed Futures|Dividend Futures|배당선물"
 
 [cuts]
 "Information Technology" = "Technology"
@@ -72,15 +72,15 @@ words = "Long/Short|Long-Short|롱숏|롱|숏|Short|Inverse|인버스|Market Neu
 
 [themes]
 "Semiconductors" = "Semiconductor|Semiconductors|Semiconductor Chip|Chip Makers|Chipmakers|Fabless|HBM|DRAM|반도체 코어테크|Memory|메모리|낸드|파운드리|비메모리|반도체코어테크|AI Custom Semiconductor|AI 반도체|AI반도체|AI Semiconductor|Semiconductor Materials and Equipment|Semiconductor Equipment|CPU반도체|CPU 반도체|CPU Semiconductor|Memory Semiconductor|AI 메모리|AI 반도체핵심장비"
-"Software & Internet" = "Software|Cybersecurity|Cyber Security|Cloud|Cloud Computing|Internet|Internet Content|SaaS|Platform|Interactive Media|Social Media|인터넷|플랫폼|클라우드|클라우드컴퓨팅|클라우드 인프라|AI소프트웨어|AI Software|AI Agents|Agentic AI|에이전틱AI|AI에이전트|E커머스|e커머스|E-Commerce|Online Retail"
-"Technology" = "Technology|Technology Sector|Information Technology|TECH|Tech|Big Tech|Big TECH|빅테크|테크|테크놀로지|IT|AI|AI테크|AI 테크|AI Tech|AI빅테크|Artificial Intelligence|인공지능|생성형AI|온디바이스AI|On-Device AI|AI테크플랫폼|혁신기술|Innovation|Disruptive Technology|프론티어테크|Technologies|AI 플랫폼|소버린AI|정보기술|Information Technology and Interactive Media & Services"
+"Software & Internet" = "Software|Cybersecurity|Cyber Security|Cloud|Cloud Computing|Internet|Internet Content|SaaS|Platform|Interactive Media|Social Media|인터넷|플랫폼|클라우드|클라우드컴퓨팅|클라우드 인프라|AI소프트웨어|AI Software|AI Agent|AI Agents|Agentic AI|에이전틱AI|AI에이전트|E커머스|e커머스|E-Commerce|Online Retail"
+"Technology" = "Technology|Technology Sector|Information Technology|TECH|Tech|Big Tech|Big TECH|빅테크|테크|테크놀로지|IT|AI|AI테크|AI 테크|AI Tech|AI빅테크|Artificial Intelligence|인공지능|생성형AI|Generative AI|Sovereign AI|AI Platform|온디바이스AI|On-Device AI|AI테크플랫폼|혁신기술|Innovation|Disruptive Technology|프론티어테크|Technologies|AI 플랫폼|소버린AI|정보기술|Information Technology and Interactive Media & Services"
 "Digital Infrastructure & Hardware" = "Data Center|Data Centers|AI Data Center|Data Center & Tech Infrastructure|AI Optical Communication|Optical Communication|Networking|5G|데이터센터|AI데이터센터|AI 데이터센터|데이터센터인프라|광통신|네트워크|네트워크 인프라|MLCC|MLCC and Semiconductor Substrate|기판|AI기판|Hardware|하드웨어"
 "Blockchain" = "Blockchain|블록체인|Bitcoin Miners|Crypto Miners|Digital Assets Equity"
 "Quantum Computing" = "Quantum|Quantum Computing|양자컴퓨팅"
-"Robotics & Automation" = "Robotics|Robot|Robots|Humanoid|Humanoid Robot|Humanoid Robotics|Automation|Robotics & Automation|Robotics & Artificial Intelligence|로봇|로보틱스|휴머노이드|휴머노이드로봇|피지컬AI|AI&로봇|K휴머노이드"
+"Robotics & Automation" = "Robotics|Robot|Robots|Humanoid|Humanoid Robot|Humanoid Robotics|Automation|Robotics & Automation|Robotics & Artificial Intelligence|로봇|로보틱스|휴머노이드|휴머노이드로봇|피지컬AI|Physical AI|AI&로봇|K휴머노이드"
 "Aerospace & Defense" = "Defense|Defence|Aerospace|Aerospace & Defense|Space|Space Tech|Space Satellite Communications|Satellite|Drone|Drones|방산|방위산업|우주|우주테크|우주항공|우주항공테크|항공우주|항공|드론|드론UAM|UAM|위성"
 "Batteries" = "Battery|Batteries|Lithium|Lithium & Battery|2차전지|이차전지|배터리|전고체|전고체배터리|실리콘음극재|양극재|리튬|2차전지소재|2차전지핵심소재|리사이클링|ESS"
-"Autos & Mobility" = "Auto|Autos|Automobile|Automobiles|Automotive|Electric Vehicle|Electric Vehicles|EV|Autonomous|Autonomous & Electric Vehicles|Autonomous Driving|Self-Driving|Smart Transportation|Mobility|전기차|수소차|전기&수소차|자율주행|로보택시|스마트카|모빌리티|친환경차"
+"Autos & Mobility" = "Auto|Autos|Automobile|Automobiles|Automotive|Electric Vehicle|Electric Vehicles|EV|Autonomous|Autonomous & Electric Vehicles|Autonomous Driving|Self-Driving|Smart Transportation|Mobility|전기차|수소차|전기&수소차|자율주행|로보택시|Robotaxi|스마트카|모빌리티|친환경차"
 "Nuclear & Power Infrastructure" = "Nuclear|Nuclear Energy|SMR|Uranium|Electricity|Power Infrastructure|Smart Grid|Smart Grid Infrastructure|Grid|Electrification|원자력|원전|SMR원자력|우라늄|전력|AI전력|AI 전력|전력인프라|전력설비|전력기기|전력설비투자|전력핵심설비|전력핵심인프라|AI전력핵심설비|AI전력기기|AI전력핵심인프라|전력그리드"
 "Clean Energy" = "Clean Energy|Clean Energy Transition|Green Energy|Renewable|Renewable Energy|Solar|Solar Energy|Hydrogen Energy|Photovoltaic|Wind|Wind Energy|Hydrogen|Hydrogen Economy|Hydrogen and NextGen Fuel Cell|Fuel Cell|Green Infrastructure|신재생|신재생에너지|친환경|친환경에너지|클린에너지|태양광|풍력|수소|수소 경제|수소경제|연료전지|그린뉴딜|태양광 & ESS"
 "Health Care" = "Health Care|Healthcare|Biotech|Biotechnology|Biotech Drugs|Pharma|Big Pharma|Pharmaceutical|Pharmaceuticals|Drugs|Medical|Medical Device|Medical Devices|Medtech|Genomics|Obesity Treatment|Life Sciences|의료|의료AI|메디컬|메디컬AI|비만|비만 산업|비만치료제|바이오|바이오테크|제약|헬스케어|의료기기"
@@ -99,7 +99,8 @@ words = "Long/Short|Long-Short|롱숏|롱|숏|Short|Inverse|인버스|Market Neu
 "Agribusiness" = "Agribusiness|Agriculture Producers|농업|농업융복합|농업융복합산업"
 "Consumer Discretionary" = "Consumer Discretionary|Consumer Cyclical|Luxury|Luxury Goods|Retail|Travel|Leisure|Gaming & Leisure|Consumer Trend|CONSUMER TREND|Billion Consumer|Consumer|경기소비재|여행|여행레저|명품|럭셔리|골프|소비|성장소비주도|내수|내수주"
 "Holding Companies" = "지주회사|지주|Holding Companies"
-"Consumer Staples" = "Consumer Staples|Staples|Food & Beverage|Food|필수소비재|생활소비재|음식료|푸드|경기방어소비재"
+"Consumer Staples" = "Consumer Staples|Staples|Food & Beverage|Food|필수소비재|생활소비재|음식료|푸드"
+"Defensive Sectors" = "Defensive Sectors|경기방어|경기방어주|경기방어소비재"
 "Cosmetics" = "Cosmetics|Beauty|화장품|뷰티"
 "Media & Communications" = "Communication Services|Communications|Telecom|Media|Media & Entertainment|Entertainment|Video Games|Video Gaming|Esports|게임|K게임|게임 테크|미디어|미디어컨텐츠|콘텐츠|K콘텐츠|엔터|드라마|웹툰|웹툰&드라마|K-POP|KPOP|K-POP & 미디어|커뮤니케이션서비스|메타버스|통신"
 
@@ -116,16 +117,16 @@ words = "Long/Short|Long-Short|롱숏|롱|숏|Short|Inverse|인버스|Market Neu
 words = "Large Cap|Large-Cap|Mega Cap|MegaCap|Blue Chip|Bluechip|대형주|블루칩|우량업종대표주|초대형주|All Cap|All Shares|Total Stock Market"
 
 [benchmarks]
-"KR > Broad Market" = "KOSPI|KOSPI 200|KOSPI 100|KOSPI 50|KRX 100|KRX 300|KTOP 30|Korea Value-up|코리아 밸류업|MSCI Korea|FnGuide TOP10"
-"KR > Growth" = "KOSDAQ|KOSDAQ 150|KOSDAQ Global|KOSDAQ TOP 10"
+"KR > Broad Market" = "KOSPI|KOSPI 200|코스피|코스피 200|종합(KOSPI)|KOSPI 100|KOSPI 50|KRX 100|KRX 300|KTOP 30|Korea Value-up|코리아 밸류업|MSCI Korea|FnGuide TOP10"
+"KR > Growth" = "KOSDAQ|KOSDAQ 150|코스닥|코스닥 150|종합(KOSDAQ)|KOSDAQ Global|KOSDAQ TOP 10"
 "US > Broad Market" = "S&P 500|S&P 100|S&P Composite 1500|Dow Jones Industrial Average|DJIA|Russell 1000|Russell 3000|CRSP US Total Market"
 "US > Semiconductors" = "Philadelphia Semiconductor|NYSE Semiconductor"
 "US > Health Care" = "NASDAQ Biotechnology|Dynamic Pharmaceutical Intellidex"
 "US > Value & Quality" = "MorningStar Wide Moat Focus"
 "GLOBAL > Precious Metal Miners" = "NYSE Arca Gold Miners"
-"US > Growth" = "NASDAQ 100|NASDAQ Composite|Russell 1000 Growth"
+"US > Growth" = "NASDAQ 100|나스닥 100|NASDAQ Composite|Russell 1000 Growth"
 "US > Small & Mid Cap" = "Russell 2000|Russell Midcap|Russell 2500|S&P MidCap 400|S&P SmallCap 600"
-"CN > Broad Market" = "CSI 300|CSI 100|CSI A50|CSI A500|FTSE China A50|FTSE China 50|SSE 50|SSE Composite|Hang Seng|Hang Seng China Enterprises"
+"CN > Broad Market" = "CSI 300|CSI 100|CSI A50|CSI A500|FTSE China A50|FTSE China 50|SSE 50|SSE Composite|Hang Seng|Hang Seng China Enterprises|HSCEI|HSCEI(Hang Seng China Enterprise Index)|Hang Seng China H"
 "CN > Small & Mid Cap" = "CSI 500|CSI 1000|CSI 2000"
 "CN > Growth" = "ChiNext|STAR 50|STAR 100"
 "CN > Technology" = "Hang Seng Tech|HSTECH"
@@ -141,7 +142,7 @@ words = "Large Cap|Large-Cap|Mega Cap|MegaCap|Blue Chip|Bluechip|대형주|블�
 "AU > Broad Market" = "S&P/ASX 200"
 "SG > Broad Market" = "Straits Times"
 "CH > Broad Market" = "SMI"
-"IN > Broad Market" = "Nifty 50|S&P BSE Sensex"
+"IN > Broad Market" = "Nifty 50|CNX NIFTY|S&P BSE Sensex"
 "VN > Broad Market" = "VN30"
 "TW > Broad Market" = "TAIEX"
 "GLOBAL_EX_US > Broad Market" = "MSCI EAFE"
@@ -172,7 +173,7 @@ words = "Large Cap|Large-Cap|Mega Cap|MegaCap|Blue Chip|Bluechip|대형주|블�
 "Industrial Metals" = "Copper|North American Copper|Cash Copper|Aluminum|Nickel|Zinc|Iron Ore|Industrial Metals|구리|구리실물|알루미늄|니켈"
 "Agriculture" = "Agriculture|Grains|Soybeans|Soybean|Corn|Wheat|Coffee|Sugar|Livestock|농산물|콩|옥수수|밀|커피"
 "Carbon Allowances" = "Carbon|EUA|Carbon Credit|Carbon Allowance|Carbon Emission Allowances|Carbon Futures|탄소배출권"
-"Broad Commodities" = "Commodity|Commodities|원자재"
+"Broad Commodities" = "Commodity|Commodities|GSCI|원자재"
 context = "GSCI|LME|Carbon Credit|Carbon Allowance|Futures|선물|Spot|현물|금현물|국제금현물|은현물|구리실물|Commodity|Commodities|EUA|Emission|Carbon Futures|Carbon Emission Allowances|탄소배출권|DBIQ|Bullion|LBMA"
 
 [currencies]
@@ -188,10 +189,13 @@ context = "GSCI|LME|Carbon Credit|Carbon Allowance|Futures|선물|Spot|현물|�
 "Crypto Basket" = "Crypto|Cryptocurrency|Digital Asset|Digital Assets|가상자산|가상자산지수"
 
 [mixed]
-words = "혼합|채권혼합|국채혼합|국공채혼합|국고통안채 혼합|주식국채혼합|Blend|Blended"
+words = "혼합|채권혼합|국채혼합|국공채혼합|국고통안채 혼합|주식국채혼합|Blend|Blended|Mixed"
 
 [balanced]
-words = "Balanced|Target Date|Target Risk|TDF|TRF"
+words = "Balanced"
+
+[target]
+words = "Target Date|Target Risk|TDF|TRF"
 
 [allocation]
 words = "자산배분|멀티에셋|Multi-Asset|Multi Asset|Asset Allocation|Allocation"
