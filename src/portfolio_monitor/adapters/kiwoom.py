@@ -63,7 +63,8 @@ REL_TOLERANCE = Decimal("0.0005")
 DOMESTIC_LIABILITIES = ("tot_loan_amt", "tot_crd_loan_amt", "tot_crd_ls_amt")
 DEPOSIT_LIABILITIES = ("ch_uncla_tot", "crd_int_npay", "etc_loan_tot")
 RAW_NUMERIC = frozenset({
-    "rmnd_qty", "cur_prc", "evlt_amt", "pur_amt", "tot_evlt_amt", "tot_pur_amt", "prsm_dpst_aset_amt",
+    "rmnd_qty", "cur_prc", "evlt_amt", "pur_amt", "sell_cmsn", "tax", "tot_evlt_amt", "tot_pur_amt",
+    "prsm_dpst_aset_amt",
     "tot_loan_amt", "tot_crd_loan_amt", "tot_crd_ls_amt", "entr", "d2_entra", "ch_uncla_tot", "crd_int_npay",
     "etc_loan_tot", "poss_qty", "now_pric", "evlt_amt_krw", "exch_rate", "tot_evlt_amt_krw", "fx_entr",
     "crnc_rt", "chg_entr", "chg_evlt_amt", "won_entr", "aset_evlt_amt", "return_code",
@@ -269,7 +270,7 @@ class KiwoomAdapter:
     def _build(self, summary, holdings, deposit, us_summary, us_rows, us_cash, us_cash_rows, raws,
                requested_at, received_at) -> AccountFetch:
         positions: list[Position] = []
-        domestic_value = Decimal(0)
+        domestic_value = selling_costs = Decimal(0)
         for row in holdings:
             match = DOMESTIC_CODE_RE.fullmatch(str(row.get("stk_cd", "")).strip())
             if not match:
@@ -279,6 +280,7 @@ class KiwoomAdapter:
                 continue
             value = _num(row.get("evlt_amt"), "evlt_amt")
             domestic_value += value
+            selling_costs += sum(opt_num(row.get(f), f) or Decimal(0) for f in ("sell_cmsn", "tax"))
             positions.append(Position(f"KR:{match.group(1)}", InstrumentKey("stock", "XKRX", match.group(1)), qty,
                                       "KRW", abs(_num(row.get("cur_prc"), "cur_prc")), value))
         cash = {"KRW": _num(deposit.get("d2_entra"), "d2_entra")}
@@ -290,10 +292,11 @@ class KiwoomAdapter:
         checks = {
             "domestic_holdings_total": abs(domestic_value - _num(summary.get("tot_evlt_amt"), "tot_evlt_amt"))
             <= TOLERANCE,
-            "domestic_total": abs(domestic_value + cash["KRW"] - liabilities["KRW"] - domestic_total) <= TOLERANCE,
+            "domestic_total": abs(domestic_value + cash["KRW"] - liabilities["KRW"] - selling_costs - domestic_total)
+            <= TOLERANCE,
             "no_unresolved_liabilities": all(v == 0 for v in liability_fields.values()),
         }
-        totals = {"domestic_prsm_dpst_aset_amt": domestic_total}
+        totals = {"domestic_prsm_dpst_aset_amt": domestic_total, "domestic_selling_costs": selling_costs}
         if us_summary is not None:
             us_value_krw = Decimal(0)
             us_rows_consistent = True
@@ -379,7 +382,8 @@ class KiwoomAdapter:
                 "nav_rule_confirmed": self.nav_confirmed,
                 "include_us": self.include_us,
                 "nav_rule": "domestic kt00018 holdings + kt00001 d+2 deposit - explicit liabilities reconciled with "
-                            "prsm_dpst_aset_amt; US ust21120 converted deposits and securities reconcile with "
+                            "prsm_dpst_aset_amt after estimated selling costs; "
+                            "US ust21120 converted deposits and securities reconcile with "
                             "aset_evlt_amt; ust21070 holdings reconciled separately; KRW deposit counted once; "
                             "EXACT only after G0a confirmation",
             },
