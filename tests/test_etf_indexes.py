@@ -85,11 +85,13 @@ def test_index_is_independent_of_class_and_sector(name, multiple, tracked, asset
 
 @pytest.mark.parametrize("name, multiple, tracked, index", [
     ("SYN 수수께끼30", 1, "KRX 수수께끼 30", "KRX 수수께끼 30"), ("SYN 수수께끼30", 1, "KRX 수수께끼 25", None),
-    ("SYN 수수께끼액티브", 1, "S&P 500", None), ("SYN 수수께끼", -1, "S&P 500", None), ("SYN 수수께끼", 1, None, None),
+    ("SYN 수수께끼인버스2X", -2, "KRX 수수께끼", "KRX 수수께끼"), ("SYN 수수께끼액티브", 1, "S&P 500", None), ("SYN 수수께끼", -1, "S&P 500", None), ("SYN 수수께끼", 1, None, None),
 ])
 def test_index_does_not_wait_for_an_asset_class(conn, name, multiple, tracked, index):
-    found = collect(conn, {BANK: (name, D(multiple))}, {BANK: (tracked, None)})(BANK)
-    assert (found.asset_class, found.index) == ("Unknown data", index)
+    classify = collect(conn, {BANK: (name, D(multiple))}, {BANK: (tracked, None)})
+    out = aggregate(expand("a", BANK, D(100), "exact", classify, lambda _: None).leaves, D(1000), True)
+    assert {k: b["net"] for k, b in out["dimensions"]["asset_class"].items()} == {"Unknown data": D(100 * multiple)}
+    assert {k: b["net"] for k, b in out["dimensions"]["index"].items()} == {index or "unassigned": D(100 * multiple)}
 
 
 def test_every_reviewed_index_is_shown(conn):
@@ -97,7 +99,10 @@ def test_every_reviewed_index_is_shown(conn):
     sign = {k: D(-1 if "인버스" in f.name else 1) * (2 if "레버리지" in f.name or "2X" in f.name else 1)
             for k, f in funds.items()}
     classify = collect(conn, {k: (f.name, sign[k]) for k, f in funds.items()})
-    assert [f.name for k, f in funds.items() if classify(k).index is None] == []
+    leaves = {k: expand("a", k, D(100), "exact", classify, lambda _: None).leaves for k in funds}
+    assert [funds[k].name for k, found in leaves.items() if len(found) != 1 or not found[0].classification.index] == []
+    index = aggregate([leaf for found in leaves.values() for leaf in found], D(100000), True)["dimensions"]["index"]
+    assert "unassigned" not in index and sum(b["net"] for b in index.values()) == sum(sign.values()) * 100
 
 
 def test_a_domestic_index_fills_the_country_only():
