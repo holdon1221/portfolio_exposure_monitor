@@ -57,6 +57,8 @@ def path(name, **evidence):
     (("ICE U.S. Treasury 20+ Year (TLT) 5% OTM Covered Call", "ICE U.S. Treasury 20+ Year(TLT) BuyWrite"),
      "Fixed Income > US > Government Bonds > long"),
     (("ICE U.S. Treasury 7-10 Year (IEF) Covered Call",), "Fixed Income > US > Government Bonds > intermediate"),
+    (("ICE U.S. 7-10 Year (TIPS) Covered Call",), "Fixed Income > US > Inflation-Linked Bonds > intermediate"),
+    (("Hang Seng China Enterprises", "HSCEI ATM Covered Call", "Hang Seng China H Covered Call"), "Equity > CN > Broad Market"),
     (("S&P 500 & US Treasury Mixed", "MSCI USA Equity and Bond Balanced", "FnGuide 나스닥100 채권혼합", "FnGuide 코스피200채권혼합50"),
      "Multi-Asset > Equity & Bond Mix"),
     (("KOSPI 200 비트코인 혼합", "KOSPI 200 달러선물 혼합", "S&P Gold and Bond Balanced", "S&P 500 금 국고채 혼합"),
@@ -88,7 +90,7 @@ def test_indices_with_the_same_exposure_share_a_group(names, expected):
     ("S&P GSCI Zeta", "unread"), ("KOSPI 200 리츠 혼합", "composite"), ("S&P 500 Mixed", "composite"),
     ("KRX 국고채 회사채 혼합", "composite"), ("KRX 듣도보도못한 채권혼합", "unread"), ("KRX 듣도보도못한 TOP5 채권혼합", "unread"),
     ("S&P 500 (PUT) Covered Call", "unread"), ("ICE US Treasury 2 Year (FRN) Covered Call", "unread"),
-    ("ICE US Treasury 20+ Year (ZETA)", "unread"), ("US Treasury 20+ Year (ex TIPS) Covered Call", "strategy"),
+    ("ICE US Treasury 20+ Year (ZETA)", "unread"), ("S&P 500 (INV) Covered Call", "unread"), ("S&P 500 (LEV) Covered Call", "unread"), ("US Treasury 20+ Year (ex TIPS) Covered Call", "strategy"),
     ("KOSPI 200 경기방어소비재 제외", "strategy"), ("S&P 500 Defensive", "unread"), ("US TechnoTOP10", "segment"),
     ("KOSPI 200 삼성전자", "segment"), ("US Electricity Futures", "asset_class"), ("US Banks, Software and Defense", "composite"),
 ])
