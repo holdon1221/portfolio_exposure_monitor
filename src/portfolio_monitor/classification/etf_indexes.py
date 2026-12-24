@@ -8,11 +8,17 @@ from functools import lru_cache
 from pathlib import Path
 
 from portfolio_monitor.classification.taxonomy import TaxonomyError
+from portfolio_monitor.exposure.lookthrough import EQUITY, FIXED_INCOME, MULTI_ASSET
 
 DEFAULT_EVIDENCE = Path(__file__).with_name("etf_evidence.toml")
 DOCUMENT_RE = re.compile(r"https://[A-Za-z0-9.-]+\.[A-Za-z]{2,}/\S{1,300}")
+COUNTRY_RE = re.compile(r"[A-Z]{2,6}")
 SYMBOL_RE = re.compile(r"[0-9][0-9A-Z]{5}")
-FIELDS = {"symbol", "name", "index", "document", "date"}
+FILING_RE = re.compile(r"20\d{12}")
+FIELDS = {"symbol", "name", "date"}
+INDEX_FIELDS = {"index", "document"}
+TYPE_FIELDS = {"asset_class", "filing"}
+CLASSES = frozenset({EQUITY, FIXED_INCOME, MULTI_ASSET})
 VARIANT = re.compile(r"\((?:총수익(?:지수)?|시장가격|원화환산|TR|PR|ER|NTR|KRW|USD|H|(?:Net )?Total Return|Price Return)\)", re.I)
 ENDING = re.compile(r"\s*(?:지수|인덱스|\bIndex)$", re.I)
 RETURNS = re.compile(r"\s*(?:(?:Net )?Total|Price) Return$", re.I)
@@ -30,9 +36,12 @@ DOMESTIC = ("KRX", "KOSPI", "KOSDAQ", "KTB", "10-Year KTB")
 class FundEvidence:
     symbol: str
     name: str
-    index: str
-    document: str
     date: str
+    index: str | None = None
+    document: str | None = None
+    asset_class: str | None = None
+    filing: str | None = None
+    country: str | None = None
 
 
 def _squash(text: str) -> str:
@@ -70,10 +79,17 @@ def load_evidence(path: Path = DEFAULT_EVIDENCE) -> dict[str, FundEvidence]:
         raise TaxonomyError("ETF evidence must contain only [[fund]] tables")
     out = {}
     for item in entries:
-        if set(item) != FIELDS or not all(isinstance(v, str) and v.strip() == v and v for v in item.values()):
-            raise TaxonomyError(f"ETF evidence needs exactly the text fields {sorted(FIELDS)}")
-        if not SYMBOL_RE.fullmatch(item["symbol"]) or not DOCUMENT_RE.fullmatch(item["document"]):
-            raise TaxonomyError(f"ETF evidence for {item['symbol']!r} needs a KRX code and an https document")
+        found = [part for part in (INDEX_FIELDS, TYPE_FIELDS) if part <= set(item)]
+        allowed = FIELDS.union(*found) | ({"country"} if TYPE_FIELDS in found else set())
+        if not found or not FIELDS <= set(item) <= allowed \
+                or not all(isinstance(v, str) and v.strip() == v and v for v in item.values()):
+            raise TaxonomyError("ETF evidence needs symbol, name and date with an index and its document, "
+                                "or an asset class and its filing")
+        if not SYMBOL_RE.fullmatch(item["symbol"]) or not DOCUMENT_RE.fullmatch(item.get("document", "https://a.bc/d")) \
+                or not FILING_RE.fullmatch(item.get("filing", "20000000000000")) \
+                or item.get("asset_class", EQUITY) not in CLASSES \
+                or not COUNTRY_RE.fullmatch(item.get("country", "KR")):
+            raise TaxonomyError(f"ETF evidence for {item['symbol']!r} has a bad code, document, filing, class or country")
         try:
             date.fromisoformat(item["date"])
         except ValueError:
