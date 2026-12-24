@@ -9,13 +9,13 @@ from portfolio_monitor.classification.resolver import classifier_at
 from portfolio_monitor.config import AccountConfig
 from portfolio_monitor.etf.rebalance import carried_forward
 from portfolio_monitor.etf.versions import Composer, component_keys
-from portfolio_monitor.exposure.aggregate import aggregate
+from portfolio_monitor.exposure.aggregate import aggregate, index_evidence
 from portfolio_monitor.exposure.valuation import AccountValuation, add_known, value_account
 from portfolio_monitor.market.book import QuoteBook
 from portfolio_monitor.models import InstrumentKey, currency_config_digest, iso, parse_iso
 from portfolio_monitor.storage import repo
 
-CALCULATION_VERSION = "calc-2026.11"
+CALCULATION_VERSION = "calc-2026.12"
 QUALITY_ORDER = ("exact", "proxy", "stale")
 
 
@@ -133,8 +133,9 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
     inputs_exact = all(v.nav_inputs_exact for v in valuations.values())
     currencies, currency_complete = merge_currencies(valuations, states)
     fx_legs = [{**leg, "account": a} for a, v in valuations.items() for leg in v.fx_legs]
+    evidence = index_evidence(leaves)
     portfolio = aggregate(leaves, nav, ratios_defined, unvalued, derivatives, complete and inputs_exact, not missing,
-                          currencies=currencies, fx_legs=fx_legs, currency_complete=currency_complete)
+                          currencies=currencies, fx_legs=fx_legs, currency_complete=currency_complete, evidence=evidence)
     portfolio["accounts"] = states
     portfolio["unvalued"] = unvalued
     portfolio["nav_complete"] = complete
@@ -150,7 +151,7 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
         exposures[account_id] = aggregate(v.leaves, v.nav_krw, own_complete, v.unvalued, v.derivatives,
                                           state["nav_quality"] == "exact" and state["status"] == "fresh"
                                           and v.nav_inputs_exact, currencies=v.currencies, fx_legs=v.fx_legs,
-                                          currency_complete=v.currency_complete)
+                                          currency_complete=v.currency_complete, evidence=evidence)
         exposures[account_id]["status"] = state["status"]
     stale_sources = sorted([f"account:{a}" for a, s in states.items() if s["status"] == "stale"] + stale_quotes)
     t = portfolio["totals"]
