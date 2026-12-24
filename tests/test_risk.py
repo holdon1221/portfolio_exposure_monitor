@@ -3,7 +3,7 @@ import json
 import random
 import statistics
 import zlib
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal as D
 from fractions import Fraction
 
@@ -18,6 +18,9 @@ from portfolio_monitor.adapters.kiwoom import KiwoomAdapter
 from portfolio_monitor.adapters.toss import CANDLES, TossAdapter
 from portfolio_monitor.api import create_app
 from portfolio_monitor.auth import hash_password
+from portfolio_monitor.classification.products import ProductLookup, load_products_text, record_products
+from portfolio_monitor.classification.resolver import classifier_at, sync_listing_funds
+from portfolio_monitor.classification.taxonomy import load_taxonomy
 from portfolio_monitor.collector import Collector
 from portfolio_monitor.config import AccountConfig, Settings
 from portfolio_monitor.market.book import QuoteBook
@@ -25,7 +28,7 @@ from portfolio_monitor.models import AccountFetch, CashQuality, FetchStatus, Ins
     dumps, iso
 from portfolio_monitor.risk import history as risk_history
 from portfolio_monitor.risk.clock import HORIZONS, ExchangeCalendar, UnknownSession, last_completed
-from portfolio_monitor.risk.compare import compare, out_of_sample, paired
+from portfolio_monitor.risk.compare import category, compare, fit, last_known, out_of_sample, paired
 from portfolio_monitor.risk.estimate import VERSION, Series, benchmark_volatility, estimate, load_benchmarks, observed, \
     ols, returns, sample
 from portfolio_monitor.risk.exposure import Estimates, account_payload, contributions, load_days, modeled_volatility, \
@@ -945,31 +948,116 @@ def test_alignment_check_reads_stored_prices_only(world):
     text = compare(connect(world.path / "live" / "m.db", readonly=True), date(2026, 12, 21))
     assert len(world.broker.calls) == calls and world.conn.total_changes == changes
     assert "XKRX sessions against traded days of 069500: no difference" in text
+    assert "Imported index compositions without a factor: none" in text
     split = text.index("Median per class") if "Median per class" in text else len(text)
-    betas = {tuple(line[38:63].split()): line[63:].split() for line in text[:split] if line[38:44] in ("360750", "LEV2  ")
+    betas = {tuple(line[42:67].split()): line[67:].split() for line in text[:split] if line[42:48] in ("360750", "LEV2  ")
              and ("weekly" in line or "monthly" in line)}
     calendar, per_market, common = (float(betas["360750", "SPY", "weekly"][i]) for i in (0, 2, 4))
     assert common == per_market == 1 and calendar < 0.95
     assert float(betas["LEV2", "SPY", "monthly"][4]) == pytest.approx(2, abs=0.1)
-    tested = [line.split()[-3:] for line in text if line[38:44] == "360750" and "SPY   common" in line]
+    tested = [line.split()[-3:] for line in text if line[42:48] == "360750" and "SPY   common" in line]
     assert float(tested[0][2]) < 0.001 < float(tested[0][0])
 
 
-def test_alignment_check_fits_only_returns_before_the_hedge():
-    rng = random.Random(12)
-    moves = [rng.gauss(0, 0.02) for _ in range(264)]
-    own = [rng.choice((-3, 3)) * m if i >= 104 and (i - 104) // 4 % 2 else m for i, m in enumerate(moves)]
-    prices = list(zip(*([float(p) for p in bars_from([round(r, 8) for r in rs])] for rs in (own, moves))))
-    methods = ("calendar", "per_market", "common")
-    count, ratio = out_of_sample({m: prices for m in methods}, prices)
+METHODS = ("calendar", "per_market", "common")
+
+
+def weekly_points(security, venue, market, fx, count=140):
+    clock = CALENDAR.clock("weekly", date(2026, 12, 18), count)
+    return clock, {m: paired(m, security, venue, market, fx, "weekly", clock) for m in METHODS}
+
+
+def test_alignment_check_uses_nothing_published_after_the_hedge_starts(built):
+    spy = {d: float(c) for d, c in built.bars[key("SPY")].items()}
+    whole = lambda bars: Series("t", "c", {d: str(c) for d, c in bars.items()}, True, date(2026, 12, 21))
+    zone = {"US": risk_history.NEW_YORK, "XKRX": risk_history.SEOUL}
+    settled = lambda venue, d: datetime.combine(d, time(20, 30), zone[venue])
+    released = lambda d: datetime.combine(d - timedelta(days=d.weekday()) + timedelta(days=8), time(17), zone["US"])
+    for venue, symbol in (("XKRX", "360750"), ("US", "LEV2")):
+        own = {d: float(c) for d, c in built.bars[key(symbol, venue)].items()}
+        clock, points = weekly_points(whole(own), venue, whole(spy), whole(built.rates))
+        for target in METHODS[::2]:
+            for start in range(106, 136, 3):
+                begins = points[target][start].traded
+                end = last_known(points, start, begins)
+                assert 104 <= end < start and start - end <= 2
+                shock = lambda bars, at: {d: float(c) * (1 + (d.toordinal() % 97) / 100 if at(d) > begins else 1)
+                                          for d, c in bars.items()}
+                _, moved = weekly_points(whole(shock(own, lambda d: settled(venue, d))), venue,
+                                         whole(shock(spy, lambda d: settled("US", d))), whole(shock(built.rates, released)))
+                assert last_known(moved, start, begins) == end
+                for m in METHODS:
+                    assert fit(points[m][end - 104:end + 1]) == fit(moved[m][end - 104:end + 1])
+
+
+def test_alignment_check_waits_for_the_exchange_rate_release(built):
+    series = lambda bars: Series("t", "c", dict(bars), True, date(2026, 12, 21))
+    clock, points = weekly_points(series(built.bars[key("360750", "XKRX")]), "XKRX", series(built.bars[key("SPY")]),
+                                  series(built.rates))
+    monday = datetime(2026, 12, 14, 12, tzinfo=risk_history.NEW_YORK)
+    at = next(i for i, (cutoff, _) in enumerate(clock) if cutoff == date(2026, 12, 11))
+    assert last_known(points, at + 1, monday) == at - 1
+    assert last_known(points, at + 1, monday + timedelta(days=1, hours=4)) == at - 1
+    assert last_known(points, at + 1, monday + timedelta(days=1, hours=5)) == at
+    missing = points | {"calendar": [None if i == at - 5 else p for i, p in enumerate(points["calendar"])]}
+    assert last_known(missing, at + 1, monday) is None
+
+
+def test_alignment_check_hedge_ratios_match_a_separate_calculation(built):
+    series = lambda bars: Series("t", "c", dict(bars), True, date(2026, 12, 21))
+    _, points = weekly_points(series(built.bars[key("LEV2")]), "US", series(built.bars[key("XLK")]), None, 264)
     held, left = [], []
-    for start in range(104, 261, 4):
-        past = [returns([p[i] for p in prices[start - 104:start + 1]]) for i in (0, 1)]
-        gain = [prices[start + 4][i] / prices[start][i] - 1 for i in (0, 1)]
+    target = points["common"]
+    for start in range(106, 261, 4):
+        end = max(e for e in range(start) if all(p.published <= target[start].traded for m in METHODS
+                                                 for p in points[m][:e + 1]))
+        past = [returns([p[i] for p in target[end - 104:end + 1]]) for i in (0, 1)]
+        gain = [target[start + 4][i] / target[start][i] - 1 for i in (0, 1)]
         held.append(gain[0])
         left.append(gain[0] - statistics.linear_regression(past[1], past[0]).slope * gain[1])
-    assert count == len(held) == 40
+    count, ratio = out_of_sample(points, target)
+    assert count == len(held) == 39
     assert ratio["common"] == pytest.approx(statistics.variance(left) / statistics.variance(held))
+
+
+def test_alignment_check_reads_the_classes_production_uses(ledger):
+    info = {key("390390", "XKRX"): ("KODEX 미국반도체", D(1)), key("453640", "XKRX"): ("KODEX 미국S&P500헬스케어", D(1)),
+            key("RXL"): ("ProShares Ultra Health Care", D(2)), key("USD"): ("ProShares Ultra Semiconductors", D(2)),
+            key("SH"): ("ProShares Short S&P500", D(-1)), key("QLD"): ("ProShares Ultra QQQ", None),
+            key("900001", "XKRX"): ("SYN 미국S&P500(H)", D(1)), key("900002", "XKRX"): ("SYN 은행", D(1)),
+            key("900003", "XKRX"): ("SYN 골드선물(H)", D(1)), key("VTI"): ("Vanguard Total", D(1)),
+            key("900004", "XKRX"): ("SYN 미국달러선물", D(1)), key("900005", "XKRX"): ("SYN 미국채10년선물", D(1))}
+    tracked = {key("900003", "XKRX"): ("S&P GSCI Gold Index(TR)", None)}
+    taxonomy = load_taxonomy()
+    sync_listing_funds(ledger, taxonomy, set(info), dict.fromkeys(info, True), NOW, info, tracked, {})
+    products = load_products_text(taxonomy, """[[product]]
+kind = "stock"
+venue = "US"
+symbol = "TQQQ"
+type = "index"
+multiple = "3"
+index = "NASDAQ 100"
+document = "https://example.com/doc"
+statement = "three times"
+document_date = "2026-12-01"
+""")
+    record_products(ledger, products, NOW)
+    for symbol, venue in (("AAPL", "US"), ("005930", "XKRX")):
+        repo.insert_classification(ledger, repo.instrument_id(ledger, key(symbol, venue), NOW),
+                                   {"taxonomy_version": taxonomy.version, "asset_class": "Equity", "source": "toss",
+                                    "evidence": {}, "confidence": D(1), "valid_from": NOW}, NOW)
+    classify, lookup = classifier_at(ledger, NOW, NOW), ProductLookup(ledger, NOW)
+    found = {s: category(key(s, v), classify, lookup, None, {key("SPY")}) for s, v in (
+        *((k.symbol, k.venue) for k in info), ("TQQQ", "US"), ("AAPL", "US"), ("005930", "XKRX"), ("SPY", "US"),
+        ("NEW", "US"))}
+    geared = "Leveraged or inverse ETF"
+    assert found == {
+        "390390": ("Korean ETF, US index, unhedged", "factor 1"), "453640": ("Korean ETF, US index, unhedged", "factor 1"),
+        "RXL": (geared, "factor 2"), "USD": (geared, "factor 2"), "SH": (geared, "factor -1"), "QLD": (geared, ""),
+        "900001": ("Korean ETF, US index, hedged", "factor 1"), "TQQQ": (geared, "factor 3"),
+        "900002": ("Korean ETF, domestic or other index", "factor 1"), "VTI": ("US ETF", "factor 1"),
+        **{s: ("Korean ETF, domestic or other index", "factor 1") for s in ("900003", "900004", "900005")}, "AAPL": ("US stock", ""),
+        "005930": ("Korean stock", ""), "SPY": ("US ETF", ""), "NEW": ("Not classified", "")}
 
 
 def test_alignment_check_refuses_an_unpublished_exchange_rate():
@@ -978,7 +1066,7 @@ def test_alignment_check_refuses_an_unpublished_exchange_rate():
     whole, late = (Series("t", "c", {d: c for d, c in days.items() if d <= end}, True, end)
                    for end in (date(2026, 12, 18), date(2026, 12, 11)))
     for method in ("calendar", "per_market", "common"):
-        assert paired(method, whole, "XKRX", whole, whole, "weekly", clock)[-1] == (1, 10)
+        assert paired(method, whole, "XKRX", whole, whole, "weekly", clock)[-1][:2] == (1, 10)
         assert paired(method, whole, "XKRX", whole, late, "weekly", clock)[-1] is None
 
 
