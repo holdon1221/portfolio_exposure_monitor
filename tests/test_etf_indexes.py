@@ -30,9 +30,12 @@ TAIL = 'document = "https://example.com/a.pdf"\ndate = "2026-12-01"\n'
     ("MVIS US Listed Semiconductor 25 Index", "x", "MVIS US Listed Semiconductor 25"),
     ("NYSE Semiconductor Index(Price Return)", "x", "NYSE Semiconductor"),
     ("10년국채선물지수(F-LKTB)", "국채선물10년", "10-Year KTB Futures"),
+    ("국채선물지수(F-KTB)", "국채선물3년", "3-Year KTB Futures"),
     ("국채 10년 선물지수(F-LKTB Index)", "국채선물10년", "10-Year KTB Futures"),
     ("KIS 국고채 10년(총수익)", "국고채10년", "KIS 국고채 10년"), ("금융", "200 금융", "KOSPI 200 금융"),
     ("금융", "금융테마", "금융"), ("K200 중소형주", "200 중소형", "KOSPI 200 중소형주"), ("KRX반도체", "반도체", "KRX 반도체"),
+    ("코스피 200 정보기술", "200 IT", "KOSPI 200 정보기술"), ("코스피200 금융", "200금융", "KOSPI 200 금융"),
+    ("코스피배당성장50", "배당성장", "KOSPI 배당성장50"), ("코스피 고배당 50 지수", "코스피고배당", "KOSPI 고배당 50"),
     ("S&P GSCI Gold Index(TR)", "골드선물(H)", "S&P GSCI Gold"), ("S&P 500 Dividend Aristocrats Index", "x",
                                                                   "S&P 500 Dividend Aristocrats"),
 ])

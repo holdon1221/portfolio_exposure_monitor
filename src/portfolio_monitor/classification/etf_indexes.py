@@ -20,10 +20,11 @@ SELECT_SECTOR = re.compile(r"(?:S&P )?(?:(?P<a>.+) Select Sector|Select Sector (
 FAMILIES = {
     "KOSPI": "종합(KOSPI)", "KOSDAQ": "종합(KOSDAQ)", "KOSDAQ Global": "코스닥글로벌", "Korea Value-up": "코리아밸류업",
     "Hang Seng China Enterprises": "HSCEI(Hang Seng China Enterprise Index)|HSCEI", "Nifty 50": "CNX NIFTY",
+    "3-Year KTB Futures": "국채선물지수(F-KTB)|국채선물(F-KTB)",
     "10-Year KTB Futures": "10년국채선물|10년국채선물지수(F-LKTB)|국채10년선물지수(F-LKTB Index)",
 }
 MARKETS = {"200": "KOSPI 200", "코스피": "KOSPI"}
-DOMESTIC = ("KRX", "KOSPI", "KOSDAQ", "KTB", "10-Year KTB")
+DOMESTIC = ("KRX", "KOSPI", "KOSDAQ", "KTB", "3-Year KTB", "10-Year KTB")
 
 
 @dataclass(frozen=True)
@@ -48,7 +49,8 @@ def index_family(name: str, core: str, broad: tuple[str, ...]) -> str:
             return label
     if (sector := SELECT_SECTOR.fullmatch(text)) is not None:
         return f"{sector['a'] or sector['b']} Select Sector"
-    text = re.sub(r"^KRX(?=[^\s\d])", "KRX ", re.sub(r"^K200(?=\s)", "KOSPI 200", text))
+    text = re.sub(r"^KRX(?=[^\s\d])", "KRX ", re.sub(r"^(?:K|코스피\s?)200\s*(?=\D)", "KOSPI 200 ", text))
+    text = re.sub(r"^코스피\s*(?=\S)", "KOSPI ", text)
     if re.fullmatch(r"[가-힣]+", text):
         text = next((f"{label} {text}" for word, label in MARKETS.items() if core.startswith(word)), text)
     return text
