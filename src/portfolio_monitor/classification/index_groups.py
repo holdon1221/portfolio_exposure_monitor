@@ -26,12 +26,13 @@ MONTHS = re.compile(r"(\d{1,2})(?:\s?[-~]\s?(\d{1,2}))?\s?-?(?:개월|months?\b|
 TERMS = {"short": re.compile(r"단기|short.term|ultra.short", re.I), "intermediate": re.compile(r"중기|intermediate", re.I),
          "long": re.compile(r"장기|long.term", re.I)}
 MATURITIES = ("short", "intermediate", "long")
-NOISE = re.compile(r"\W*\([A-Z]{2,5}\)|[\s\W_]+|\d+(?:\.\d+)?%?")
+NOISE = re.compile(r"[\s\W_]+|\d+(?:\.\d+)?%?")
 CJK = re.compile(r"[가-힣]")
 SPLIT = re.compile(r"(?<!\d)(\d0)\s?[:/]?\s?(\d0)(?!\d)")
 MIX_TAIL = re.compile(r"채권?혼합\d*$|혼합\d*$")
 BUSINESS_GROUP = re.compile(r"([가-힣A-Za-z]{2,8}?)그룹")
 FUTURES_THEMES = ("Energy", "Materials", "Nuclear & Power Infrastructure", "Batteries", "Agribusiness", "Clean Energy")
+PRECIOUS = {"Gold", "Silver", "Platinum & Palladium", "Precious Metals"}
 SOVEREIGN = {AGGREGATE, GOVERNMENT, INFLATION, MONEY, "Central Bank Bonds"}
 GENERIC_REGIONS = ("GLOBAL", "EM", "ASIA", "LATAM")
 GENERIC_THEMES = ("Infrastructure", "Materials", TECHNOLOGY)
@@ -241,9 +242,12 @@ def _bond(name: str, read: Reading, evidence: Mapping) -> tuple[tuple[str, ...] 
     return (FIXED_INCOME, region, kind, *([maturity] if maturity else [])), None
 
 
-def _commodity(read: Reading) -> tuple[str, ...]:
-    kinds = read.get("commodity") or ("Energy",)
-    return COMMODITIES, kinds[0] if len(kinds) == 1 else "Broad Commodities"
+def _commodity(read: Reading) -> tuple[str, ...] | None:
+    kinds = set(read.get("commodity") or ("Energy",))
+    kinds = kinds - {"Broad Commodities"} or kinds
+    if len(kinds) > 1 and kinds <= PRECIOUS:
+        kinds = {"Precious Metals"}
+    return (COMMODITIES, " + ".join(sorted(kinds))) if len(kinds) < 3 else None
 
 
 def index_group(name: str, evidence: Mapping | None = None) -> IndexGroup:
@@ -256,9 +260,7 @@ def index_group(name: str, evidence: Mapping | None = None) -> IndexGroup:
         return IndexGroup(None, "strategy")
     equities = any(read.get(kind) for kind in ("theme", "style", "benchmark", "company", "broad", "business"))
     assets = [kind for kind in ("bond", "commodity", "crypto", "currency") if read.get(kind)]
-    if read.get("allocation"):
-        path, problem = (MULTI_ASSET, OTHER_MIX), None
-    elif read.get("balanced"):
+    if read.get("allocation") or read.get("balanced"):
         path, problem = (MULTI_ASSET, ALLOCATION), None
     elif read.get("mixed") and (bonds or commodities or stated == {MULTI_ASSET} or MIX.search(name)):
         path, problem = (MULTI_ASSET, OTHER_MIX if commodities and not (bonds and equities) else EQUITY_BOND), None
@@ -275,7 +277,8 @@ def index_group(name: str, evidence: Mapping | None = None) -> IndexGroup:
         path, problem = (FX, read.get("currency")[0]), None
     elif commodity or commodities and (stated == {COMMODITIES} or not (
             equities or stated or read.get("vague") or read.get("region"))):
-        path, problem = (_commodity(read), None) if not (equities and commodities) else (None, "composite")
+        path = None if equities and commodities else _commodity(read)
+        problem = None if path else "composite"
     elif commodities and not equities:
         path, problem = None, "asset_class"
     else:

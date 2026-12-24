@@ -1,5 +1,5 @@
 [regions]
-KR = "Korea|Korean|국내|국고채|통안채|국고통안|MSB|KTB|KTB Futures|국채선물|KOFR|KOSPI|KOSDAQ|KTOP|KRW Cash|K|KQ|한·중|한중"
+KR = "Korea|Korean|South Korea|코스피|코스닥|국내|국고채|통안채|국고통안|MSB|KTB|KTB Futures|국채선물|KOFR|KOSPI|KOSDAQ|KTOP|KRW Cash|K|KQ|한·중|한중"
 US = "US|U.S.|USA|United States|America|American|S&P 500|S&P 100|S&P 400|S&P 600|S&P MidCap 400|S&P SmallCap 600|S&P Composite 1500|NASDAQ 100|NASDAQ Composite|Dow Jones Industrial Average|DJIA|Russell|US Corporate|PHLX|SOFR|SOFR Daily|미국채|미국국채"
 CN = "China|Chinese|CSI|Hang Seng|HSTECH|Hong Kong|Hong Kong-listed|홍콩|항셍|SSE|SZSE|한·중|한중"
 JP = "Japan|Japanese|Nikkei|TOPIX|Tokyo Stock Exchange|JPX|도쿄"
@@ -24,7 +24,7 @@ ZA = "South Africa|남아공"
 PL = "Poland|폴란드"
 RU = "Russia|러시아"
 NA = "North America|North American|북미"
-LATAM = "Latin America|South America|South American|Central America|Central American|라틴|중남미"
+LATAM = "Latin America|Latin American|South America|South American|Central America|Central American|라틴|중남미"
 ASIA = "Asia|Asian|ASIA50|Asia Pacific|Asia ex Japan|Asia Pacific ex Japan|ASEAN|아세안"
 EM = "Emerging|Emerging Market|Emerging Markets|EM|신흥국|이머징|이머징마켓"
 GLOBAL = "Global|World|ACWI|International|Developed|Developed Markets|All-World|토탈월드"
@@ -42,7 +42,7 @@ native = "KRX|FnGuide|Fn|MKF|FnGuide-RAFI|WISE|WISE-KAP|iSelect|KEDI|KAP|KIS|KOB
 other = "Solactive|SOLACTIVE|MSCI|FTSE|S&P|Dow Jones|DowJones|다우존스|Indxx|INDXX|Bloomberg|FactSet|FACTSET|ICE|ICE BofA|BofA|BofAML|BofaAML|NYSE|NYSE Arca|Cboe|MVIS|MarketVector|MorningStar|Morningstar|WisdomTree|Mirae Asset|Global X|BlueStar|Markit|iBoxx|STOXX|CRSP|Nasdaq|Nasdaq Clean Edge|NASDAQ OMX|OMX|Clean Edge|Intellidex|Dynamic|S-Network|EQM|Zacks|ROBO Global|ROBO|Kelly|BNY|Alerian|VettaFi|Kensho|iEdge|BITA|RAFI|JPX|CSI|SZSE|SSE|Intercontinental Exchange|Credit Suisse|SummerHaven|J.P. Morgan|JP Morgan|KBW|LSTA|LBMA|LME|Deutsche Bank|Refinitiv|CME CF|CF Benchmarks|CoinDesk|Invesco|iShares"
 
 [implied]
-US = "Treasury|Treasuries|Treasury Bond|Treasury Note|T-Bond|Ultra T-Bond|T-Bill|T-Bills"
+US = "US Listed|U.S. Listed|Treasury|Treasuries|Treasury Bond|Treasury Note|T-Bond|Ultra T-Bond|T-Bill|T-Bills"
 
 [families]
 US = ["^(?:S&P )?.+ Select Sector$", "^S&P .+ Select Industry$"]
@@ -51,7 +51,7 @@ US = ["^(?:S&P )?.+ Select Sector$", "^S&P .+ Select Industry$"]
 "SAMs" = "삼성그룹"
 
 [neutral]
-words = "Index|Subindex|Leveraged|레버리지|지수|지수PR|인덱스|Select|Listed|Capped|Cap|Equal Weight|Equal Weighted|동일가중|TOP|Top|Plus|플러스|PLUS|MAX|Custom|Enhanced|Core|Broad|Total|Composite|Total Market|Standard|IMI|ADR|Investable|주식|Equity|Equities|Stock|Stocks|Futures|선물|Spot|현물|Price|Return|Total Return|PR|TR|NTR|ER|Net|Gross|Covered Call|커버드콜|콜매도|BuyWrite|Buy-Write|PutWrite|Premium|프리미엄|Target|타겟|타겟프리미엄|Daily|데일리|데일리옵션|옵션|Weekly|위클리|Monthly|참여|분배|Distribution|Decrement|Partial|OTM|ATM|Contingent|Volatility Contingent|FW|EW|SW|Hedged|Yen Hedged|Unhedged|헤지|엔화노출|환노출|노출|KRW|USD|JPY|Country|and|of|with|the|및|ESG|ESG Leaders|단일종목|Single Stock|ESG Universal|Universal|유니버설|Scored & Screened|Screened|사회책임경영지수|사회책임|탄소효율|탄소효율 그린뉴딜|Carbon Efficient|LargeMidCap|Market|Investable Market|Income|총수익|Constrained|10% Constrained|National|AMT-Free|Float Adjusted|Diversified|Optimum Yield|Dynamic Roll|Roll|Rolling|Onshore|On-Shore|Sector Neutral|Physical|Rate|Reference Rate|Benchmark|Benchmark Rate|New York Variant|A|B|S|X|W|V1|V2|V3|II|III|UCITS|Series|25/50|단기|중기|장기|Short-Term|Short Term|Ultra Short|대형|AAA|AA|BBB"
+words = "Index|Subindex|Leveraged|레버리지|지수|지수PR|인덱스|Select|Listed|Capped|Cap|Equal Weight|Equal Weighted|동일가중|TOP|Top|Plus|플러스|PLUS|MAX|Custom|Enhanced|Core|Broad|Total|Composite|Total Market|Standard|IMI|ADR|Investable|주식|Equity|Equities|Stock|Stocks|Futures|선물|Spot|현물|Price|Return|Total Return|PR|TR|NTR|ER|Net|Gross|Covered Call|커버드콜|콜매도|BuyWrite|Buy-Write|PutWrite|Premium|프리미엄|Target|타겟|타겟프리미엄|Daily|데일리|데일리옵션|옵션|Weekly|위클리|Monthly|참여|분배|Distribution|Decrement|Partial|OTM|ATM|Contingent|Volatility Contingent|FW|EW|SW|Hedged|Yen Hedged|Unhedged|헤지|엔화노출|환노출|노출|KRW|USD|JPY|Country|and|of|with|the|및|ESG|ESG Leaders|단일종목|Single Stock|ESG Universal|Universal|유니버설|Scored & Screened|Screened|사회책임경영지수|사회책임|탄소효율|탄소효율 그린뉴딜|Carbon Efficient|LargeMidCap|Market|Investable Market|Income|총수익|Constrained|10% Constrained|National|AMT-Free|Float Adjusted|Diversified|Optimum Yield|Dynamic Roll|Roll|Rolling|Onshore|On-Shore|Sector Neutral|Physical|Rate|Reference Rate|Benchmark|Benchmark Rate|New York Variant|A|B|S|X|W|V1|V2|V3|II|III|UCITS|Series|25/50|단기|중기|장기|Intermediate|Long-Term|Short-Term|Short Term|Ultra Short|대형|AAA|AA|BBB"
 
 [vague]
 words = "Industry|Industries|Sector|산업|테마|Thematic|Themes|Theme|업종|섹터|Companies|Company|기업|혁신기업|Group|그룹|그룹주|Fixed|고정|핵심|포커스|Focus|주도|Leaders|Leading|리더스|밸류체인|Value Chain|Supply Chain|관련주|대표|Securities|ETF|가격|Next Generation|Exponential|Innovative|Exposure|주요|상위|코어테크|소부장|장비|설비|공정|부품|소재부품장비"
@@ -131,6 +131,7 @@ words = "Large Cap|Large-Cap|Mega Cap|MegaCap|Blue Chip|Bluechip|대형주|블�
 "CN > Technology" = "Hang Seng Tech|HSTECH"
 "JP > Broad Market" = "Nikkei 225|TOPIX|TOPIX 100|JPX-Nikkei 400"
 "EU > Broad Market" = "EURO STOXX 50|STOXX Europe 600|EURO STOXX|DAX|CAC 40"
+"GB > Small & Mid Cap" = "FTSE 250"
 "GB > Broad Market" = "FTSE 100"
 "BR > Broad Market" = "Ibovespa"
 "MX > Broad Market" = "S&P/BMV IPC|BMV IPC"
@@ -150,7 +151,7 @@ words = "Large Cap|Large-Cap|Mega Cap|MegaCap|Blue Chip|Bluechip|대형주|블�
 
 [bonds]
 "Government Bonds" = "국고채|국고통안|국채|국채선물|미국채|미국국채|Semi-Government|KTB|KTB Futures|Treasury|Treasuries|Treasury Bond|T-Bond|Ultra T-Bond|Treasury Note|T-Bill|T-Bills|Bund|Government Bond|Government|Sovereign|JGB|EMBI Global|EMBI|GBI-EM Global|GBI-EM"
-"Inflation-Linked Bonds" = "물가채|TIPS|Inflation Linked|Inflation-Linked|Inflation-Protected|Inflation Protected|Treasury Inflation Protected Securities"
+"Inflation-Linked Bonds" = "물가채|물가연동채|물가연동국채|TIPS|Inflation Linked|Inflation-Linked|Inflation-Protected|Inflation Protected|Treasury Inflation Protected Securities"
 "Money Market" = "KOFR|SOFR|SOFR Daily|CD|CD금리|머니마켓|Money Market|KRW Cash|Cash Equivalent|Overnight|T-Bills Ultra Short"
 "Central Bank Bonds" = "통안채|단기통안채|MSB"
 "High Yield Bonds" = "High Yield Corporate|Fallen Angel|Fallen Angel High Yield|Liquid High Yield|High Yield Bond|High Yield|하이일드"
@@ -166,7 +167,7 @@ words = "Large Cap|Large-Cap|Mega Cap|MegaCap|Blue Chip|Bluechip|대형주|블�
 "Silver" = "Silver|은|은채권|은현물"
 "Platinum & Palladium" = "Platinum|Palladium|백금|팔라듐"
 "Precious Metals" = "Precious Metals|금은|귀금속"
-"Crude Oil" = "Crude Oil|WTI|Brent|Gasoline|원유"
+"Crude Oil" = "Crude Oil|WTI|Brent|Brent Crude|Gasoline|원유"
 "Natural Gas" = "Natural Gas|천연가스"
 "Industrial Metals" = "Copper|North American Copper|Cash Copper|Aluminum|Nickel|Zinc|Iron Ore|Industrial Metals|구리|구리실물|알루미늄|니켈"
 "Agriculture" = "Agriculture|Grains|Soybeans|Soybean|Corn|Wheat|Coffee|Sugar|Livestock|농산물|콩|옥수수|밀|커피"
