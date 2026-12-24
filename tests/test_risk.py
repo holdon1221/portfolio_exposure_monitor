@@ -262,7 +262,7 @@ def test_unpublished_exchange_rate_delays_only_korean_estimates(world):
     assert newest(world.conn, key("360750", "XKRX"), "weekly") == {"reason": "estimate_pending"}
     assert "results" in newest(world.conn, key("360750", "XKRX"), "monthly")
     world.fed.last = date(2026, 12, 18)
-    world.clock[0] += timedelta(hours=1)
+    world.clock[0] += timedelta(hours=3)
     world.run()
     assert newest(world.conn, key("360750", "XKRX"), "weekly")["window_end"] == "2026-12-18"
 
@@ -328,6 +328,99 @@ def test_shorter_history_from_the_same_provider_is_refused(world):
     world.run()
     row = series_rows(world.conn)[key("LEV2")]
     assert row["error"] == "history_shrunk" and min(load_series(world.conn, row).days) < date(2021, 12, 1)
+
+
+def with_kiwoom(world, calls):
+    kiwoom = KiwoomAdapter("k", {"app_key": "a", "secret_key": "b"}, clock=lambda: world.clock[0],
+                           transport=httpx.MockTransport(kiwoom_handler(world.full, calls)))
+    for spacing in kiwoom.state.spacing.values():
+        spacing.min_interval = 0
+    world.history.kiwoom = kiwoom
+
+
+def test_a_shorter_toss_history_never_replaces_the_fallback(world, built):
+    world.full = Market.__new__(Market)
+    world.full.bars = {k: dict(v) for k, v in built.bars.items()}
+    with_kiwoom(world, [])
+    world.run()
+    world.market.bars[key("LEV2")] = {d: f"{float(c) * 2:.6f}" for d, c in built.bars[key("LEV2")].items()
+                                      if d >= date(2026, 6, 1)}
+    for day in (23, 24):
+        for bars in (*world.full.bars.values(), *world.market.bars.values()):
+            bars[date(2026, 12, day - 1)] = bars[max(bars)]
+        for hour in (3, 4, 5):
+            world.clock[0] = datetime(2026, 12, day, hour, tzinfo=timezone.utc)
+            world.run()
+        row = series_rows(world.conn)[key("LEV2")]
+        stored = load_series(world.conn, row)
+        assert row["provider"] == "kiwoom" and row["failures"] == 0 and len(stored.days) > 1300
+        assert stored.days[-1] == date(2026, 12, day - 1)
+
+
+def test_an_answer_without_settled_bars_keeps_the_stored_history(world):
+    world.run()
+    before = newest(world.conn, key("LEV2"), "weekly")
+    world.market.bars[key("LEV2")] = {date(2026, 12, 23): "5"}
+    world.clock[0] += timedelta(days=1)
+    world.run()
+    row = series_rows(world.conn)[key("LEV2")]
+    assert row["error"] == "history_shrunk" and len(load_series(world.conn, row).days) > 1300
+    assert newest(world.conn, key("LEV2"), "weekly") == before
+
+
+def test_a_late_benchmark_postpones_the_new_window_for_a_day(world):
+    friday_night = datetime(2026, 12, 19, 6, 0, tzinfo=timezone.utc)
+    world.clock[0] = friday_night - timedelta(days=2)
+    world.fed.last = date(2026, 12, 11)
+    world.run()
+    world.broker.fail["XLK"] = 500, "internal-error"
+    world.clock[0] = friday_night
+    world.run()
+    found = newest(world.conn, key("LEV2"), "weekly")
+    assert found["window_end"] == "2026-12-11" and isinstance(found["results"]["XLK"], list)
+    world.clock[0] = friday_night + timedelta(days=1)
+    world.run()
+    found = newest(world.conn, key("LEV2"), "weekly")
+    assert found["window_end"] == "2026-12-18" and found["results"]["XLK"] == "benchmark_missing"
+
+
+def test_an_unknown_symbol_gets_a_reason(world):
+    world.held.add(key("GONE"))
+    for _ in range(3):
+        world.run()
+        world.clock[0] += timedelta(hours=1)
+    assert newest(world.conn, key("GONE"), "weekly")["reason"] == "no_price_history"
+
+
+def test_a_rate_limit_counts_only_for_the_series_that_met_it(world):
+    world.broker.fail["SPY"] = 429, "rate-limit-exceeded"
+    world.run()
+    rows = series_rows(world.conn)
+    assert world.broker.calls == ["SPY"] and [k.symbol for k, r in rows.items() if r["failures"]] == ["SPY"]
+
+
+def test_an_overdue_exchange_rate_release_is_reported_without_hammering(world):
+    world.fed.last = date(2026, 12, 4)
+    for _ in range(12):
+        world.run()
+        world.clock[0] += timedelta(hours=1)
+    assert world.fed.calls == 4
+    assert "h10_overdue" in world.conn.execute(
+        "SELECT message FROM alerts WHERE alert_key = 'risk:history' AND resolved_at IS NULL").fetchone()[0]
+
+
+def test_replica_picks_up_a_late_revision_of_the_previous_day(world):
+    replica = world.path / "replica"
+    replica.mkdir()
+    night = datetime(2026, 12, 21, 23, 59, tzinfo=timezone.utc)
+    nav = lambda value: {"*": {"nav": value, "status": "ok"}}
+    record_day(world.conn, night, nav("1"))
+    record_day(world.conn, night + timedelta(minutes=1), nav("3"))
+    publish_replica(world.path / "live" / "m.db", replica)
+    record_day(world.conn, night, nav("1.5"))
+    publish_replica(world.path / "live" / "m.db", replica, rebuild=False)
+    days = load_days(connect(replica / "monitor.db", readonly=True), "2026-12-01")
+    assert [a["*"]["nav"] for _, a in days] == ["1.5", "3"]
 
 
 def test_estimate_inputs_reproduce_the_result(world):

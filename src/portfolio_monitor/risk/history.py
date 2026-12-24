@@ -204,8 +204,8 @@ class PriceHistory:
 
     async def _refresh(self, provider: str, key: InstrumentKey, row: sqlite3.Row | None, last: date,
                        now: datetime) -> bool:
-        stored = load_series(self.conn, row) if row and row["provider"] == provider else None
-        if stored and stored.days:
+        stored = load_series(self.conn, row) if row and row["covered_through"] else None
+        if stored and stored.days and stored.provider == provider:
             bars, oldest, _ = await self._bars(provider, key, None, last)
             tail = {day: close for day, close in stored.closes.items() if day >= oldest}
             newest = stored.days[-1]
@@ -213,12 +213,13 @@ class PriceHistory:
                 return store(self.conn, key, provider, bars, covered_day(key.venue, last, bars, now), False, False,
                              now)
         bars, oldest, reached = await self._bars(provider, key, history_floor(now), last)
-        if stored and stored.days and bars and min(bars) > max(stored.days[0], history_floor(now)) + timedelta(days=7):
+        if stored and stored.days and (
+                not bars or min(bars) > max(stored.days[0], history_floor(now)) + timedelta(days=7)):
             raise ProviderError("history_shrunk")
         return store(self.conn, key, provider, bars, covered_day(key.venue, last, bars, now), reached, True, now)
 
     async def refresh(self, key: InstrumentKey, row: sqlite3.Row | None, now: datetime) -> bool:
-        last, failure = settled_day(key.venue, now), None
+        last, failure, limited = settled_day(key.venue, now), None, isinstance(self.down.get("toss"), RateLimitError)
         failures = (row["failures"] if row else 0) + 1
         for provider, adapter in (("toss", self.toss), ("kiwoom", self.kiwoom)):
             if adapter is None:
@@ -231,7 +232,8 @@ class PriceHistory:
             except ProviderError as exc:
                 failure = failure or exc
         code = failure.code if failure else "no_provider"
-        record_failure(self.conn, key, code, now)
+        if not limited:
+            record_failure(self.conn, key, code, now)
         raise failure or ProviderError(code)
 
     async def refresh_rates(self, now: datetime) -> bool:

@@ -2,7 +2,7 @@
 
 const RISK_REASON_KO = {
   estimate_pending: "추정 대기", estimate_expired: "추정치 기한 지남", insufficient_history: "상장 이력 부족",
-  missing_prices: "가격 자료 누락", missing_fx: "환율 자료 누락", benchmark_history: "현재 지수 기준 이력 부족",
+  missing_prices: "가격 자료 누락", no_price_history: "가격 이력 없음", missing_fx: "환율 자료 누락", benchmark_history: "현재 지수 기준 이력 부족",
   benchmark_missing: "벤치마크 자료 누락", no_variation: "변동 없음", unvalued: "평가액 없음", derivative: "파생상품 제외",
   crypto: "암호화폐 제외", fx: "외환 제외", unsupported_instrument: "지원하지 않는 상품",
 };
@@ -11,7 +11,8 @@ const RISK_CONVENTION_KO = {
   kr_krx_nxt_close_vendor_adjusted: "한국 종가(NXT 거래 종목은 20시까지 포함) · 제공사 조정수익률(ETF 분배금 조정, 주식 배당 제외)",
 };
 const RISK_PROVIDER_KO = { toss: "토스", kiwoom: "키움" };
-const RISK_ALIGNMENT_KO = { same_us_session: "미국 같은 날 종가", previous_us_session: "직전 미국장 종가·같은 날 연준 환율" };
+const RISK_ALIGNMENT_KO = { same_us_session: "미국 같은 날 종가", previous_us_session: "직전 미국장 종가·그날 연준 환율(미고시일은 직전 고시)" };
+const RISK_PAST_MS = 10 * 60 * 1000;
 const HORIZON_KO = { monthly: "5년 월간", weekly: "2년 주간" };
 const beta = (v) => (v === null || v === undefined ? "산출 불가" : Number(v).toFixed(2));
 const riskReason = (code) => RISK_REASON_KO[code] || code;
@@ -59,9 +60,11 @@ async function risk() {
 
 async function riskDetail() {
   const id = state.benchmark;
-  const [data, past] = await Promise.all([api(`/v1/risk/${id}?${riskQuery()}`),
-    api(`/v1/risk/${id}/history?days=366&${riskQuery()}`)]);
+  const pastPath = `/v1/risk/${id}/history?days=366&${riskQuery()}`;
+  const kept = state.riskPast && state.riskPast.path === pastPath && Date.now() - state.riskPast.at < RISK_PAST_MS;
+  const [data, past] = await Promise.all([api(`/v1/risk/${id}?${riskQuery()}`), kept ? state.riskPast.past : api(pastPath)]);
   if (id !== state.benchmark) return;
+  if (!kept) state.riskPast = { path: pastPath, at: Date.now(), past };
   const b = data.benchmark;
   const rate = data.usd_krw;
   $("risk-detail").hidden = false;

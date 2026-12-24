@@ -11,12 +11,15 @@ from portfolio_monitor.adapters.common import ProviderError
 from portfolio_monitor.models import InstrumentKey, dumps, iso, parse_iso
 from portfolio_monitor.risk.estimate import HORIZONS, VERSION, Series, benchmark_vectors, digest, estimate, \
     last_completed, load_benchmarks, sample
-from portfolio_monitor.risk.history import FX_KEY, NEW_YORK, PriceHistory, load_series, released_day, series_rows, \
-    settled_day
+from portfolio_monitor.risk.history import FALLBACK_AFTER, FX_KEY, NEW_YORK, SETTLED, PriceHistory, load_series, \
+    released_day, series_rows, settled_day
 from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.db import write_tx
 
 INTERVAL = timedelta(hours=1)
+RATE_INTERVAL = timedelta(hours=3)
+RATE_OVERDUE = timedelta(days=2)
+PROXY_GRACE = timedelta(days=1)
 VENUES = ("US", "XKRX")
 REFERENCES = {"US": InstrumentKey("stock", "US", "SPY"), "XKRX": InstrumentKey("stock", "XKRX", "069500")}
 log = logging.getLogger("portfolio_monitor.risk")
@@ -55,11 +58,14 @@ class RiskUpdater:
         rows, failed = series_rows(self.conn), []
         self.history.down = {}
         fx = rows.get(FX_KEY)
-        if self._due(fx, released_day(now), now):
+        if self._due(fx, released_day(now), now, RATE_INTERVAL):
             try:
                 await self.history.refresh_rates(now)
             except ProviderError as exc:
                 failed.append((FX_KEY, exc.code))
+        fx = series_rows(self.conn).get(FX_KEY)
+        if fx["covered_through"] and fx["covered_through"] < released_day(now - RATE_OVERDUE).isoformat():
+            failed.append((FX_KEY, "h10_overdue"))
         for key in dict.fromkeys([*REFERENCES.values(), *self.proxies.values(), *stocks]):
             if not self._due(rows.get(key), settled_day(key.venue, now), now):
                 continue
@@ -70,18 +76,19 @@ class RiskUpdater:
         return failed
 
     @staticmethod
-    def _due(row: sqlite3.Row | None, needed: date, now: datetime) -> bool:
+    def _due(row: sqlite3.Row | None, needed: date, now: datetime, interval: timedelta = INTERVAL / 2) -> bool:
         if row is None:
             return True
         return (row["covered_through"] is None or row["covered_through"] < needed.isoformat()) \
-            and now - parse_iso(row["attempted_at"]) >= INTERVAL / 2
+            and now - parse_iso(row["attempted_at"]) >= interval
 
     async def refresh_estimates(self, stocks: list[InstrumentKey], now: datetime) -> None:
         rows = series_rows(self.conn)
         ends = {h: last_completed(now.astimezone(NEW_YORK).date(), h) for h in HORIZONS}
         shared = tuple(sorted((k.symbol, r["changed_at"] or "") for k, r in rows.items()
                               if k == FX_KEY or k in REFERENCES.values() or k.symbol in self.proxies and k.venue == "US"))
-        waiting = [(key, h, stamp) for key in stocks if (row := rows.get(key)) is not None and row["covered_through"]
+        waiting = [(key, h, stamp) for key in stocks if (row := rows.get(key)) is not None
+                   and (row["covered_through"] or row["failures"] >= FALLBACK_AFTER)
                    for h, end in ends.items() if self.done.get((key, h)) != (stamp := (end, row["changed_at"], shared))]
         if not waiting:
             return
@@ -93,6 +100,10 @@ class RiskUpdater:
         vectors: dict[tuple, tuple[str, dict]] = {}
         for key, horizon, stamp in waiting:
             await asyncio.sleep(0)
+            if not rows[key]["covered_through"]:
+                self._record(key, horizon, ends[horizon], {"reason": "no_price_history", "available": 0})
+                self.done[key, horizon] = stamp
+                continue
             security = proxies.get(key.symbol) if key.venue == "US" else None
             security = security or load_series(self.conn, rows[key])
             if self._estimate(key, horizon, ends[horizon], security, references, proxies, fx, vectors, now):
@@ -103,6 +114,9 @@ class RiskUpdater:
         market = references.get(key.venue)
         us = references.get("US")
         if market is None or us is None or any(s.covered_through < end for s in (security, market, us)):
+            return False
+        late = len(proxies) < len(self.proxies) or any(s.covered_through < end for s in proxies.values())
+        if late and now - datetime.combine(end, SETTLED, NEW_YORK) < PROXY_GRACE:
             return False
         if key.venue != "US" and fx is None:
             return False
