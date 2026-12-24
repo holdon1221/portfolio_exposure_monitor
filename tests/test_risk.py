@@ -345,7 +345,7 @@ def test_a_shorter_toss_history_never_replaces_the_fallback(world, built):
     world.run()
     world.market.bars[key("LEV2")] = {d: f"{float(c) * 2:.6f}" for d, c in built.bars[key("LEV2")].items()
                                       if d >= date(2026, 6, 1)}
-    for day in (23, 24):
+    for day in (23, 24, 26):
         for bars in (*world.full.bars.values(), *world.market.bars.values()):
             bars[date(2026, 12, day - 1)] = bars[max(bars)]
         for hour in (3, 4, 5):
@@ -355,6 +355,52 @@ def test_a_shorter_toss_history_never_replaces_the_fallback(world, built):
         stored = load_series(world.conn, row)
         assert row["provider"] == "kiwoom" and row["failures"] == 0 and len(stored.days) > 1300
         assert stored.days[-1] == date(2026, 12, day - 1)
+
+
+@pytest.mark.parametrize("fallback, days", [(True, 1), (False, 8)])
+def test_a_reused_ticker_replaces_the_old_history(world, fallback, days):
+    world.run()
+    if fallback:
+        world.full = world.market
+        with_kiwoom(world, [])
+    old = world.market.bars[key("LEV2")]
+    world.market.bars[key("LEV2")] = {d: f"{float(c) * 3:.6f}" for d, c in old.items() if d >= date(2026, 11, 2)}
+    start = world.clock[0]
+    for hour in range(24, 24 * days + 28, 1 if fallback else 12):
+        world.clock[0] = start + timedelta(hours=hour)
+        world.run()
+        if hour == 24:
+            assert series_rows(world.conn)[key("LEV2")]["error"] == "history_shrunk"
+    row = series_rows(world.conn)[key("LEV2")]
+    assert load_series(world.conn, row).days[0] == date(2026, 11, 2)
+    assert newest(world.conn, key("LEV2"), "weekly")["reason"] == "insufficient_history"
+
+
+def test_a_lasting_rate_limit_moves_every_series_to_the_fallback(world):
+    world.full = world.market
+    with_kiwoom(world, [])
+    for symbol in {k.symbol for k in world.market.bars}:
+        world.broker.fail[symbol] = 429, "rate-limit-exceeded"
+    for run in range(3):
+        assert not any(r["provider"] == "kiwoom" for r in series_rows(world.conn).values())
+        world.run()
+        world.clock[0] += timedelta(hours=1)
+    rows = {k: r for k, r in series_rows(world.conn).items() if k.kind == "stock"}
+    assert len(rows) >= 33 and {r["provider"] for r in rows.values()} == {"kiwoom"}
+
+
+def test_a_series_on_the_fallback_asks_toss_once_a_week(world):
+    world.full = world.market
+    with_kiwoom(world, [])
+    world.broker.fail["LEV2"] = 404, "stock-not-found"
+    world.run()
+    asked = []
+    for day in range(22, 32):
+        world.clock[0] = datetime(2026, 12, day, 3, tzinfo=timezone.utc) + timedelta(days=1)
+        world.broker.calls.clear()
+        world.run()
+        asked += [day] * ("LEV2" in world.broker.calls)
+    assert asked == [25, 26]
 
 
 def test_an_answer_without_settled_bars_keeps_the_stored_history(world):
@@ -473,6 +519,9 @@ def test_kiwoom_replaces_toss_for_a_whole_series(world):
     stored = load_series(world.conn, series_rows(world.conn)[key("LEV2")])
     world.broker.fail.clear()
     world.clock[0] += timedelta(days=1)
+    world.run()
+    assert series_rows(world.conn)[key("LEV2")]["provider"] == "kiwoom"
+    world.clock[0] += timedelta(days=3)
     world.run()
     row = series_rows(world.conn)[key("LEV2")]
     assert row["provider"] == "toss" and set(load_series(world.conn, row).days) >= {d for d in stored.days if d > date(2021, 11, 1)}
