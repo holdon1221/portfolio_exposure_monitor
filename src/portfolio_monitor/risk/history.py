@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
 import httpx
 
-from portfolio_monitor.adapters.common import AuthError, ParseError, ProviderError, RateLimitError, ReadOnlyClient, num
+from portfolio_monitor.adapters.common import AuthError, ParseError, ProviderError, RateLimitError, ReadOnlyClient, Spacing, \
+    num, provider_code
 from portfolio_monitor.adapters.kiwoom import KiwoomAdapter
+from portfolio_monitor.adapters.okx import ORIGINS as OKX_ORIGINS, RATE_LIMIT_CODES
 from portfolio_monitor.adapters.toss import CANDLES, TossAdapter
 from portfolio_monitor.models import InstrumentKey, iso
 from portfolio_monitor.risk.estimate import Series
@@ -21,9 +23,10 @@ H10_ROW = re.compile(r"<th[^>]*>\s*(\d{1,2})-([A-Z]{3})-(\d{2})\s*</th>\s*<td[^>
 MONTHS = {m: i for i, m in enumerate("JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split(), 1)}
 MAX_BODY = 8 * 1024 * 1024
 SEOUL, NEW_YORK = ZoneInfo("Asia/Seoul"), ZoneInfo("America/New_York")
-ZONES = {"US": NEW_YORK, "XKRX": SEOUL}
+ZONES = {"US": NEW_YORK, "XKRX": SEOUL, "OKX": timezone.utc}
 CURRENCY = {"US": "USD", "XKRX": "KRW"}
 SETTLED = time(20, 30)
+DAY_CLOSED = time(0, 10)
 RELEASED = time(17, 0)
 PUBLISH_GRACE = timedelta(hours=12)
 PAGE = 200
@@ -32,19 +35,31 @@ FALLBACK_AFTER = 3
 SAME_START = timedelta(days=7)
 SHRUNK_FOR = timedelta(days=7)
 FX_KEY = InstrumentKey("fx", "H10", "USDKRW")
+BTC_USD, BTC_USDT = InstrumentKey("fx", "OKX", "BTC-USD"), InstrumentKey("fx", "OKX", "BTC-USDT")
+OKX_INDEX = "/api/v5/market/history-index-candles"
+OKX_MARK = "/api/v5/market/history-mark-price-candles"
+OKX_SPOT = "/api/v5/market/history-candles"
+OKX_UNKNOWN = "okx_51001"
+OKX_PAGE = 100
+OKX_MAX_PAGES = 30
 CONVENTIONS = {("toss", "US"): "us_close_split_adjusted", ("kiwoom", "US"): "us_close_split_adjusted",
                ("toss", "XKRX"): "kr_krx_nxt_close_vendor_adjusted",
-               ("kiwoom", "XKRX"): "kr_krx_nxt_close_vendor_adjusted", ("fed_h10", "H10"): "fed_h10_noon_rate"}
+               ("kiwoom", "XKRX"): "kr_krx_nxt_close_vendor_adjusted", ("fed_h10", "H10"): "fed_h10_noon_rate",
+               ("okx", "OKX"): "okx_utc_day_close"}
+
+
+def closing(venue: str) -> time:
+    return DAY_CLOSED if venue == "OKX" else SETTLED
 
 
 def settled_day(venue: str, now: datetime) -> date:
     local = now.astimezone(ZONES[venue])
-    day = local.date() if local.time() >= SETTLED else local.date() - timedelta(days=1)
-    return day - timedelta(days=max(0, day.weekday() - 4))
+    day = local.date() if local.time() >= closing(venue) else local.date() - timedelta(days=1)
+    return day if venue == "OKX" else day - timedelta(days=max(0, day.weekday() - 4))
 
 
 def covered_day(venue: str, last: date, bars: dict[date, str], now: datetime) -> date:
-    settled = datetime.combine(last, SETTLED, ZONES[venue])
+    settled = datetime.combine(last, closing(venue), ZONES[venue])
     return last if last in bars or not bars or now - settled >= PUBLISH_GRACE else max(bars)
 
 
@@ -106,6 +121,56 @@ async def kiwoom_bars(adapter: KiwoomAdapter, key: InstrumentKey, floor: date | 
     if not rows:
         raise ProviderError("no_history")
     return bars, min(day for day, _, _ in rows), reached
+
+
+class OkxCandles:
+    def __init__(self, transport: httpx.AsyncBaseTransport | None = None):
+        self.http = ReadOnlyClient(OKX_ORIGINS[0], {("GET", p, None) for p in (OKX_INDEX, OKX_MARK, OKX_SPOT)},
+                                   OKX_ORIGINS, transport=transport)
+        self.spacing = Spacing(0.25)
+
+    async def _page(self, path: str, params: dict) -> list:
+        await self.spacing.wait()
+        try:
+            body = (await self.http.request("GET", path, params=params)).json()
+        except ValueError:
+            raise ParseError("invalid_json") from None
+        if not isinstance(body, dict):
+            raise ParseError("candles_shape")
+        if str(body.get("code")) != "0":
+            code = provider_code("okx", body.get("code"))
+            raise (RateLimitError if str(body.get("code")) in RATE_LIMIT_CODES else ProviderError)(code)
+        rows = body.get("data")
+        if not isinstance(rows, list) or not all(isinstance(r, list) and len(r) >= 6 for r in rows):
+            raise ParseError("candles_shape")
+        return rows
+
+    async def bars(self, key: InstrumentKey, floor: date | None) -> tuple[dict[date, str], date, bool]:
+        path = OKX_INDEX if key == BTC_USD else OKX_MARK if key.symbol.endswith("-SWAP") else OKX_SPOT
+        params = {"instId": key.symbol, "bar": "1Dutc", "limit": str(OKX_PAGE)}
+        bars, oldest = {}, None
+        for _ in range(OKX_MAX_PAGES):
+            rows = await self._page(path, params)
+            for row in rows:
+                if not str(row[0]).isdigit() or int(row[0]) % 86_400_000:
+                    raise ParseError("bad_time")
+                day = datetime.fromtimestamp(int(row[0]) / 1000, timezone.utc).date() + timedelta(days=1)
+                if oldest is not None and day >= oldest:
+                    raise ParseError("bad_cursor")
+                oldest = day
+                if str(row[-1]) == "1" and (path != OKX_SPOT or num(row[5], "volume") > 0):
+                    bars[day] = _close(row[4])
+            if len(rows) < OKX_PAGE or floor is None or oldest <= floor:
+                break
+            params["after"] = str(rows[-1][0])
+        else:
+            raise ParseError("too_many_pages")
+        if oldest is None:
+            raise ProviderError("no_history")
+        return bars, oldest, len(rows) < OKX_PAGE
+
+    async def aclose(self) -> None:
+        await self.http.aclose()
 
 
 class FedRates:
@@ -185,8 +250,8 @@ def store(conn: sqlite3.Connection, key: InstrumentKey, provider: str, bars: dic
 
 class PriceHistory:
     def __init__(self, conn: sqlite3.Connection, toss: TossAdapter | None, kiwoom: KiwoomAdapter | None,
-                 fed: FedRates):
-        self.conn, self.toss, self.kiwoom, self.fed = conn, toss, kiwoom, fed
+                 fed: FedRates, okx: OkxCandles):
+        self.conn, self.toss, self.kiwoom, self.fed, self.okx = conn, toss, kiwoom, fed, okx
         self.down: dict[str, ProviderError] = {}
         self.limited_runs = 0
         self.shrunk: dict[InstrumentKey, dict[str, tuple[date, datetime]]] = {}
@@ -208,12 +273,17 @@ class PriceHistory:
         if provider in self.down:
             raise self.down[provider]
         try:
-            if provider == "toss":
+            if provider == "okx":
+                bars, oldest, reached = await self.okx.bars(key, floor)
+            elif provider == "toss":
                 bars, oldest, reached = await toss_bars(self.toss, key, floor)
             else:
                 bars, oldest, reached = await kiwoom_bars(self.kiwoom, key, floor, last)
         except httpx.HTTPError as exc:
-            raise ProviderError(f"transport_{type(exc).__name__}") from None
+            failure = ProviderError(f"transport_{type(exc).__name__}")
+            if provider == "okx":
+                self.down[provider] = failure
+            raise failure from None
         except (AuthError, RateLimitError) as exc:
             self.down[provider] = exc
             raise
@@ -242,6 +312,8 @@ class PriceHistory:
         order = [("toss", self.toss), ("kiwoom", self.kiwoom)]
         if row and row["provider"] == "kiwoom" and last.weekday() != 4:
             order.reverse()
+        if key.venue == "OKX":
+            order = [("okx", self.okx)]
         for provider, adapter in order:
             if adapter is None:
                 continue

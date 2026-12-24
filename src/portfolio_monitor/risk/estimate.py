@@ -10,7 +10,7 @@ from pathlib import Path
 
 from portfolio_monitor.models import dumps
 
-VERSION = "risk-2026.2"
+VERSION = "risk-2026.3"
 PERIODS = {"monthly": 12, "weekly": 52}
 GROUPS = ("market", "sector", "industry")
 MAX_GAP = timedelta(days=7)
@@ -70,6 +70,11 @@ def usd_returns(found: dict) -> list[float]:
     closes = [float(c) for c in found["closes"]]
     if "rates" in found:
         closes = [c / float(r) for c, r in zip(closes, found["rates"])]
+    if "usdt" in found:
+        usd = [float(index) / float(spot) for index, spot in found["usdt"]]
+        if found.get("contract"):
+            return [move * b / a for move, a, b in zip(returns(closes), usd, usd[1:])]
+        closes = [c * u for c, u in zip(closes, usd)]
     return returns(closes)
 
 
@@ -123,15 +128,34 @@ def sample(security: Series, venue: str, clock: list[tuple[date, date]], fx: Ser
                 "available": max(sum(d is not None for d in days) - 1, 0)}
     found = {"days": days, "closes": [security.closes[d] for d in days],
              "early": sum(d != p for p, d in zip(points, days))}
-    if venue == "US":
-        return found
+    return found if venue == "US" else with_rates(found, clock, fx)
+
+
+def with_rates(found: dict, clock: list[tuple[date, date]], fx: Series | None) -> dict:
     us = [day for _, day in clock]
-    if fx is None or fx.covered_through is None or fx.covered_through < us[-1]:
-        return {"reason": "missing_fx", "available": 0}
-    rated = observed(fx.days, us)
+    rated = observed(fx.days, us) if fx and fx.covered_through and fx.covered_through >= us[-1] else [None]
     if None in rated:
         return {"reason": "missing_fx", "available": 0}
     return found | {"rate_days": rated, "rates": [fx.closes[d] for d in rated]}
+
+
+def sample_won(clock: list[tuple[date, date]], fx: Series | None) -> dict:
+    return with_rates({"days": [cutoff for cutoff, _ in clock], "closes": ["1"] * len(clock), "early": 0}, clock, fx)
+
+
+def sample_crypto(price: Series | None, index: Series, spot: Series, clock: list[tuple[date, date]],
+                  contract: bool) -> dict:
+    days = [cutoff for cutoff, _ in clock]
+    if any(d not in s.closes for s in (index, spot) for d in days):
+        return {"reason": "missing_usd_rate", "available": 0}
+    if price is not None and (absent := [d for d in days if d not in price.closes]):
+        first = price.days[0] if price.days else days[-1]
+        young = price.start_reached and absent[-1] < first
+        return {"reason": "insufficient_history" if young else "missing_prices",
+                "available": max(len(days) - len(absent) - 1, 0)}
+    closes = ["1"] * len(days) if price is None else [price.closes[d] for d in days]
+    return {"days": days, "closes": closes, "early": 0, "usdt": [[index.closes[d], spot.closes[d]] for d in days]} \
+        | ({"contract": True} if contract else {})
 
 
 def estimate(found: dict, vectors: dict) -> dict[str, list | str]:

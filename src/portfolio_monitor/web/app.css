@@ -60,6 +60,7 @@ ul.bars .num { text-align: right; }
 
 h2.section { margin-top: 18px; }
 .link.sort { color: inherit; white-space: nowrap; }
+#risk-table td:first-child { min-width: 118px; }
 #risk-detail { scroll-margin-top: 90px; }
 .filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 #exposure-path { margin: 6px 0; }
