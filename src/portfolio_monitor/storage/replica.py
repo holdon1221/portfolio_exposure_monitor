@@ -65,7 +65,7 @@ def _update(conn: sqlite3.Connection) -> None:
     last_snapshot = conn.execute("SELECT COALESCE(MAX(snapshot_id), 0) FROM main.portfolio_snapshots").fetchone()[0]
     _append(conn)
     _refresh_history(conn, last_snapshot)
-    last_day = (conn.execute(f"SELECT COALESCE(MAX(day), '') FROM main.{RISK_DAYS}").fetchone()[0],)
+    last_day = (conn.execute(f"SELECT COALESCE(date(MAX(day), '-1 day'), '') FROM main.{RISK_DAYS}").fetchone()[0],)
     conn.execute(f"DELETE FROM main.{RISK_DAYS} WHERE day >= ?", last_day)
     _copy(conn, RISK_DAYS, "WHERE day >= ?", last_day)
     for table in MIRRORED:
