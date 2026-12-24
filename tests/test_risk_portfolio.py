@@ -252,7 +252,7 @@ def test_equity_only_figures_equal_the_previous_version(tmp_path):
         seen.append(summarize(rows, accounts["a"], modeled_volatility(accounts, "a", estimates, NOW)))
         if version != VERSION:
             assert {r["symbol"]: r["reason"] for r in rows} == {"A": None, "B": None, "BTC": "crypto"}
-            assert seen[0]["complete"] and show(conn, accounts)["reason"] == "estimate_pending"
+            assert not seen[0]["complete"] and show(conn, accounts)["reason"] == "estimate_pending"
     for name in ("beta", "exposure", "r2", "benchmark_volatility_pct", "volatility_exposure_pct"):
         assert seen[0][name] == seen[1][name]
     assert not seen[1]["complete"]
@@ -494,3 +494,49 @@ def test_unreadable_recorded_positions_do_not_stop_the_market_refresh(world):
 
     asyncio.run(scenario())
     assert "results" in newest(world.conn, WON, "weekly")
+
+
+FUND = InstrumentKey("stock", "KRFUND", "F1")
+
+
+def both(world, payload, horizon="weekly"):
+    accounts = accounts_of(a=payload)
+    estimates = Estimates(world.conn, horizon, {e.key for e in entries(accounts, "*")})
+    beta = summarize(contributions(accounts, "*", BY_ID["SP500"], estimates, NOW), accounts["*"],
+                     modeled_volatility(accounts, "*", estimates, NOW))
+    return beta, show(world.conn, accounts, horizon)
+
+
+@pytest.mark.parametrize("horizon", HORIZONS)
+@pytest.mark.parametrize("positions, nav, cash, contracts, reason", [
+    ([(FUND, D(990))], 1000, [(DOLLARS, D(10))], [], "unsupported_instrument"),
+    ([(FUND, D(1000))], 1000, [], [], "unsupported_instrument"),
+    ([(FUND, None)], 10, [(DOLLARS, D(10))], [], "unsupported_instrument"),
+    ([], 10, [(DOLLARS, D(10))], [(SWAP, D(400), "inverse_contract")], "inverse_contract"),
+    ([(FUND, D(500)), (key("YOUNG"), D(490))], 1000, [(DOLLARS, D(10))], [], "no_estimate"),
+    ([], 1000, [(DOLLARS, D(10))], [], "no_estimate"),
+    ([(key("YOUNG"), D(990))], 1000, [(DOLLARS, D(10))], [(SWAP, D(500), None), (SWAP, D(-500), None)], "insufficient_history"),
+])
+def test_unavailable_risk_is_never_a_zero(world, horizon, positions, nav, cash, contracts, reason):
+    world.held |= {SWAP}
+    world.run()
+    beta, view = both(world, account_payload(positions, D(nav), "ok", cash, contracts), horizon)
+    assert beta["beta"] is None and beta["exposure"] is None and beta["volatility_exposure_pct"] is None
+    assert beta["reason"] == reason and not beta["complete"]
+    assert view["volatility_pct"] is None and view["reason"] == "no_estimate" and not view["coverage"]["complete"]
+
+
+@pytest.mark.parametrize("contracts", [[], [(SWAP, D(5), None), (SWAP, D(-5), None)]])
+def test_an_estimated_zero_stays_a_zero(world, contracts):
+    world.held |= {SWAP}
+    world.run()
+    beta, view = both(world, account_payload([], D(100), "ok", [(DOLLARS, D(100)), (WON, D(0))], contracts))
+    assert beta["beta"] == 0 and beta["complete"] and beta["reason"] is None
+    assert view["volatility_pct"] == 0 and view["reason"] == "no_variation" and view["coverage"]["complete"]
+
+
+def test_an_unsupported_asset_beside_an_estimate_makes_the_beta_partial(world):
+    world.run()
+    beta, view = both(world, account_payload([(FUND, D(500)), (coin("BTC"), D(500))], D(1000), "ok"))
+    assert beta["beta"] and not beta["complete"] and beta["coverage_pct"] == 100 and beta["nav_coverage_pct"] == 50
+    assert view["volatility_pct"] > 0 and not view["coverage"]["complete"]
