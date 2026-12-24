@@ -119,7 +119,7 @@ class Collector:
         self.dart = dart
         self.dart_task: asyncio.Task | None = None
         self.etf_index = etf_index
-        self.index_names: dict[str, str] = {}
+        self.index_names: dict[str, tuple[str, str]] = {}
         self.index_names_failed_at: datetime | None = None
         self.dart_failed_at: datetime | None = None
         self.dart_at: dict[InstrumentKey, datetime] = {}

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -28,6 +29,7 @@ MAX_AGE = timedelta(days=14)
 PAGE = 1000
 MAX_PAGES = 5
 MIN_INTERVAL = 0.5
+TOTAL_TIMEOUT = 180
 
 
 def _redact(record: logging.LogRecord) -> bool:
@@ -69,7 +71,7 @@ def parse_page(body: bytes) -> tuple[int, list[dict]]:
         _check(data["header"]["resultCode"])
         total, items = int(data["body"]["totalCount"]), data["body"]["items"]
         items = items["item"] if items else []
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
         raise ParseError("etf_index_shape") from None
     if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
         raise ParseError("etf_index_shape")
@@ -91,24 +93,32 @@ class EtfIndexClient:
         except httpx.HTTPError as exc:
             raise ProviderError(f"transport_{type(exc).__name__}") from None
 
-    async def index_names(self, now: datetime) -> dict[str, str]:
+    async def index_names(self, now: datetime) -> dict[str, tuple[str, str]]:
+        try:
+            async with asyncio.timeout(TOTAL_TIMEOUT):
+                return await self._read(now)
+        except TimeoutError:
+            raise ProviderError("etf_index_timeout") from None
+
+    async def _read(self, now: datetime) -> dict[str, tuple[str, str]]:
         _, newest = await self._page(numOfRows=1, pageNo=1, beginBasDt=f"{now - MAX_AGE:%Y%m%d}")
         day = newest[0].get("basDt") if newest else None
-        if not isinstance(day, str) or not DATE_RE.fullmatch(day):
+        if not isinstance(day, str) or not DATE_RE.fullmatch(day) \
+                or not f"{now - MAX_AGE:%Y%m%d}" <= day <= f"{now + timedelta(days=1):%Y%m%d}":
             raise ParseError("etf_index_date")
-        found: dict[str, str] = {}
-        total, seen = 1, 0
+        found: dict[str, tuple[str, str]] = {}
+        total, seen = 1, set()
         for page in range(1, MAX_PAGES + 1):
             total, items = await self._page(numOfRows=PAGE, pageNo=page, basDt=day)
-            seen += len(items)
             for item in items:
-                symbol, name = item.get("srtnCd"), item.get("bssIdxIdxNm")
+                symbol, texts = item.get("srtnCd"), (item.get("itmsNm"), item.get("bssIdxIdxNm"))
+                seen.add(str(symbol))
                 if item.get("basDt") == day and isinstance(symbol, str) and SYMBOL_RE.fullmatch(symbol) \
-                        and isinstance(name, str) and 0 < len(name.strip()) <= MAX_NAME and name.isprintable():
-                    found[symbol] = " ".join(name.split())
-            if not items or seen >= total:
+                        and all(isinstance(t, str) and 0 < len(t.strip()) <= MAX_NAME and t.isprintable() for t in texts):
+                    found[symbol] = tuple(" ".join(t.split()) for t in texts)
+            if not items or len(seen) >= total:
                 break
-        if seen < total or len(found) < MIN_LISTED:
+        if len(seen) < total or len(found) < MIN_LISTED:
             raise ParseError("etf_index_short")
         return found
 

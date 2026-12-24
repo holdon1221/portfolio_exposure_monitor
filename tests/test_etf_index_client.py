@@ -2,11 +2,13 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timezone
+from pathlib import Path
 
 import httpx
 import pytest
 
 from portfolio_monitor.adapters.common import AuthError, ParseError, ProviderError, RateLimitError
+from portfolio_monitor.adapters.egress_connect import DEFAULT_HOSTS
 from portfolio_monitor.config import ConfigError
 from portfolio_monitor.market import etf_index
 from portfolio_monitor.market.etf_index import KEY_FILE, EtfIndexClient, load_key
@@ -57,20 +59,27 @@ ROWS = [item(f"{n:06d}") for n in range(1200)]
 def test_every_page_of_the_newest_day_is_read_with_the_decoded_key():
     seen = []
     found = names(server([item("0000D0", " SYN  지수(TR) "), *ROWS], seen))
-    assert len(found) == 1201 and found["0000D0"] == "SYN 지수(TR)"
+    assert len(found) == 1201 and found["0000D0"] == ("SYN", "SYN 지수(TR)")
     assert [(q.get("basDt"), q["pageNo"]) for q in seen] == [(None, "1"), ("20261223", "1"), ("20261223", "2")]
     assert seen[0]["beginBasDt"] == "20261210" and all(q["serviceKey"] == KEY for q in seen)
 
 
 def test_unusable_rows_are_skipped():
     bad = [item("12345"), item("900001", ""), item("900002", "x" * 101), item("900003", None), item("900004", "a\nb"),
-           item("900005", day="20261222"), item(5)]
+           item("900005", day="20261222"), item(5),
+           item("900006") | {"itmsNm": None}]
     assert set(names(server(ROWS + bad))) == {r["srtnCd"] for r in ROWS}
 
 
 @pytest.mark.parametrize("handler, error, code", [
     (server(ROWS[:999]), ParseError, "etf_index_short"), (server(ROWS, total=9000), ParseError, "etf_index_short"),
     (server([]), ParseError, "etf_index_date"),
+    (server([item(r["srtnCd"], day="20200102") for r in ROWS]), ParseError, "etf_index_date"),
+    (server([item(r["srtnCd"], day="20990102") for r in ROWS]), ParseError, "etf_index_date"),
+    (server(ROWS[:1000] + ROWS[:200]), ParseError, "etf_index_short"),
+    (lambda r: httpx.Response(200, text="[" * 100000), ParseError, "etf_index_shape"),
+    (lambda r: httpx.Response(200, text=json.dumps(page([], 0)).replace('"totalCount": 0', '"totalCount": Infinity')),
+     ParseError, "etf_index_shape"),
     (lambda r: httpx.Response(200, json=page([], 0, "22")), RateLimitError, "data_go_kr_22"),
     (lambda r: httpx.Response(200, json={"OpenAPI_ServiceResponse": {"cmmMsgHeader": {"returnReasonCode": "30"}}}),
      AuthError, "data_go_kr_30"),
@@ -95,6 +104,22 @@ def test_key_never_reaches_logs_or_errors(caplog):
         logging.getLogger("httpx").info("GET %s", f"https://x/?serviceKey={KEY}&a=1")
     shown = json.dumps([r.getMessage() for r in caplog.records if r.name == "httpx"]) + str(caught.value)
     assert "a1+/" not in shown and "a1%2B" not in shown and "[redacted]" in shown
+
+
+def test_a_trickling_answer_is_cut_off(monkeypatch):
+    monkeypatch.setattr(etf_index, "TOTAL_TIMEOUT", 0.05)
+
+    async def slow(request):
+        await asyncio.sleep(5)
+    with pytest.raises(ProviderError) as caught:
+        names(slow)
+    assert caught.value.code == "etf_index_timeout"
+
+
+def test_the_host_and_the_key_file_are_known_to_the_deployment():
+    assert etf_index.ORIGIN.removeprefix("https://") in DEFAULT_HOSTS
+    setup = Path(__file__).parents[1] / "deploy/container/setup.sh"
+    assert KEY_FILE in setup.read_text().split('FILES="')[1].split('"')[0].split()
 
 
 def test_key_file_is_optional_and_must_be_private(tmp_path):

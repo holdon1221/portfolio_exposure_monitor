@@ -113,7 +113,7 @@ WORDS = {
     "exchange": "ICE",
     "theme": THEMES, "equity": EQUITY_WORDS,
 }
-FOREIGN = re.compile("|".join(["한·중", *(re.escape(w) for code, words in COUNTRIES.items() if code != "KR"
+FOREIGN = re.compile("|".join(["한·중", r"\bU\.?S\b", *(re.escape(w) for code, words in COUNTRIES.items() if code != "KR"
                                           for w in words.split("|"))]))
 LITERALS: dict[str, tuple[str, object]] = {w: (kind, None) for kind, words in WORDS.items() for w in words.split("|")}
 for _path, _words in SECTORS.items():
