@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
-from portfolio_monitor.classification.etf_indexes import DOMESTIC, index_family, index_sizes, subject
+from portfolio_monitor.classification.etf_indexes import DOMESTIC, index_family, index_sizes, index_terms, subject
 from portfolio_monitor.exposure.lookthrough import CASH_EQUIVALENT, COMMODITIES, EQUITY, FIXED_INCOME, FX, INDEX, \
     MULTI_ASSET
 
@@ -287,32 +287,50 @@ def _etn(name: str, multiple: Decimal) -> str | None:
     return f"{name[:found.start()]} {word}{name[found.end():]}"
 
 
-def _contradicts(core: str, levels: tuple[str, ...], tracked: str) -> bool:
-    sizes, stated = index_sizes(core), index_sizes(tracked)
+def _contradicts(core: str, facts: NameFacts | None, tracked: str, index: str) -> bool:
+    for read in (index_sizes, index_terms):
+        named, stated = read(core), read(tracked)
+        if named and stated and not named & stated:
+            return True
+    held = [words for label, words in COMMODITY_KINDS.items() if label in tracked]
+    if held and not any(word in core for words in held for word in words.split("|")):
+        return True
+    company = re.match(r"(.+?)(?:선물)?단일종목", core)
+    if company and company[1] not in tracked:
+        return True
+    if facts is None:
+        return False
     kind, path = LITERALS.get(subject(tracked), (None, None))
-    return bool(sizes and stated and not sizes & stated) or bool(kind == "sector" and levels and path != levels)
+    if facts.asset_class in (FIXED_INCOME, COMMODITIES, FX) and (index in INDEXES or kind == "sector"):
+        return True
+    return kind == "sector" and path != facts.levels \
+        or index.startswith(DOMESTIC) and facts.country not in (None, "KR")
 
 
-def _with_index(facts: NameFacts, core: str, tracked: str) -> NameFacts:
-    if facts.index or "액티브" in core or _contradicts(core, facts.levels, tracked):
-        return facts
+def tracked_index(name: str, multiple: Decimal, tracked: str | None, facts: NameFacts | None = None) -> str | None:
+    core = name.partition(" ")[2].strip()
+    if not tracked or "액티브" in core or not _agrees(core, multiple):
+        return None
     index = index_family(tracked, core, tuple(INDEXES))
-    return replace(facts, index=index, country=facts.country or ("KR" if index.startswith(DOMESTIC) else None))
+    return None if _contradicts(core, facts, tracked, index) else index
 
 
 def classify_name(name: str, multiple: Decimal, tracked: str | None = None,
                   tax_exempt: bool = False) -> NameFacts | None:
-    facts = _classify(name, multiple, tracked, tax_exempt)
-    return _with_index(facts, name.partition(" ")[2].strip(), tracked) if facts and tracked else facts
+    return _indexed(_classify(name, multiple, tracked, tax_exempt), name, multiple, tracked)
+
+
+def _indexed(facts: NameFacts | None, name: str, multiple: Decimal, tracked: str | None) -> NameFacts | None:
+    if facts is None or facts.index or (index := tracked_index(name, multiple, tracked, facts)) is None:
+        return facts
+    return replace(facts, index=index, country=facts.country or ("KR" if index.startswith(DOMESTIC) else None))
 
 
 def registered_type(name: str, multiple: Decimal, tracked: str | None, asset_class: str,
                     country: str | None) -> NameFacts | None:
-    core = name.partition(" ")[2].strip()
-    if not _agrees(core, multiple):
+    if not _agrees(name.partition(" ")[2].strip(), multiple):
         return None
-    facts = NameFacts(asset_class, country=country)
-    return _with_index(facts, core, tracked) if tracked else facts
+    return _indexed(NameFacts(asset_class, country=country), name, multiple, tracked)
 
 
 def _classify(name: str, multiple: Decimal, tracked: str | None, tax_exempt: bool) -> NameFacts | None:

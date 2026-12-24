@@ -21,15 +21,16 @@ TYPE_FIELDS = {"asset_class", "filing"}
 CLASSES = frozenset({EQUITY, FIXED_INCOME, MULTI_ASSET})
 VARIANT = re.compile(r"\((?:총수익(?:지수)?|시장가격|원화환산|TR|PR|ER|NTR|KRW|USD|H|(?:Net )?Total Return|Price Return)\)", re.I)
 ENDING = re.compile(r"\s*(?:지수|인덱스|\bIndex)$", re.I)
-RETURNS = re.compile(r"\s*(?:(?:Net )?Total|Price) Return$", re.I)
+RETURNS = re.compile(r"\s*(?:(?:(?:Net )?Total|Price|Excess) Return|\bN?TR|\bPR|\bER)$", re.I)
 SELECT_SECTOR = re.compile(r"(?:S&P )?(?:(?P<a>.+) Select Sector|Select Sector (?P<b>.+))", re.I)
 FAMILIES = {
     "KOSPI": "종합(KOSPI)", "KOSDAQ": "종합(KOSDAQ)", "KOSDAQ Global": "코스닥글로벌", "Korea Value-up": "코리아밸류업",
     "Hang Seng China Enterprises": "HSCEI(Hang Seng China Enterprise Index)|HSCEI", "Nifty 50": "CNX NIFTY",
+    "NASDAQ 100": "NASDAQ-100",
     "3-Year KTB Futures": "국채선물지수(F-KTB)|국채선물(F-KTB)",
     "10-Year KTB Futures": "10년국채선물|10년국채선물지수(F-LKTB)|국채10년선물지수(F-LKTB Index)",
 }
-MARKETS = {"200": "KOSPI 200", "코스피": "KOSPI"}
+MARKETS = {"200": "KOSPI 200", "코스피200": "KOSPI 200", "코스피 200": "KOSPI 200", "코스피": "KOSPI"}
 DOMESTIC = ("KRX", "KOSPI", "KOSDAQ", "KTB", "3-Year KTB", "10-Year KTB")
 
 
@@ -67,6 +68,10 @@ def index_family(name: str, core: str, broad: tuple[str, ...]) -> str:
 
 def index_sizes(text: str) -> set[str]:
     return set(re.findall(r"(?<![\d.~-])\d{2,3}(?![\d~-])", re.sub(r"TOP\s?\d+|\d+\s?(?:년|개월)", " ", text, flags=re.I)))
+
+
+def index_terms(text: str) -> set[str]:
+    return set(re.findall(r"(?<![\d~])(\d{1,2})년", text))
 
 
 def subject(name: str) -> str:
