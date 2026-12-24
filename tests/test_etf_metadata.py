@@ -266,7 +266,7 @@ def test_inverse_bond_futures_etf_from_broker_responses_to_api_and_labels(env):
     evidence = json.loads(listing_row(conn, INVERSE, clock())["evidence"])
     assert evidence == {"listing": "ETF", "name": "SYN 국채선물5년인버스", "multiple": "-1", "basis": "provider",
                         "country": "KR", "maturity": "intermediate", "issuer": "government",
-                        "tracked_index": "SYN KTB"}
+                        "tracked_index": "SYN KTB", "index": "SYN KTB"}
     clock.now = M + timedelta(seconds=50)
     assert collector.snapshot(M, "timely", clock.now)
     stored = repo.unpack(conn.execute("SELECT inputs FROM portfolio_snapshots").fetchone()[0])
