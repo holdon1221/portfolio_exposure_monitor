@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timezone
 from decimal import Decimal as D
 
@@ -45,6 +46,70 @@ TAIL = 'document = "https://example.com/a.pdf"\ndate = "2026-12-01"\n'
 ])
 def test_index_names_map_to_one_family(name, core, family):
     assert index_family(name, core, tuple(INDEXES)) == family
+
+
+@pytest.mark.parametrize("name, core, family", [
+    ("코스닥 150", "코스닥150", "KOSDAQ 150"), ("F-코스닥150 지수", "코스닥150선물인버스", "KOSDAQ 150"),
+    ("코스닥 150 헬스케어", "코스닥150바이오테크", "KOSDAQ 150 헬스케어"), ("코스피 TR", "코스피TR", "KOSPI"),
+    ("코스피 200 선물지수", "200선물인버스2X", "KOSPI 200"), ("국채선물지수", "국채선물3년", "3-Year KTB Futures"),
+    ("S&P GSCI GOLD Index Excess Return", "x", "S&P GSCI Gold"), ("S&P GSCI Crude Oil Index ER", "x", "S&P GSCI Crude Oil"),
+    ("S&P500 Yen Hedged Index(PR)", "x", "S&P 500 Yen Hedged"), ("Hang Seng China H", "x", "Hang Seng China Enterprises"),
+    ("DowJones U.S. Dividend 100 7% Premium Covered Call Index", "x",
+     "Dow Jones U.S. Dividend 100 7% Premium Covered Call"),
+    ("Dow Jones U.S Select Dividend Index(시장가격지수)", "x", "Dow Jones U.S. Select Dividend"),
+    ("KRX-Akros 고배당주 20 지수", "x", "KRX-Akros 고배당주 20"), ("PHLX Semiconductor Sector Index", "x",
+                                                           "Philadelphia Semiconductor"),
+    ("X 지수 (Price Return, CNH)", "x", "X"),
+])
+def test_official_spellings_map_to_the_same_family(name, core, family):
+    assert index_family(name, core, tuple(INDEXES)) == family
+
+
+@pytest.mark.parametrize("name, tracked, country", [
+    ("SYN 한중반도체(합성)", "KRX CSI 한·중 반도체지수", None), ("SYN 삼성전자SK하이닉스미국채혼합50", "KRX 삼성전자 SK하이닉스 미국채 혼합지수", None),
+    ("SYN 수수께끼TOP10", "KRX 수수께끼 TOP10", "KR"), ("SYN 수수께끼", "KRX US Tech", None),
+])
+def test_a_domestic_index_name_with_foreign_assets_states_no_country(name, tracked, country):
+    facts = registered_type(name, D(1), tracked, "Equity", None)
+    assert facts.index is not None and facts.country == country
+
+
+def test_a_term_with_a_plus_is_open_ended():
+    assert classify_name("SYN 미국30년국채(합성)", D(1), "X 미국 국채 20년+ 지수").index == "X 미국 국채 20년+"
+    assert classify_name("SYN 미국30년국채(합성)", D(1), "X 미국 국채 20년 지수").index is None
+    assert classify_name("SYN 국고채10년", D(1), "X 국고채 30년+").index is None
+
+
+def test_official_index_precedes_reviewed_and_broker_names_and_survives_an_outage(conn):
+    info = {SEMI: ("KODEX 미국반도체", D(1)), BANK: ("SYN 은행", D(1)), ACTIVE: ("SYN 바이오액티브", D(1))}
+    listed = dict.fromkeys(info, True)
+    official = {"390390": ("KODEX 미국반도체", "MVIS Example 25 Index"), "900014": ("SYN 은행", "KRX 은행"),
+                "900013": ("SYN 바이오액티브", "KRX 헬스케어")}
+
+    def at(day, names, info=info):
+        now = M.replace(day=day)
+        sync_listing_funds(conn, load_taxonomy(), set(info), listed, now, info, {BANK: ("KRX금융", None)}, names)
+        return classifier_at(conn, now, now)
+    first = at(1, official)
+    assert [first(k).index for k in (SEMI, BANK, ACTIVE)] == ["MVIS Example 25", "KRX 은행", None]
+    evidence = repo.latest_by_source(conn, "toss_listing")[("stock", "XKRX", "390390")]["evidence"]
+    assert json.loads(evidence)["official_index"] == "MVIS Example 25 Index" and "reviewed_index" not in evidence
+    assert at(2, {})(SEMI).index == "MVIS Example 25" and at(2, {})(BANK).index == "KRX 은행"
+    assert at(3, {}, {BANK: ("SYN 은행TOP10", D(1))})(BANK).index is None
+    assert at(4, official | {"900014": ("SYN 은행", "KRX 새은행")})(BANK).index == "KRX 새은행"
+    assert at(5, official, {BANK: ("SYN 은행TOP10", D(1))})(BANK).index is None
+    assert at(6, {"900014": ("SYN 은행 TOP10", "KRX 은행")}, {BANK: ("SYN 은행TOP10", D(1))})(BANK).index == "KRX 은행"
+
+
+def test_a_contradicting_official_name_falls_back_to_the_next_source(conn):
+    info = {BOND: ("SYN 국채선물10년인버스", D(-1)), SEMI: ("KODEX 미국반도체", D(1))}
+    official = {"900012": ("SYN 국채선물10년인버스", "KRX 은행"), "390390": ("KODEX 미국반도체", "KRX 은행")}
+    sync_listing_funds(conn, load_taxonomy(), set(info), dict.fromkeys(info, True), M, info,
+                       {BOND: ("10년국채선물지수", None)}, official)
+    found = classifier_at(conn, M, M)
+    assert (found(BOND).index, found(SEMI).index) == ("10-Year KTB Futures", "MVIS US Listed Semiconductor 25")
+    evidence = json.loads(repo.latest_by_source(conn, "toss_listing")[("stock", "XKRX", "390390")]["evidence"])
+    assert evidence["official_index"] == "KRX 은행" and evidence["reviewed_index"].startswith("MVIS")
 
 
 def test_similar_indexes_stay_apart():

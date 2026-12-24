@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from portfolio_monitor.adapters import common as common_module
-from portfolio_monitor.adapters.common import ParseError, ProviderError
+from portfolio_monitor.adapters.common import AuthError, ParseError, ProviderError
 from portfolio_monitor.adapters.kiwoom import KiwoomAdapter
 from portfolio_monitor.adapters.toss import TossAdapter
 from portfolio_monitor.api import create_app
@@ -298,6 +298,49 @@ def test_inverse_bond_futures_etf_from_broker_responses_to_api_and_labels(env):
         script = (WEB / "labels.js").read_text() + 'console.log(ko("Fixed Income"), ko("Unknown data"), ko("Other"));'
         shown = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True, timeout=5).stdout
         assert shown.split() == ["채권", "데이터", "부족", "기타"]
+
+
+def open_alerts(conn):
+    return {r[0] for r in conn.execute("SELECT alert_key FROM alerts WHERE resolved_at IS NULL")}
+
+
+class IndexFake:
+    def __init__(self):
+        self.names, self.error, self.calls = {"900001": ("SYN 국채선물5년인버스", "SYN Official 5년 지수(TR)")}, None, 0
+
+    async def index_names(self, now):
+        self.calls += 1
+        if self.error:
+            raise self.error
+        return self.names
+
+
+def test_official_index_names_reach_the_index_view_and_failures_are_retried(env):
+    db, conn, collector, clock, _ = env
+    fake = collector.etf_index = IndexFake()
+    collect(collector)
+    fake.error = AuthError("data_go_kr_30")
+    asyncio.run(collector.refresh_sectors())
+    assert json.loads(listing_row(conn, INVERSE, clock())["evidence"])["index"] == "SYN KTB"
+    assert "classification:etf_index" in open_alerts(conn)
+    assert collector.index_names_failed_at == clock()
+    fake.error = None
+    clock.now += timedelta(seconds=20)
+    asyncio.run(collector.refresh_sectors(reuse=True))
+    evidence = json.loads(listing_row(conn, INVERSE, clock())["evidence"])
+    assert (evidence["index"], evidence["official_index"]) == ("SYN Official 5년", "SYN Official 5년 지수(TR)")
+    assert collector.index_names_failed_at is None
+    assert "classification:etf_index" not in open_alerts(conn)
+    asyncio.run(collector.refresh_sectors(reuse=True))
+    assert fake.calls == 2
+    clock.now = M + timedelta(seconds=50)
+    assert collector.snapshot(M, "timely", clock.now)
+    conn.close()
+    client = TestClient(create_app(db, hash_password("integration pass"), "i" * 48), base_url="https://testserver",
+                        client=("127.0.0.1", 50000))
+    assert client.post("/v1/login", json={"password": "integration pass"}).status_code == 200
+    buckets = client.get("/v1/exposures", params={"level": "index"}).json()["buckets"]
+    assert [(b["label"], D(b["short"]), D(b["long"])) for b in buckets] == [("SYN Official 5년", D(1_500_000), 0)]
 
 
 def test_unrecognised_etf_stays_unknown_data_and_stock_keeps_its_sector(env):

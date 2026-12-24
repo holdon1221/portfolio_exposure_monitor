@@ -2,7 +2,7 @@
 set -eu
 umask 077
 COLLECTOR=20001 API=20002 EGRESS=20003
-FILES="config.toml secrets.toml products.toml backup.key opendart_api_key collector.env api.toml api-secrets.toml egress.env"
+FILES="config.toml secrets.toml products.toml backup.key opendart_api_key data_go_kr_api_key collector.env api.toml api-secrets.toml egress.env"
 chown $COLLECTOR:$COLLECTOR /data /export && chmod 0700 /data
 chown $COLLECTOR:$API /replica && chmod 2750 /replica
 uploads=""
