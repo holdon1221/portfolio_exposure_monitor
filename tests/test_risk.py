@@ -1047,13 +1047,26 @@ def test_a_lasting_spy_failure_leaves_the_other_benchmarks_working(world):
     assert isinstance(found["results"]["NDX"], list)
 
 
-def test_an_outage_of_every_us_price_keeps_the_last_estimates(world):
+@pytest.mark.parametrize("benchmarks_only", [False, True])
+def test_an_outage_of_every_benchmark_keeps_the_last_estimates(world, benchmarks_only):
     world.clock[0] = FRIDAY_NIGHT - timedelta(days=2)
     world.run()
-    before = newest(world.conn, key("360750", "XKRX"), "weekly")
-    for k in world.market.bars:
-        if k.venue == "US":
-            world.broker.fail[k.symbol] = 500, "internal-error"
-    world.clock[0] = FRIDAY_NIGHT + timedelta(days=5)
+    held = [k for k in world.held if k.kind == "stock"]
+    before = {(k, h): newest(world.conn, k, h) for k in held for h in HORIZONS}
+    assert before[key("360750", "XKRX"), "weekly"]["window_end"] == "2026-12-11"
+    down = {b.proxy for b in BENCHMARKS} if benchmarks_only else {k.symbol for k in world.market.bars if k.venue == "US"}
+    world.broker.fail |= {symbol: (500, "internal-error") for symbol in down}
+    for days in (5, 9, 14, 24, 45, 60):
+        world.clock[0] = FRIDAY_NIGHT + timedelta(days=days)
+        world.run()
+        assert {k: newest(world.conn, *k) for k in before} == before
+
+
+def test_a_first_run_without_benchmark_prices_records_nothing(world):
+    world.broker.fail |= {b.proxy: (500, "internal-error") for b in BENCHMARKS}
     world.run()
-    assert before["window_end"] == "2026-12-11" and newest(world.conn, key("360750", "XKRX"), "weekly") == before
+    assert world.conn.execute("SELECT COUNT(*) FROM risk_estimates").fetchone()[0] == 0
+    world.broker.fail.clear()
+    world.clock[0] += timedelta(hours=1)
+    world.run()
+    assert "results" in newest(world.conn, key("LEV2"), "weekly")

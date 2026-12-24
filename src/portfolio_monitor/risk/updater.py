@@ -110,7 +110,7 @@ class RiskUpdater:
             repo.resolve_alert(self.conn, "risk:calendar", self.clock())
 
     def _window(self, horizon: str, stocks: list[InstrumentKey], rows: dict,
-                now: datetime) -> tuple[date, list[tuple[date, date]]]:
+                now: datetime) -> tuple[date, list[tuple[date, date]]] | None:
         end = last_completed(now.astimezone(NEW_YORK).date(), horizon)
         for closing in (end, last_completed(end, horizon)):
             clock = self.calendar.clock(horizon, closing)
@@ -123,11 +123,14 @@ class RiskUpdater:
             usable = any(covers(rows.get(k), us) for k in self.proxies.values())
             late = now - datetime.combine(closing, SETTLED, NEW_YORK) >= GRACE[horizon]
             if started or ready or usable and late:
-                break
-        return closing, clock
+                return closing, clock
+        return None
 
     async def _refresh_horizon(self, horizon: str, stocks: list[InstrumentKey], rows: dict, now: datetime) -> None:
-        end, clock = self._window(horizon, stocks, rows, now)
+        window = self._window(horizon, stocks, rows, now)
+        if window is None:
+            return
+        end, clock = window
         cutoff, us = clock[-1]
         shared = tuple(sorted((k.symbol, r["changed_at"] or "") for k, r in rows.items()
                               if k == FX_KEY or k in REFERENCES.values() or k in self.proxies.values()))
