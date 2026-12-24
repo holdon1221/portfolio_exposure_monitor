@@ -77,7 +77,7 @@ class RiskUpdater:
     async def run(self, held: set[InstrumentKey]) -> None:
         now = self.clock()
         self.ran_at = now
-        wanted = sorted({k for k in held if eligible(k)} | {WON}, key=lambda k: (k.venue, k.symbol, k.kind))
+        wanted = sorted({k for k in held if eligible(k)} | {WON}, key=lambda k: (k.kind != "stock", k.venue, k.symbol, k.kind))
         self.seen |= set(wanted)
         failed = await self.refresh_prices(wanted, now)
         await self.refresh_estimates(wanted, now)

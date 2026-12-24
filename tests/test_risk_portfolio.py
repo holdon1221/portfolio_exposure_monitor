@@ -12,8 +12,11 @@ from fastapi.testclient import TestClient
 from portfolio_monitor.adapters.common import ParseError, ProviderError
 from portfolio_monitor.api import create_app
 from portfolio_monitor.auth import hash_password
+from portfolio_monitor.collector import Collector
+from portfolio_monitor.config import Settings
 from portfolio_monitor.exposure.lookthrough import CRYPTO, STABLECOINS, Classification
 from portfolio_monitor.exposure.valuation import Market as Rates, Quote, value_account
+from portfolio_monitor.market.book import QuoteBook
 from portfolio_monitor.models import AccountFetch, FetchStatus, InstrumentKey, NavQuality, Position, dumps
 from portfolio_monitor.risk.clock import HORIZONS, ZONES
 from portfolio_monitor.risk.estimate import VERSION, returns, usd_returns
@@ -280,7 +283,7 @@ def test_extended_beta_and_volatility_describe_one_return_series(world):
         rows = by_symbol(view)
         assert rows["BTC-USDT-SWAP", True]["exposure_pct"] == -50 and rows["BTC-USDT-SWAP", True]["capital_pct"] is None
         assert sum(r["capital_pct"] or 0 for r in rows.values()) == 100 and view["coverage"]["complete"]
-        assert view["coverage"]["contracts"]["gross"] == 500
+        assert view["coverage"]["contracts"]["gross"] == 1300
         assert sum(r["risk_pct"] for r in rows.values()) == pytest.approx(100)
         own = portfolio_view(accounts, "b", estimates, NOW)
         assert by_symbol(own)["BTC-USDT-SWAP", True]["exposure_pct"] == pytest.approx(D(400) / 3)
@@ -398,3 +401,59 @@ def test_the_check_reads_only_and_reports_no_amounts(world, monkeypatch):
     assert world.conn.total_changes == changes and "812345" not in text and "917345" not in text
     assert text.count("replay on identical observations: 5 of 5 stock estimates equal") == 2
     assert text.count("their sum is 100.000000%") == 4 and "crypto or stablecoin: insufficient_history 1" in text
+
+
+def test_borrowed_coins_are_estimated_through_the_collector(world):
+    payload = account_payload([(coin("BTC"), D(900))], D(700), "ok", [(coin("USDC"), D(-200))])
+    record_day(world.conn, NOW - timedelta(minutes=1), {"a": payload, "*": {"nav": D(700), "status": "ok"}})
+    settings = Settings(data_dir=world.path, secrets_file=world.path / "s.toml", accounts=())
+    collector = Collector(settings, world.conn, {}, None, None, QuoteBook(), clock=lambda: NOW, risk=world.updater)
+
+    async def scenario():
+        collector.start_risk()
+        await collector.risk_task
+
+    asyncio.run(scenario())
+    view = show(world.conn, accounts_of(a=payload))
+    rows = by_symbol(view)
+    assert view["coverage"]["complete"] and float(rows["USDC", False]["capital_pct"]) == pytest.approx(-200 / 7)
+    series = {s: usd_returns(newest(world.conn, coin(s), "weekly")) for s in ("BTC", "USDC")}
+    total, shares = reference({"BTC": 9 / 7, "USDC": -2 / 7}, series, 52)
+    assert view["volatility_pct"] == pytest.approx(total * 100)
+    assert rows["USDC", False]["risk_pct"] == pytest.approx(shares["USDC"] * 100)
+
+
+def test_opposite_contracts_keep_their_gross_notional_and_a_refused_one_stays_apart(world):
+    world.held |= {SWAP}
+    world.run()
+    a = account_payload([(coin("BTC"), D(100))], D(100), "ok", (), [(SWAP, D(500), None), (SWAP, D(-200), None)])
+    b = account_payload([], D(100), "ok", [(DOLLARS, D(100))], [(SWAP, D(-300), None), (SWAP, D(40), "notional_mismatch")])
+    accounts = accounts_of(a=a, b=b)
+    view = show(world.conn, accounts)
+    contracts = view["coverage"]["contracts"]
+    assert contracts["gross"] == 1040 and contracts["net"] == 40 and contracts["modeled"] == 1000
+    assert {r["reason"]: r["risk_pct"] for r in view["components"] if r["contract"]} == {None: 0, "notional_mismatch": None}
+    assert view["volatility_pct"] == pytest.approx(by_symbol(view)["BTC", False]["volatility_pct"] / 2)
+    record_day(world.conn, NOW + timedelta(minutes=1), accounts)
+    assert "their sum is 100.000000%" in "\n".join(check(world.conn))
+
+
+def test_a_silent_exchange_costs_one_timeout_and_stocks_come_first(world, monkeypatch):
+    world.held |= {coin("USDC"), SWAP}
+    order = []
+    refresh = world.history.refresh
+
+    async def watched(k, row, now):
+        order.append(k)
+        return await refresh(k, row, now)
+
+    def silent(request):
+        world.exchange.calls.append("x")
+        raise httpx.ReadTimeout("slow")
+
+    monkeypatch.setattr(world.history, "refresh", watched)
+    world.history.okx.http._client._transport = httpx.MockTransport(silent)
+    world.run()
+    venues = [k.venue for k in order]
+    assert len(world.exchange.calls) == 1 
+    assert set(venues[venues.index("OKX"):]) == {"OKX"}

@@ -280,7 +280,10 @@ class PriceHistory:
             else:
                 bars, oldest, reached = await kiwoom_bars(self.kiwoom, key, floor, last)
         except httpx.HTTPError as exc:
-            raise ProviderError(f"transport_{type(exc).__name__}") from None
+            failure = ProviderError(f"transport_{type(exc).__name__}")
+            if provider == "okx":
+                self.down[provider] = failure
+            raise failure from None
         except (AuthError, RateLimitError) as exc:
             self.down[provider] = exc
             raise

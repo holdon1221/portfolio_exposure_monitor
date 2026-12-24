@@ -83,7 +83,8 @@ def check(conn: sqlite3.Connection) -> list[str]:
                 nav = Decimal(accounts[account]["nav"])
                 kept = [c for c in found if c.returns and c.value]
                 total, shares = explicit([(float(c.value / nav), c.returns) for c in kept], PERIODS[horizon])
-                shown = {(r["kind"], r["venue"], r["symbol"], r["contract"]): r["risk_pct"] for r in view["components"]}
+                shown = {(r["kind"], r["venue"], r["symbol"], r["contract"]): r["risk_pct"] for r in view["components"]
+                         if r["risk_pct"] is not None}
                 gap = max(abs(s * 100 - shown[c.key.kind, c.key.venue, c.key.symbol, c.contract]) for s, c in zip(shares, kept))
                 lines.append(f"    explicit covariance matrix: volatility differs by {abs(total * 100 - view['volatility_pct']):.1e} "
                              f"points, contributions by at most {gap:.1e}, their sum is {fsum(shares) * 100:.6f}%")

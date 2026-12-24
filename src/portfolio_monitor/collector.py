@@ -42,7 +42,7 @@ from portfolio_monitor.market.feeds import PublicFeeds, toss_fund_info, toss_lis
 from portfolio_monitor.market.etf_index import EtfIndexClient, load_key as load_index_key
 from portfolio_monitor.market.opendart import OpenDartClient, load_key
 from portfolio_monitor.models import AccountFetch, FetchStatus, InstrumentKey, iso, minute_floor, parse_iso, utc_now
-from portfolio_monitor.risk.exposure import record_day
+from portfolio_monitor.risk.exposure import record_day, recorded_keys
 from portfolio_monitor.risk.history import FedRates, OkxCandles, PriceHistory
 from portfolio_monitor.risk.updater import RiskUpdater
 from portfolio_monitor.snapshot import compute_snapshot, describe, write_snapshot
@@ -273,7 +273,7 @@ class Collector:
         if self.risk is None or self.risk_task is not None and not self.risk_task.done():
             return
         now = self.clock()
-        held = repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now)
+        held = repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now) | recorded_keys(self.conn)
         if self.risk.due(held, now):
             self.risk_task = asyncio.create_task(self.refresh_risk(held))
 
