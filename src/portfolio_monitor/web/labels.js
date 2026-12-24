@@ -224,7 +224,10 @@ const KO_LABELS = {
   "Real Estate Management & Development": "부동산 관리·개발",
   "Real Estate Development & Services": "부동산 개발·서비스",
   "index_ungrouped": "지수 그룹 미확정",
-  "MULTI": "복수 지역",
+  "NA": "북미",
+  "Target Date & Allocation": "생애주기·자산배분",
+  "Inflation-Linked Bonds": "물가연동채",
+  "Platinum & Palladium": "백금·팔라듐",
   "GLOBAL_EX_US": "미국 제외 선진국",
   "EM_EX_CN": "중국 제외 신흥국",
   "GB": "영국",
@@ -240,7 +243,6 @@ const KO_LABELS = {
   "ZA": "남아프리카공화국",
   "PL": "폴란드",
   "Broad Market": "시장 대표",
-  "Mixed Themes": "복합 테마",
   "Business Group": "기업집단",
   "Single Stock": "단일 종목",
   "Technology": "기술·AI",
@@ -279,7 +281,6 @@ const KO_LABELS = {
   "Municipal Bonds": "지방채",
   "Preferred Securities": "우선증권",
   "Aggregate Bonds": "종합채권",
-  "Silver & Other Precious Metals": "은·기타 귀금속",
   "Industrial Metals": "산업금속",
   "Broad Commodities": "종합 원자재",
   "EUR/KRW": "유로/원",
@@ -293,7 +294,7 @@ const KO_LABELS = {
 };
 
 const GROUP_REASON_KO = {
-  region: "지역 근거 없음", segment: "투자 대상 근거 없음", conflict: "근거 상충", composite: "복합 자산", strategy: "롱숏·제외 등 전략형",
+  region: "지역 근거 없음", unread: "해석되지 않은 단어", segment: "투자 대상 근거 없음", conflict: "근거 상충", composite: "복합 자산", strategy: "롱숏·제외 등 전략형",
   asset_class: "자산군 근거 없음",
 };
 
@@ -314,5 +315,7 @@ function currencyName(code, known = true) {
 function ko(name, level) {
   if (level === "entity") return name;
   if (name === null || name === undefined) return name;
-  return String(name).split(" > ").map((part) => (Object.hasOwn(KO_LABELS, part) ? KO_LABELS[part] : part)).join(" > ");
+  const known = (part) => Object.hasOwn(KO_LABELS, part);
+  return String(name).split(" > ").map((part) => (known(part) ? KO_LABELS[part]
+    : part.split(" + ").every(known) ? part.split(" + ").map((p) => KO_LABELS[p]).join(" + ") : part)).join(" > ");
 }

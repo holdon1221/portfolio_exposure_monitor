@@ -39,11 +39,16 @@ def path(name, **evidence):
     (("KIS 회사채 AA- 1-3년",), "Fixed Income > KR > Corporate Bonds > short"),
     (("ICE US High Yield",), "Fixed Income > US > High Yield Bonds"),
     (("S&P GSCI Gold", "KRX 금현물", "Bloomberg Gold Subindex"), "Commodities > Gold"),
-    (("S&P GSCI Crude Oil", "KRX 원유선물"), "Commodities > Energy"),
+    (("S&P GSCI Crude Oil", "KRX 원유선물"), "Commodities > Crude Oil"),
     (("NYSE Arca Gold Miners", "MarketVector Global Gold Miners"), "Equity > GLOBAL > Precious Metal Miners"),
     (("미국달러선물", "KRX 미국달러선물"), "FX > USD/KRW"),
     (("CME CF Bitcoin Reference Rate - New York Variant",), "Cryptocurrency > Bitcoin"),
-    (("FnGuide 테슬라채권혼합", "KRX 반도체 국고채 혼합 50", "S&P Target Date 2045"), "Multi-Asset > Equity & Bond Mix"),
+    (("FnGuide 테슬라채권혼합", "KRX 반도체 국고채 혼합 50"), "Multi-Asset > Equity & Bond Mix"),
+    (("S&P Target Date 2045", "FnGuide TRF 3070"), "Multi-Asset > Target Date & Allocation"),
+    (("US TIPS 7-10 Year", "ICE U.S. Treasury Inflation Linked 7-10 Year"),
+     "Fixed Income > US > Inflation-Linked Bonds > intermediate"),
+    (("S&P 500 Carbon Efficient", "MSCI USA"), "Equity > US > Broad Market"),
+    (("KRX CSI 한·중 반도체",), "Equity > CN + KR > Semiconductors"),
     (("Akros 은 채권혼합", "FnGuide 금채권혼합"), "Multi-Asset > Other Mix"),
 ])
 def test_indices_with_the_same_exposure_share_a_group(names, expected):
@@ -53,19 +58,33 @@ def test_indices_with_the_same_exposure_share_a_group(names, expected):
 @pytest.mark.parametrize("name, reason", [
     ("KEDI 한미 반도체 롱숏", "strategy"), ("S&P 500 VIX Short-Term Futures", "strategy"),
     ("KOSPI 200 정보기술 제외", "strategy"), ("FnGuide 한미반도체 밸류체인", "segment"), ("Akros 넥스트 웨이브", "segment"),
-    ("S&P 500 High Beta", "segment"), ("MSCI World Water", "segment"), ("Indxx Cybersecurity", "region"),
-    ("Solactive Cybersecurity and Cannabis", "region"), ("Nasdaq Gold Coast 50", "asset_class"),
-    ("S&P 500 Bond", "composite"), ("KRX 미국채 코리아밸류업", "composite"), ("FnGuide 유리기판 반도체", "region"),
+    ("S&P 500 High Beta", "unread"), ("MSCI World Water", "unread"), ("Indxx Cybersecurity", "region"),
+    ("Solactive US Cybersecurity and Cannabis", "unread"), ("Nasdaq Gold Coast 50", "unread"),
+    ("S&P 500 Bond", "composite"), ("KRX 미국채 코리아밸류업", "composite"), ("FnGuide 유리기판 반도체", "unread"),
+    ("Bloomberg US Convertible Liquid Bond", "unread"), ("US Catastrophe Bond", "unread"),
+    ("US Treasury 2-10 Year Flattener", "unread"), ("Bloomberg Gold Zeta", "unread"), ("S&P 500 Zeta", "unread"),
+    ("US Treasury & Gold", "composite"), ("Bitcoin and US Treasury", "composite"), ("S&P 500 and Bitcoin", "composite"),
+    ("S&P 500 Gold Hedged", "composite"), ("Bloomberg Gold and Bitcoin Futures", "composite"),
+    ("KOSPI 200 삼성전자", "segment"), ("US Electricity Futures", "asset_class"), ("US Banks, Software and Defense", "composite"),
 ])
 def test_insufficient_names_stay_ungrouped_with_a_reason(name, reason):
     assert path(name) == reason
 
 
+@pytest.mark.parametrize("known", ["US Semiconductors", "KRX 반도체", "ICE U.S. Treasury 7-10 Year", "S&P GSCI Gold",
+                                   "Bitcoin Reference Rate", "KRX 미국달러선물", "KIS 회사채 AA- 1-3년", "KOSPI 200",
+                                   "S&P 500 Dividend Aristocrats"])
+def test_a_word_the_rules_do_not_know_is_never_dropped(known):
+    assert index_group(known).path
+    for word in ("Zorblax", "듣도보도못한"):
+        assert index_group(f"{known} {word}").path is None and index_group(f"{word} {known}").path is None
+
+
 def test_similar_names_with_other_exposure_stay_apart():
-    names = ("S&P GSCI Gold", "NYSE Arca Gold Miners", "KRX 은행", "Solactive Global Silver Miners", "S&P 500",
+    names = ("S&P GSCI Gold", "NYSE Arca Gold Miners", "KRX 은행", "S&P GSCI Silver", "S&P GSCI Precious Metals", "S&P 500",
              "S&P 500 Low Volatility", "MSCI Emerging Markets", "MSCI Emerging Markets ex China", "MSCI World", "MSCI EAFE",
              "KIS 국고채 10년", "KIS 국고채 30년", "KRX 반도체", "MSCI USA Semiconductors")
-    assert len({path(name) for name in names} - {"segment", "region"}) == len(names) - 1
+    assert len({index_group(name).path for name in names} - {None}) == len(names)
 
 
 def test_fund_facts_fill_gaps_and_contradictions_stay_open():
@@ -73,6 +92,7 @@ def test_fund_facts_fill_gaps_and_contradictions_stay_open():
     assert path("KTB", maturity=["short"]) == "Fixed Income > KR > Government Bonds > short"
     assert path("KIS 국고채 30년", maturity=["short"]) == "Fixed Income > KR > Government Bonds > long"
     assert path("Synthetic Unknown", country=["US"], levels=[["Financials", "Insurance"]]) == "Equity > US > Financials"
+    assert path("Zorblax Semiconductor", country=["US"], levels=[["Financials"]]) == "unread"
     assert path("MSCI USA Semiconductors", country=["KR"]) == "conflict"
     assert path("KRX 반도체", asset_class=["Fixed Income"]) == "conflict"
     assert path("Indxx Cybersecurity", country=["US", "JP"]) == "conflict"
@@ -143,7 +163,7 @@ def test_snapshots_without_evidence_or_index_rows_are_readable():
 
 def test_every_group_name_has_a_korean_label():
     data = tomllib.loads(DEFAULT_RULES.read_text(encoding="utf-8"))
-    names = {"Broad Market", "Mixed Themes", "Business Group", "Single Stock", "MULTI", "Equity & Bond Mix", "Other Mix",
+    names = {"Broad Market", "Business Group", "Single Stock", "Target Date & Allocation", "Equity & Bond Mix", "Other Mix",
              "index_ungrouped", "Crypto Basket", *data["cuts"].values(), *data["regions"]}
     for table in ("themes", "styles", "bonds", "commodities", "currencies", "crypto"):
         names |= set(data[table])

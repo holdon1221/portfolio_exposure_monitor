@@ -14,10 +14,10 @@ DEFAULT_RULES = Path(__file__).with_name("index_groups.toml")
 UNGROUPED = "index_ungrouped"
 BROAD = "Broad Market"
 TECHNOLOGY = "Technology"
-MIXED_THEMES = "Mixed Themes"
 EQUITY_BOND = "Equity & Bond Mix"
 OTHER_MIX = "Other Mix"
-MULTI = "MULTI"
+ALLOCATION = "Target Date & Allocation"
+INFLATION = "Inflation-Linked Bonds"
 AGGREGATE = "Aggregate Bonds"
 GOVERNMENT = "Government Bonds"
 MONEY = "Money Market"
@@ -26,16 +26,18 @@ MONTHS = re.compile(r"(\d{1,2})(?:\s?[-~]\s?(\d{1,2}))?\s?-?(?:개월|months?\b|
 TERMS = {"short": re.compile(r"단기|short.term|ultra.short", re.I), "intermediate": re.compile(r"중기|intermediate", re.I),
          "long": re.compile(r"장기|long.term", re.I)}
 MATURITIES = ("short", "intermediate", "long")
-NOISE = re.compile(r"[\s\W_]+|\d+(?:\.\d+)?%?")
+NOISE = re.compile(r"\W*\([A-Z]{2,5}\)|[\s\W_]+|\d+(?:\.\d+)?%?")
 CJK = re.compile(r"[가-힣]")
 SPLIT = re.compile(r"(?<!\d)(\d0)\s?[:/]?\s?(\d0)(?!\d)")
 MIX_TAIL = re.compile(r"채권?혼합\d*$|혼합\d*$")
 BUSINESS_GROUP = re.compile(r"([가-힣A-Za-z]{2,8}?)그룹")
+FUTURES_THEMES = ("Energy", "Materials", "Nuclear & Power Infrastructure", "Batteries", "Agribusiness", "Clean Energy")
+SOVEREIGN = {AGGREGATE, GOVERNMENT, INFLATION, MONEY, "Central Bank Bonds"}
 GENERIC_REGIONS = ("GLOBAL", "EM", "ASIA", "LATAM")
 GENERIC_THEMES = ("Infrastructure", "Materials", TECHNOLOGY)
 REGION_CODES = {"DE": "EU", "FR": "EU", "EUROPE": "EU", "HK": "CN"}
-BOND_ORDER = ("Preferred Securities", MONEY, "High Yield Bonds", "Leveraged Loans", "Mortgage & Securitized", "Municipal Bonds",
-              "Corporate Bonds", "Central Bank Bonds", GOVERNMENT, AGGREGATE)
+BOND_ORDER = ("Preferred Securities", MONEY, "High Yield Bonds", "Leveraged Loans", "Mortgage & Securitized",
+              "Municipal Bonds", "Corporate Bonds", "Central Bank Bonds", INFLATION, GOVERNMENT, AGGREGATE)
 
 
 @dataclass(frozen=True)
@@ -69,7 +71,8 @@ class Rules:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
         self.cuts = data["cuts"]
         self.meanings: dict[str, list[tuple[str, str]]] = {}
-        self.families = tuple((region, re.compile(p)) for region, patterns in data["families"].items() for p in patterns)
+        self.families = tuple((region, re.compile(p)) for region, patterns in data["families"].items()
+                              for p in patterns)
         self.aliases = data["aliases"]
         for region, words in (*COUNTRIES.items(), *data["regions"].items()):
             self._add("|".join(w for w in words.split("|") if w != "KRX"), "region", region)
@@ -173,7 +176,7 @@ def _region(read: Reading, evidence: Mapping) -> tuple[str | None, str | None]:
     known = stated.copy().pop() if len(stated) == 1 else None
     specific = named - set(GENERIC_REGIONS) or named
     if len(specific) > 1:
-        return MULTI, None
+        return " + ".join(sorted(specific)), None
     if specific:
         region = specific.pop()
         conflict = known and known != region and region not in GENERIC_REGIONS and known not in GENERIC_REGIONS
@@ -197,31 +200,36 @@ def _equity(read: Reading, evidence: Mapping, table: Rules) -> tuple[tuple[str, 
         region, problem = benchmarks[0][0], None
     business, companies = read.get("business"), read.get("company")
     plain = not read.unknown and not read.get("vague")
-    levels = [tuple(path) for path in evidence.get("levels", ())]
+    levels = [table.segment(tuple(path)) for path in evidence.get("levels", ()) if path]
+    if len(themes) > 2 or read.get("mixed"):
+        return None, "composite"
     if business:
         segment = ("Business Group", business[0])
-    elif len(themes) > 1 or read.get("mixed"):
-        segment = (MIXED_THEMES,)
-    elif themes and (themes[0] != TECHNOLOGY or not (read.unknown or read.get("broad"))):
-        segment = (themes[0],)
+    elif themes and (themes[0] != TECHNOLOGY or not read.get("broad")):
+        segment = (" + ".join(sorted(themes)),)
     elif styles:
         segment = (styles[0],)
-    elif len(benchmarks) == 1 and not read.unknown:
+    elif len(benchmarks) == 1 and not companies:
         segment = (benchmarks[0][1],)
-    elif len(companies) == 1 and plain and not read.get("broad"):
+    elif len(companies) == 1 and plain and not read.get("broad") and not benchmarks:
         segment = ("Single Stock", companies[0])
-    elif len(levels) == 1 and levels[0]:
-        segment = (table.segment(levels[0]),)
-    elif plain and not companies and not read.get("commodity") and (read.get("broad") or read.get("provider")):
+    elif len(levels) == 1:
+        segment = (levels[0],)
+    elif plain and not companies and not benchmarks and (read.get("broad") or read.get("provider")):
         segment = (BROAD,)
     else:
         return None, "segment"
+    if read.unknown and segment != tuple(levels):
+        return None, "unread"
+    if read.get("context") and set(themes) & set(FUTURES_THEMES) and EQUITY not in evidence.get("asset_class", ()):
+        return None, "asset_class"
     return (None, problem) if problem else ((EQUITY, region, *segment), None)
 
 
 def _bond(name: str, read: Reading, evidence: Mapping) -> tuple[tuple[str, ...] | None, str | None]:
     kinds = read.get("bond")
-    if not set(kinds) - {AGGREGATE, GOVERNMENT, "Central Bank Bonds"} and (read.get("theme") or read.get("style") or read.get("benchmark")):
+    if any(read.get(kind) for kind in ("style", "benchmark", "broad")) or set(kinds) <= SOVEREIGN and (
+            read.get("theme") or read.get("company")):
         return None, "composite"
     kind = next((k for k in BOND_ORDER if k in kinds), AGGREGATE)
     if kind == "Corporate Bonds" and {GOVERNMENT, "Central Bank Bonds"} & set(kinds):
@@ -247,22 +255,27 @@ def index_group(name: str, evidence: Mapping | None = None) -> IndexGroup:
     if any(word != "Short" or not bonds for word in read.get("strategy")):
         return IndexGroup(None, "strategy")
     equities = any(read.get(kind) for kind in ("theme", "style", "benchmark", "company", "broad", "business"))
+    assets = [kind for kind in ("bond", "commodity", "crypto", "currency") if read.get(kind)]
     if read.get("allocation"):
         path, problem = (MULTI_ASSET, OTHER_MIX), None
-    elif read.get("balanced") or read.get("mixed") and (bonds or commodities or stated == {MULTI_ASSET}
-                                                        or MIX.search(name)):
+    elif read.get("balanced"):
+        path, problem = (MULTI_ASSET, ALLOCATION), None
+    elif read.get("mixed") and (bonds or commodities or stated == {MULTI_ASSET} or MIX.search(name)):
         path, problem = (MULTI_ASSET, OTHER_MIX if commodities and not (bonds and equities) else EQUITY_BOND), None
-    elif read.get("mixed") and read.unknown:
+    elif len(assets) > 1 or equities and (
+            read.get("crypto") or read.get("currency") or commodities and not read.get("theme")):
         path, problem = None, "composite"
+    elif read.unknown and assets:
+        path, problem = None, "unread"
     elif bonds:
         path, problem = _bond(name, read, evidence)
-    elif read.get("crypto") and not equities:
+    elif read.get("crypto"):
         path, problem = (CRYPTO, read.get("crypto")[0] if len(read.get("crypto")) == 1 else "Crypto Basket"), None
     elif read.get("currency"):
         path, problem = (FX, read.get("currency")[0]), None
     elif commodity or commodities and (stated == {COMMODITIES} or not (
-            equities or stated or read.unknown or read.get("vague") or read.get("region"))):
-        path, problem = _commodity(read), None
+            equities or stated or read.get("vague") or read.get("region"))):
+        path, problem = (_commodity(read), None) if not (equities and commodities) else (None, "composite")
     elif commodities and not equities:
         path, problem = None, "asset_class"
     else:
