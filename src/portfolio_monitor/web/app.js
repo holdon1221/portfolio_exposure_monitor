@@ -6,7 +6,7 @@ const STALE_SNAPSHOT_MS = 3 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 20000;
 const state = {
   authenticated: false, view: "overview", latest: null, currency: "KRW", timer: null, charts: {},
-  controller: null, account: null, etf: null, etfOffset: 0, parentClass: null, open: new Set(), period: null, benchmark: null, riskPast: null, seq: 0, etfSeq: 0,
+  controller: null, account: null, etf: null, etfOffset: 0, parentClass: null, open: new Set(), period: null, benchmark: null, riskPast: null, riskSort: { key: null, down: true }, seq: 0, etfSeq: 0,
   events: [], probe: 0, startupFailed: false, probing: false, reconnects: 0, logout: null, generation: 0, inflight: false,
 };
 const $ = (id) => document.getElementById(id);

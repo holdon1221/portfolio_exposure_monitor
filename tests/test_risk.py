@@ -21,11 +21,15 @@ from portfolio_monitor.auth import hash_password
 from portfolio_monitor.collector import Collector
 from portfolio_monitor.config import AccountConfig, Settings
 from portfolio_monitor.market.book import QuoteBook
-from portfolio_monitor.models import AccountFetch, CashQuality, FetchStatus, InstrumentKey, NavQuality, Position
+from portfolio_monitor.models import AccountFetch, CashQuality, FetchStatus, InstrumentKey, NavQuality, Position, \
+    dumps, iso
 from portfolio_monitor.risk import history as risk_history
-from portfolio_monitor.risk.estimate import HORIZONS, Series, benchmark_vectors, estimate, last_completed, \
-    load_benchmarks, ols, returns, sample, window
-from portfolio_monitor.risk.exposure import Estimates, account_payload, contributions, load_days, record_day, summarize
+from portfolio_monitor.risk.clock import HORIZONS, ExchangeCalendar, UnknownSession, last_completed
+from portfolio_monitor.risk.compare import compare, out_of_sample
+from portfolio_monitor.risk.estimate import VERSION, Series, benchmark_volatility, estimate, load_benchmarks, observed, \
+    ols, returns, sample
+from portfolio_monitor.risk.exposure import Estimates, account_payload, contributions, load_days, modeled_volatility, \
+    record_day, summarize
 from portfolio_monitor.risk.history import FX_KEY, FedRates, PriceHistory, load_series, released_day, series_rows, \
     settled_day
 from portfolio_monitor.risk.updater import RiskUpdater
@@ -39,8 +43,8 @@ A1 = AccountConfig(id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", provider="kiwoom",
 A2 = AccountConfig(id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", provider="toss", type="brokerage", label="T", secret="t")
 _, BENCHMARKS = load_benchmarks()
 BY_ID = {b.id: b for b in BENCHMARKS}
-KR_CLOSED = {date(2026, 12, 18), date(2026, 2, 16), date(2026, 2, 17), date(2026, 2, 18)}
-US_CLOSED = {date(2026, 11, 26), date(2026, 4, 3)}
+CALENDAR = ExchangeCalendar()
+KR_CLOSED, US_CLOSED = CALENDAR.closed["XKRX"], CALENDAR.closed["US"]
 
 
 def key(symbol, venue="US"):
@@ -192,8 +196,9 @@ def test_windows_hold_only_completed_periods():
     assert last_completed(date(2026, 12, 19), "weekly") == date(2026, 12, 18)
     assert last_completed(date(2026, 12, 31), "monthly") == date(2026, 11, 30)
     assert last_completed(date(2027, 1, 1), "monthly") == date(2026, 12, 31)
-    assert len(window(date(2026, 11, 30), "monthly")) == 61 and window(date(2026, 11, 30), "monthly")[0] == date(2021, 11, 30)
-    assert len(window(date(2026, 12, 18), "weekly")) == 105
+    monthly = CALENDAR.clock("monthly", date(2026, 11, 30))
+    assert len(monthly) == 61 and monthly[0] == (date(2021, 11, 30), date(2021, 11, 29))
+    assert len(CALENDAR.clock("weekly", date(2026, 12, 18))) == 105
 
 
 def test_registry_holds_the_approved_benchmarks():
@@ -217,7 +222,7 @@ def test_backfill_then_one_request_a_day_on_one_token(world):
     world.run()
     assert world.broker.tokens == 1 and world.fed.calls == 1
     first = len(world.broker.calls)
-    assert world.broker.calls.count("SPY") == 8 and world.broker.calls.count("YOUNG") == 2
+    assert world.broker.calls.count("SPY") == 7 and world.broker.calls.count("YOUNG") == 2
     world.clock[0] += timedelta(hours=2)
     world.run()
     assert len(world.broker.calls) == first and world.fed.calls == 1
@@ -238,33 +243,126 @@ def test_expected_betas_for_leveraged_inverse_and_korean_funds(world):
     for horizon, count in HORIZONS.items():
         found = newest(world.conn, key("360750", "XKRX"), horizon)
         assert found["results"]["SP500"][0] == pytest.approx(1, abs=1e-6), horizon
-        assert len(found["days"]) == count + 1 and found["alignment"] == "previous_us_session"
+        assert len(found["days"]) == count + 1 and found["alignment"] == "korean_close_common_clock"
     found = newest(world.conn, key("360750", "XKRX"), "weekly")
-    assert found["days"][-1] == "2026-12-17" and found["rate_days"][-1] == "2026-12-16"
+    assert found["days"][-1] == "2026-12-18" and found["rate_days"][-1] == "2026-12-17"
 
 
-def test_korean_security_pairs_with_the_last_us_session_before_it():
-    us = [d for d in weekdays(date(2024, 11, 1), date(2026, 12, 18)) if d != date(2026, 12, 17)]
-    kr = list(weekdays(date(2024, 11, 1), date(2026, 12, 18)))
-    series = lambda days: Series("toss", "c", {d: "10" for d in days}, True, date(2026, 12, 18))
-    found = sample(series(kr), "XKRX", "weekly", date(2026, 12, 18), series(kr), us, series(us))
-    assert found["days"][-1] == date(2026, 12, 18) and found["paired"][-1] == date(2026, 12, 16)
-    assert all(p < d for p, d in zip(found["paired"], found["days"]))
-    halted = [d for d in us if not date(2026, 12, 15) <= d]
-    found = sample(series(halted), "US", "weekly", date(2026, 12, 18), series(us), us, series(us))
-    assert found["paired"][-1] == found["days"][-1] == date(2026, 12, 14)
+def points_in(horizon, first, last):
+    end = last_completed(last + timedelta(days=40), horizon)
+    return {cutoff: us for cutoff, us in CALENDAR.clock(horizon, end) if first <= cutoff <= last}
 
 
-def test_unpublished_exchange_rate_delays_only_korean_estimates(world):
+def test_the_clock_follows_both_exchange_calendars():
+    weekly = points_in("weekly", date(2025, 9, 1), date(2026, 12, 23))
+    assert weekly[date(2026, 12, 18)] == date(2026, 12, 17)
+    assert weekly[date(2025, 10, 2)] == date(2025, 10, 1) and weekly[date(2025, 10, 10)] == date(2025, 10, 9)
+    assert weekly[date(2025, 11, 28)] == date(2025, 11, 26)
+    assert weekly[date(2026, 7, 16)] == date(2026, 7, 15) and date(2026, 7, 17) not in weekly
+    assert weekly[date(2026, 4, 3)] == date(2026, 4, 2)
+    monthly = points_in("monthly", date(2024, 1, 1), date(2026, 11, 30))
+    assert monthly[date(2025, 12, 30)] == date(2025, 12, 29) and monthly[date(2026, 5, 29)] == date(2026, 5, 28)
+    assert monthly[date(2024, 9, 30)] == date(2024, 9, 27) and monthly[date(2026, 8, 31)] == date(2026, 8, 28)
+    for horizon, count in HORIZONS.items():
+        clock = CALENDAR.clock(horizon, date(2026, 11, 30) if horizon == "monthly" else date(2026, 12, 18))
+        assert len(clock) == count + 1 and all(us < cutoff for cutoff, us in clock)
+        assert sorted(set(clock)) == clock
+
+
+def record_calendar(conn, market, days, at=NOW):
+    hour = "T00:00:00Z" if market == "KR" else "T14:30:00Z"
+    repo.insert_calendar_version(conn, market, [[f"{d}{hour}", f"{d}T06:30:00Z"] for d in days], at)
+
+
+def test_recorded_official_calendars_override_the_listed_closures(world):
+    calendar = ExchangeCalendar()
+    assert calendar.is_session("XKRX", date(2026, 12, 18)) and not calendar.is_session("XKRX", date(2026, 12, 25))
+    record_calendar(world.conn, "KR", ["2026-12-17", "2026-12-21"])
+    record_calendar(world.conn, "KR", ["2026-12-24", "2026-12-25"])
+    calendar.refresh(world.conn)
+    assert not calendar.is_session("XKRX", date(2026, 12, 18)) and calendar.is_session("XKRX", date(2026, 12, 25))
+    assert calendar.clock("weekly", date(2026, 12, 18))[-1] == (date(2026, 12, 17), date(2026, 12, 16))
+    with pytest.raises(UnknownSession):
+        calendar.is_session("XKRX", date(2028, 1, 3))
+    record_calendar(world.conn, "KR", ["2028-01-03", "2028-01-04"])
+    calendar.refresh(world.conn)
+    assert calendar.is_session("XKRX", date(2028, 1, 3))
+
+
+def test_a_week_without_a_korean_session_is_skipped():
+    calendar = ExchangeCalendar()
+    calendar.recorded["XKRX"] = {date(2026, 9, d): False for d in range(21, 26)}
+    clock = calendar.clock("weekly", date(2026, 10, 2))
+    assert len(clock) == 105 and [c for c, _ in clock[-2:]] == [date(2026, 9, 18), date(2026, 10, 2)]
+
+
+def test_missing_bars_never_move_the_clock():
+    clock = CALENDAR.clock("weekly", date(2026, 12, 18))
+    days = list(weekdays(date(2024, 11, 1), date(2026, 12, 18)))
+    series = lambda days: Series("toss", "c", {d: str(10 + i % 7) for i, d in enumerate(days)}, True, date(2026, 12, 18))
+    fx = series(days)
+    whole = sample(series(days), "XKRX", clock, fx)
+    assert whole["days"] == [c for c, _ in clock] and whole["rate_days"] == [us for _, us in clock]
+    assert sample(series(days), "US", clock, None)["days"] == [us for _, us in clock]
+    halted = sample(series([d for d in days if d not in (date(2026, 12, 17), date(2026, 12, 18))]), "XKRX", clock, fx)
+    assert halted["days"][-1] == date(2026, 12, 16) and halted["early"] == 1
+    assert halted["rate_days"] == whole["rate_days"]
+    week = [d for d in days if not date(2026, 12, 14) <= d <= date(2026, 12, 18)]
+    assert sample(series(week), "XKRX", clock, fx) == {"reason": "missing_prices", "available": 103}
+    late = Series("fed", "c", fx.closes, True, date(2026, 12, 11))
+    assert sample(series(days), "XKRX", clock, late)["reason"] == "missing_fx"
+
+
+def test_two_cutoffs_may_share_one_us_session():
+    monday, tuesday = date(2026, 12, 14), date(2026, 12, 15)
+    assert observed([monday], [monday, monday]) == [monday, monday]
+    assert observed([monday], [monday, tuesday]) == [monday, None]
+
+
+def test_every_security_waits_for_the_exchange_rate_and_then_moves_together(world):
     world.fed.last = date(2026, 12, 11)
     world.run()
-    assert newest(world.conn, key("LEV2"), "weekly")["window_end"] == "2026-12-18"
-    assert newest(world.conn, key("360750", "XKRX"), "weekly") == {"reason": "estimate_pending"}
+    ends = lambda: {newest(world.conn, k, "weekly").get("window_end") for k in world.held if k.kind == "stock"}
+    assert ends() == {"2026-12-11"}
     assert "results" in newest(world.conn, key("360750", "XKRX"), "monthly")
     world.fed.last = date(2026, 12, 18)
     world.clock[0] += timedelta(hours=3)
     world.run()
-    assert newest(world.conn, key("360750", "XKRX"), "weekly")["window_end"] == "2026-12-18"
+    assert ends() == {"2026-12-18"} and "results" in newest(world.conn, key("360750", "XKRX"), "weekly")
+
+
+def test_a_missing_exchange_rate_does_not_hold_us_estimates_back_for_long(world):
+    world.fed.last = date(2026, 12, 11)
+    world.clock[0] = datetime(2026, 12, 24, 3, 0, tzinfo=timezone.utc)
+    world.run()
+    assert "results" in newest(world.conn, key("LEV2"), "weekly")
+    assert newest(world.conn, key("LEV2"), "weekly")["window_end"] == "2026-12-18"
+    assert newest(world.conn, key("360750", "XKRX"), "weekly")["reason"] == "missing_fx"
+    world.fed.last = date(2026, 12, 18)
+    world.clock[0] += timedelta(hours=3)
+    world.run()
+    assert "results" in newest(world.conn, key("360750", "XKRX"), "weekly")
+
+
+def test_a_late_security_is_pending_once_the_others_have_moved(world):
+    world.run()
+    world.held.add(key("SLOW"))
+    world.market.bars[key("SLOW")] = dict(world.market.bars[key("LEV2")])
+    world.broker.fail["SLOW"] = 500, "internal-error"
+    world.run()
+    assert newest(world.conn, key("LEV2"), "weekly")["window_end"] == "2026-12-18"
+    assert newest(world.conn, key("SLOW"), "weekly") == {"reason": "estimate_pending"}
+
+
+def test_a_calendar_that_disagrees_with_traded_days_raises_an_alert(world):
+    message = lambda: world.conn.execute(
+        "SELECT message FROM alerts WHERE alert_key = 'risk:calendar' AND resolved_at IS NULL").fetchone()
+    world.run()
+    assert message() is None
+    record_calendar(world.conn, "KR", ["2026-12-10", "2026-12-14"])
+    world.clock[0] += timedelta(hours=1)
+    world.run()
+    assert "XKRX 2026-12-11" in message()[0]
 
 
 def test_unavailable_estimates_carry_reasons(world):
@@ -308,10 +406,10 @@ def test_split_reloads_the_series_and_corrections_add_revisions(world):
         world.run()
         return world.broker.calls[calls:].count("LEV2")
 
-    assert next_day(23, {d: f"{float(c) / 2:.6f}" for d, c in original.items()}) == 9
+    assert next_day(23, {d: f"{float(c) / 2:.6f}" for d, c in original.items()}) == 8
     after = newest(world.conn, target, "weekly")
     assert after["results"]["SP500"][0] == pytest.approx(before["results"]["SP500"][0], abs=1e-3)
-    assert next_day(24, original) == 9
+    assert next_day(24, original) == 8
     assert newest(world.conn, target, "weekly") == before
     rows = world.conn.execute("""SELECT revision FROM risk_estimates e JOIN instruments USING (instrument_id)
                                  WHERE symbol = 'LEV2' AND horizon = 'weekly' ORDER BY revision""").fetchall()
@@ -414,20 +512,17 @@ def test_an_answer_without_settled_bars_keeps_the_stored_history(world):
     assert newest(world.conn, key("LEV2"), "weekly") == before
 
 
-def test_a_late_benchmark_postpones_the_new_window_for_a_day(world):
+def test_a_late_benchmark_postpones_the_new_window(world):
     friday_night = datetime(2026, 12, 19, 6, 0, tzinfo=timezone.utc)
     world.clock[0] = friday_night - timedelta(days=2)
-    world.fed.last = date(2026, 12, 11)
     world.run()
     world.broker.fail["XLK"] = 500, "internal-error"
-    world.clock[0] = friday_night
-    world.run()
-    found = newest(world.conn, key("LEV2"), "weekly")
-    assert found["window_end"] == "2026-12-11" and isinstance(found["results"]["XLK"], list)
-    world.clock[0] = friday_night + timedelta(days=1)
-    world.run()
-    found = newest(world.conn, key("LEV2"), "weekly")
-    assert found["window_end"] == "2026-12-18" and found["results"]["XLK"] == "benchmark_missing"
+    for days, end in ((0, "2026-12-11"), (3, "2026-12-11"), (5, "2026-12-18")):
+        world.clock[0] = friday_night + timedelta(days=days)
+        world.run()
+        found = newest(world.conn, key("LEV2"), "weekly")
+        assert found["window_end"] == end and isinstance(found["results"]["SP500"], list)
+        assert (found["results"]["XLK"] == "benchmark_missing") == (days == 5)
 
 
 def test_an_unknown_symbol_gets_a_reason(world):
@@ -678,3 +773,190 @@ def test_risk_never_blocks_collection(world, monkeypatch):
     monkeypatch.setattr("portfolio_monitor.collector.record_day", lambda *a: (_ for _ in ()).throw(ValueError()))
     assert collector.snapshot(NOW, "timely", NOW + timedelta(seconds=50))
     assert {r[0] for r in world.conn.execute("SELECT alert_key FROM alerts")} >= {"risk:update", "risk:positions"}
+
+
+def bars_from(returns_, first="100"):
+    prices = [D(first)]
+    for r in returns_:
+        prices.append(prices[-1] * (1 + D(str(r))))
+    return prices
+
+
+def estimated(conn, horizon, moves, benchmark, version=VERSION):
+    clock = CALENDAR.clock(horizon, date(2026, 11, 30) if horizon == "monthly" else date(2026, 12, 18))
+    vector = {"days": [], "benchmarks": {"SP500": {"provider": "toss", "closes": [str(p) for p in bars_from(benchmark)]}}}
+    for symbol, returns_ in moves.items():
+        found = {"days": [us.isoformat() for _, us in clock], "closes": [str(p) for p in bars_from(returns_)]}
+        payload = found | {"benchmarks": "x", "results": estimate(found, vector)}
+        if version == VERSION:
+            payload["volatility"] = benchmark_volatility(vector, horizon)
+        conn.execute("""INSERT INTO risk_estimates (instrument_id, horizon, window_end, revision, recorded_at, version,
+                          inputs_sha256, payload) VALUES (?, ?, ?, 0, ?, ?, '', ?)""",
+                     (repo.instrument_id(conn, key(symbol), NOW), horizon, clock[-1][1].isoformat(), iso(NOW), version,
+                      repo.pack(payload)))
+
+
+def view(conn, horizon, values, nav="1000", status="ok"):
+    payload = json.loads(dumps(account_payload([(key(s), v if v is None else D(v)) for s, v in values.items()],
+                                               None if nav is None else D(nav), status)))
+    accounts = {"a": payload}
+    estimates = Estimates(conn, horizon, {key(s) for s in values})
+    rows = contributions(accounts, "a", BY_ID["SP500"], estimates, NOW)
+    return summarize(rows, payload, modeled_volatility(accounts, "a", estimates, NOW))
+
+
+def noise(seed, count, scale=0.03):
+    rng = random.Random(seed)
+    return [round(rng.gauss(0.002, scale), 6) for _ in range(count)]
+
+
+@pytest.fixture
+def ledger(tmp_path):
+    conn = connect(tmp_path / "m.db")
+    migrate(conn)
+    return conn
+
+
+@pytest.mark.parametrize("horizon, per_year", [("monthly", 12), ("weekly", 52)])
+def test_portfolio_figures_equal_one_regression_of_the_portfolio_returns(ledger, horizon, per_year):
+    count = HORIZONS[horizon]
+    market = noise(1, count)
+    moves = {"A": [round(1.4 * m + e, 6) for m, e in zip(market, noise(2, count))], "B": noise(3, count),
+             "C": [round(0.7 * m + e, 6) for m, e in zip(market, noise(4, count, 0.01))],
+             "INV": [round(-2 * m, 6) for m in market]}
+    estimated(ledger, horizon, moves, market)
+    values = {"A": "400", "B": "300", "C": "-150", "INV": "100"}
+    found = view(ledger, horizon, values)
+    series = [sum(float(D(v) / 1000) * moves[s][t] for s, v in values.items()) for t in range(count)]
+    line = statistics.linear_regression(market, series)
+    residual = [y - line.intercept - line.slope * x for x, y in zip(market, series)]
+    r2 = 1 - sum(e * e for e in residual) / (statistics.variance(series) * (count - 1))
+    sigma, total = (statistics.stdev(v) * per_year ** 0.5 for v in (market, series))
+    assert float(found["beta"]) == pytest.approx(line.slope, rel=1e-6) and found["r2"] == pytest.approx(r2, rel=1e-6)
+    assert found["benchmark_volatility_pct"] == pytest.approx(sigma * 100, rel=1e-6)
+    assert found["volatility_exposure_pct"] == pytest.approx(abs(line.slope) * sigma * 100, rel=1e-6)
+    assert found["volatility_exposure_pct"] == pytest.approx(found["r2"] ** 0.5 * total * 100, rel=1e-6)
+    assert found["nav_coverage_pct"] == 95 and found["coverage_pct"] == 100
+    singles = [view(ledger, horizon, {s: v}) for s, v in values.items()]
+    assert sum(one["beta"] for one in singles) == found["beta"]
+    average = sum(abs(float(v)) * one["r2"] for v, one in zip(values.values(), singles)) / 950
+    assert abs(average - found["r2"]) > 0.05
+
+
+def test_exact_and_absent_correlation(ledger):
+    market = [0.02, -0.02, 0.02, -0.02] * 15
+    moves = {"SAME": market, "TWICE": [2 * m for m in market], "MINUS": [-m for m in market],
+             "NONE": [0.03, 0.03, -0.03, -0.03] * 15, "FLAT": [0.0] * 60}
+    estimated(ledger, "monthly", moves, market)
+    sigma = statistics.stdev(market) * 12 ** 0.5 * 100
+    for symbol, beta, r2 in (("SAME", 1, 1), ("TWICE", 2, 1), ("MINUS", -1, 1), ("NONE", 0, 0)):
+        found = view(ledger, "monthly", {symbol: "1000"})
+        assert float(found["beta"]) == pytest.approx(beta, abs=1e-9) and found["r2"] == pytest.approx(r2, abs=1e-9)
+        assert found["volatility_exposure_pct"] == pytest.approx(abs(beta) * sigma, abs=1e-6)
+    flat = view(ledger, "monthly", {"FLAT": "1000"})
+    assert flat["beta"] == 0 and flat["r2"] is None and flat["volatility_exposure_pct"] == 0
+    hedged = view(ledger, "monthly", {"SAME": "500", "MINUS": "500"})
+    assert float(hedged["beta"]) == pytest.approx(0, abs=1e-12) and hedged["r2"] is None
+    half = view(ledger, "monthly", {"TWICE": "250"})
+    assert float(half["beta"]) == pytest.approx(0.5) and half["r2"] == pytest.approx(1)
+
+
+def test_volatility_exposure_separates_benchmarks_with_equal_beta(tmp_path):
+    seen = []
+    for name, scale in (("calm", 1), ("wild", 3)):
+        conn = connect(tmp_path / f"{name}.db")
+        migrate(conn)
+        market = [scale * m for m in noise(5, 60, 0.01)]
+        estimated(conn, "monthly", {"X": [1.2 * m for m in market]}, market)
+        seen.append(view(conn, "monthly", {"X": "1000"}))
+    assert float(seen[0]["beta"]) == pytest.approx(float(seen[1]["beta"]))
+    assert seen[1]["volatility_exposure_pct"] == pytest.approx(3 * seen[0]["volatility_exposure_pct"])
+
+
+def test_a_flat_benchmark_and_an_incomplete_nav_stay_unavailable(ledger):
+    estimated(ledger, "monthly", {"X": noise(6, 60)}, [0.0] * 60)
+    found = view(ledger, "monthly", {"X": "1000"})
+    assert found["reason"] == "no_variation"
+    fields = ("beta", "r2", "volatility_exposure_pct")
+    assert [found[f] for f in fields] == [None] * 3
+    estimated(ledger, "weekly", {"X": noise(7, 104)}, noise(8, 104))
+    for nav, status in (("1000", "indeterminate"), (None, "ok"), ("0", "ok"), ("-5", "ok")):
+        assert [view(ledger, "weekly", {"X": "1000"}, nav, status)[f] for f in fields] == [None] * 3
+
+
+def test_partial_coverage_describes_only_the_modeled_part(ledger):
+    market = noise(9, 104)
+    estimated(ledger, "weekly", {"X": [round(m + e, 6) for m, e in zip(market, noise(10, 104))]}, market)
+    whole, part = view(ledger, "weekly", {"X": "400"}), view(ledger, "weekly", {"X": "400", "NEW": "100", "ODD": None})
+    assert part["r2"] == whole["r2"] and part["volatility_exposure_pct"] == whole["volatility_exposure_pct"]
+    assert part["coverage_pct"] == 80 and part["nav_coverage_pct"] == 40 and not part["complete"]
+
+
+def test_mixed_portfolio_agrees_across_accounts(world):
+    world.run()
+    minute = NOW + timedelta(minutes=5)
+    snapshot(world.conn, minute,
+             lambda at: fetched(A1, [won("LEV2", "US", 1000), won("360750", "XKRX", 2000)], at, cash="1000"),
+             lambda at: fetched(A2, [won("INV3", "US", 500), won("360750", "XKRX", 1500)], at, cash="4000"))
+    (at, accounts), = load_days(world.conn)
+    for horizon, count in HORIZONS.items():
+        estimates = Estimates(world.conn, horizon, {key("LEV2"), key("INV3"), key("360750", "XKRX")})
+        found = {a: summarize(contributions(accounts, a, BY_ID["SP500"], estimates, at), accounts[a],
+                              modeled_volatility(accounts, a, estimates, at)) for a in ("*", A1.id, A2.id)}
+        assert found["*"]["beta"] * 10000 == pytest.approx(found[A1.id]["beta"] * 4000 + found[A2.id]["beta"] * 6000)
+        assert len({f["benchmark_volatility_pct"] for f in found.values()}) == 1
+        assert found[A1.id]["r2"] > 0.99 and found["*"]["complete"]
+        clock = [us for _, us in CALENDAR.clock(horizon, date(2026, 11, 30) if count == 60 else date(2026, 12, 18))]
+        bars = world.market.bars
+        spy = returns([float(bars[key("SPY")][d]) for d in clock])
+        total = [a * .1 + b * .05 + c * .35 for a, b, c in zip(
+            *(returns([float(bars[key(s)][d]) for d in clock]) for s in ("LEV2", "INV3")), spy)]
+        line = statistics.linear_regression(spy, total)
+        assert float(found["*"]["beta"]) == pytest.approx(line.slope, abs=1e-6)
+        assert found["*"]["r2"] == pytest.approx(statistics.correlation(spy, total) ** 2, abs=1e-6)
+
+
+def test_earlier_estimates_keep_their_method_and_show_no_r2(ledger):
+    market = noise(11, 104)
+    estimated(ledger, "weekly", {"X": market}, market, version="risk-2026.1")
+    old = view(ledger, "weekly", {"X": "1000"})
+    assert float(old["beta"]) == pytest.approx(1) and old["r2"] is None and old["volatility_exposure_pct"] is None
+    row = dict(ledger.execute("SELECT * FROM risk_estimates").fetchone())
+    payload = json.loads(zlib.decompress(row["payload"])) | {"volatility": {"SP500": 0.2}}
+    ledger.execute("""INSERT INTO risk_estimates (instrument_id, horizon, window_end, revision, recorded_at, version,
+                        inputs_sha256, payload) VALUES (?, 'weekly', '2026-12-04', 0, ?, ?, '', ?)""",
+                   (row["instrument_id"], iso(NOW + timedelta(hours=2)), VERSION, repo.pack(payload)))
+    estimates = Estimates(ledger, "weekly", {key("X")})
+    assert estimates.basis(NOW) == ("risk-2026.1", None) and estimates.at(key("X"), NOW)["version"] == "risk-2026.1"
+    later = NOW + timedelta(hours=3)
+    assert estimates.basis(later) == (VERSION, "2026-12-04") and estimates.at(key("X"), later)["version"] == VERSION
+
+
+def test_alignment_check_reads_stored_prices_only(world):
+    world.run()
+    calls = len(world.broker.calls)
+    changes = world.conn.total_changes
+    text = compare(connect(world.path / "live" / "m.db", readonly=True), date(2026, 12, 21))
+    assert len(world.broker.calls) == calls and world.conn.total_changes == changes
+    assert "XKRX sessions against traded days of 069500: no difference" in text
+    split = text.index("Median per class") if "Median per class" in text else len(text)
+    betas = {tuple(line[38:63].split()): line[63:].split() for line in text[:split] if line[38:44] in ("360750", "LEV2  ")
+             and ("weekly" in line or "monthly" in line)}
+    calendar, per_market, common = (float(betas["360750", "SPY", "weekly"][i]) for i in (0, 2, 4))
+    assert common == per_market == 1 and calendar < 0.95
+    assert float(betas["LEV2", "SPY", "monthly"][4]) == pytest.approx(2, abs=0.1)
+    tested = [line.split()[-3:] for line in text if line[38:44] == "360750" and "SPY   common" in line]
+    assert float(tested[0][2]) < 0.001 < float(tested[0][0])
+
+
+def test_alignment_check_fits_only_returns_before_the_hedge():
+    rng = random.Random(12)
+    prices, price, market = [], 100.0, 100.0
+    for i in range(265):
+        prices.append((price, market))
+        move = rng.gauss(0, 0.02)
+        market *= 1 + move
+        price *= 1 + (1 if i < 104 else 0) * move + rng.gauss(0, 0.001)
+    count, ratio = out_of_sample({m: prices for m in ("calendar", "per_market", "common")}, prices)
+    assert count == 40
+    assert ratio["common"] > 1
