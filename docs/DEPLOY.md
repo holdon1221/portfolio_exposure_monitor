@@ -89,7 +89,7 @@ systemctl enable --now pem-nftables
 
 The check (also run before every collector start) requires an output-hook filter chain in which the `pem` accept rule for loopback port 3128 precedes the `pem` drop rule, with no broader accept, jump, goto or return ahead of them. `pem-nftables.service` reloads the file at boot; the file deletes and recreates only `table inet pem` atomically, so reloading it (`systemctl reload pem-nftables`, never `restart`, which removes the table first) replaces our rules in one transaction without affecting any other table. `systemctl stop pem-nftables` removes our table again.
 
-The proxy allows CONNECT to exact `host:443` pairs (OKX, Toss, Kiwoom, Upbit, SEC, OpenDART, data.go.kr) and never decrypts traffic, so credentials never pass through it in clear text. Point the collector at it in `/etc/portfolio-monitor/collector.env` (create it with `install -o root -g pem -m 0640 /dev/null /etc/portfolio-monitor/collector.env`):
+The proxy allows CONNECT to exact `host:443` pairs (OKX, Toss, Kiwoom, Upbit, SEC, OpenDART, data.go.kr, federalreserve.gov) and never decrypts traffic, so credentials never pass through it in clear text. Point the collector at it in `/etc/portfolio-monitor/collector.env` (create it with `install -o root -g pem -m 0640 /dev/null /etc/portfolio-monitor/collector.env`):
 
 ```
 NO_PROXY=127.0.0.1,localhost

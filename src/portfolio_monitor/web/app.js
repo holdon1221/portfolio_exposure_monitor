@@ -6,7 +6,7 @@ const STALE_SNAPSHOT_MS = 3 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 20000;
 const state = {
   authenticated: false, view: "overview", latest: null, currency: "KRW", timer: null, charts: {},
-  controller: null, account: null, etf: null, etfOffset: 0, parentClass: null, open: new Set(), period: null, seq: 0,
+  controller: null, account: null, etf: null, etfOffset: 0, parentClass: null, open: new Set(), period: null, benchmark: null, riskPast: null, seq: 0, etfSeq: 0,
   events: [], probe: 0, startupFailed: false, probing: false, reconnects: 0, logout: null, generation: 0, inflight: false,
 };
 const $ = (id) => document.getElementById(id);
@@ -213,11 +213,12 @@ async function industries() {
 
 async function loadAccountOptions() {
   const data = await api("/v1/accounts");
-  const select = $("account");
-  const current = select.value;
-  select.replaceChildren(el("option", { value: "*" }, "전체 계좌"));
-  for (const a of data.accounts) select.append(el("option", { value: a.account_id }, a.label));
-  select.value = [...select.options].some((o) => o.value === current) ? current : "*";
+  for (const select of [$("account"), $("risk-account")]) {
+    const current = select.value;
+    select.replaceChildren(el("option", { value: "*" }, "전체 계좌"));
+    for (const a of data.accounts) select.append(el("option", { value: a.account_id }, a.label));
+    select.value = [...select.options].some((o) => o.value === current) ? current : "*";
+  }
   return data;
 }
 
@@ -367,6 +368,7 @@ async function accounts() {
   }
   $("account-list").replaceChildren(list);
   if (state.account) await positions();
+  await etf();
 }
 
 async function positions() {
@@ -414,10 +416,10 @@ async function etf() {
 async function holdings() {
   const e = state.etf;
   const offset = state.etfOffset;
-  const seq = ++state.seq;
+  const seq = ++state.etfSeq;
   try {
     const data = await api(`/v1/etfs/${e.instrument_id}/holdings?limit=500&offset=${offset}`);
-    if (seq !== state.seq || state.etf !== e || state.etfOffset !== offset) return;
+    if (seq !== state.etfSeq || state.etf !== e || state.etfOffset !== offset) return;
     const v = data.version;
     const table = el("table", {}, el("tr", {}, el("th", {}, "구성"), el("th", {}, "종류"), el("th", {}, "비중"),
       el("th", {}, "수량")));
@@ -442,7 +444,7 @@ async function holdings() {
       + ` · 확보 ${v.retrieved_at} · 커버리지 ${v.coverage ?? "—"} · 레버리지 ${e.leverage ?? "없음"}`),
     el("h4", {}, "리밸런싱"), related.length ? eventList : el("p", { class: "muted" }, "추적 중인 이벤트 없음"), table, pager);
   } catch (error) {
-    if (!(error instanceof AuthError) && !(error instanceof Superseded) && seq === state.seq) {
+    if (!(error instanceof AuthError) && !(error instanceof Superseded) && seq === state.etfSeq) {
       $("holdings").replaceChildren(el("h3", {}, e.symbol), errorBox(error));
     }
   }
@@ -589,7 +591,7 @@ async function history() {
     cashFlowLine(key, start, end));
 }
 
-const views = { overview, exposure, accounts, etf };
+const views = { overview, exposure, accounts, risk };
 
 async function refresh(poll = false) {
   if (!state.authenticated || (poll === true && state.inflight)) return;
@@ -620,18 +622,22 @@ function clearData() {
   state.parentClass = null;
   state.open = new Set();
   state.period = null;
+  state.benchmark = null;
+  state.riskPast = null;
+  state.etfSeq += 1;
   state.events = [];
   cashFlow = null;
   state.seq += 1;
-  $("account").replaceChildren(el("option", { value: "*" }, "전체 계좌"));
+  for (const id of ["account", "risk-account"]) $(id).replaceChildren(el("option", { value: "*" }, "전체 계좌"));
   for (const c of Object.values(state.charts)) c.dispose();
   state.charts = {};
   for (const id of ["overview-cards", "overview-meta", "exposure-table", "exposure-path", "account-list", "positions",
     "etf-list", "holdings", "history-notes", "overview-industries", "overview-currencies", "as-of", "banners",
-    "exposure-period-title"]) {
+    "exposure-period-title", "risk-note", "risk-table", "risk-detail-title", "risk-detail-note", "risk-securities"]) {
     $(id).replaceChildren();
   }
   $("exposure-period").hidden = true;
+  $("risk-detail").hidden = true;
 }
 
 function showLogin(message = "") {
@@ -738,7 +744,8 @@ $("to-exposure").addEventListener("click", () => show("exposure"));
 for (const button of document.querySelectorAll("nav button")) button.addEventListener("click", () => show(button.dataset.view));
 $("level").addEventListener("change", () => { state.period = null; state.parentClass = null; refresh(); });
 $("account").addEventListener("change", () => { state.period = null; refresh(); });
-for (const id of ["measure", "at"]) $(id).addEventListener("change", () => refresh());
+$("risk-group").addEventListener("change", () => { state.benchmark = null; refresh(); });
+for (const id of ["measure", "at", "risk-horizon", "risk-account"]) $(id).addEventListener("change", () => refresh());
 function selectionChanged() {
   state.currency = $("currency").value;
   historyZoom = null;

@@ -1,0 +1,228 @@
+version = "bench-2026.1"
+
+[[benchmark]]
+id = "SP500"
+group = "market"
+index = "S&P 500"
+label = "S&P 500"
+proxy = "SPY"
+
+[[benchmark]]
+id = "NDX"
+group = "market"
+index = "NASDAQ-100"
+label = "나스닥 100"
+proxy = "QQQ"
+
+[[benchmark]]
+id = "XLK"
+group = "sector"
+index = "Technology Select Sector Index"
+label = "기술"
+proxy = "XLK"
+
+[[benchmark]]
+id = "XLV"
+group = "sector"
+index = "Health Care Select Sector Index"
+label = "헬스케어"
+proxy = "XLV"
+
+[[benchmark]]
+id = "XLF"
+group = "sector"
+index = "Financial Select Sector Index"
+label = "금융"
+proxy = "XLF"
+
+[[benchmark]]
+id = "XLY"
+group = "sector"
+index = "Consumer Discretionary Select Sector Index"
+label = "경기소비재"
+proxy = "XLY"
+
+[[benchmark]]
+id = "XLP"
+group = "sector"
+index = "Consumer Staples Select Sector Index"
+label = "필수소비재"
+proxy = "XLP"
+
+[[benchmark]]
+id = "XLC"
+group = "sector"
+index = "Communication Services Select Sector Index"
+label = "커뮤니케이션 서비스"
+proxy = "XLC"
+
+[[benchmark]]
+id = "XLI"
+group = "sector"
+index = "Industrial Select Sector Index"
+label = "산업재"
+proxy = "XLI"
+
+[[benchmark]]
+id = "XLB"
+group = "sector"
+index = "Materials Select Sector Index"
+label = "소재"
+proxy = "XLB"
+
+[[benchmark]]
+id = "XLE"
+group = "sector"
+index = "Energy Select Sector Index"
+label = "에너지"
+proxy = "XLE"
+
+[[benchmark]]
+id = "XLU"
+group = "sector"
+index = "Utilities Select Sector Index"
+label = "유틸리티"
+proxy = "XLU"
+
+[[benchmark]]
+id = "XLRE"
+group = "sector"
+index = "Real Estate Select Sector Index"
+label = "부동산"
+proxy = "XLRE"
+
+[[benchmark]]
+id = "SOX"
+group = "industry"
+index = "PHLX Semiconductor Sector Index"
+label = "반도체"
+proxy = "SOXQ"
+
+[[benchmark]]
+id = "SOFTWARE"
+group = "industry"
+index = "S&P North American Expanded Technology Software Index"
+label = "소프트웨어"
+proxy = "IGV"
+valid_from = 2018-12-24
+
+[[benchmark]]
+id = "PHARMA"
+group = "industry"
+index = "S&P Pharmaceuticals Select Industry Index"
+label = "제약"
+proxy = "XPH"
+
+[[benchmark]]
+id = "NBI"
+group = "industry"
+index = "Nasdaq Biotechnology Index"
+label = "바이오테크"
+proxy = "IBBQ"
+
+[[benchmark]]
+id = "MEDICAL_EQUIPMENT"
+group = "industry"
+index = "Dow Jones U.S. Select Medical Equipment Index"
+label = "의료기기"
+proxy = "IHI"
+
+[[benchmark]]
+id = "HEALTH_SERVICES"
+group = "industry"
+index = "S&P Health Care Services Select Industry Index"
+label = "의료서비스"
+proxy = "XHS"
+
+[[benchmark]]
+id = "BANKS"
+group = "industry"
+index = "KBW Nasdaq Bank Index"
+label = "대형 은행"
+proxy = "KBWB"
+
+[[benchmark]]
+id = "REGIONAL_BANKS"
+group = "industry"
+index = "S&P Regional Banks Select Industry Index"
+label = "지역은행"
+proxy = "KRE"
+
+[[benchmark]]
+id = "INSURANCE"
+group = "industry"
+index = "S&P Insurance Select Industry Index"
+label = "보험"
+proxy = "KIE"
+
+[[benchmark]]
+id = "CAPITAL_MARKETS"
+group = "industry"
+index = "S&P Capital Markets Select Industry Index"
+label = "자본시장"
+proxy = "KCE"
+
+[[benchmark]]
+id = "AEROSPACE_DEFENSE"
+group = "industry"
+index = "S&P Aerospace & Defense Select Industry Index"
+label = "항공우주·방산"
+proxy = "XAR"
+
+[[benchmark]]
+id = "TRANSPORTATION"
+group = "industry"
+index = "S&P Transportation Select Industry FMC Capped Index"
+label = "운송"
+proxy = "IYT"
+valid_from = 2021-07-19
+
+[[benchmark]]
+id = "HOME_CONSTRUCTION"
+group = "industry"
+index = "Dow Jones U.S. Select Home Construction Index"
+label = "주택건설"
+proxy = "ITB"
+
+[[benchmark]]
+id = "RETAIL"
+group = "industry"
+index = "S&P Retail Select Industry Index"
+label = "소매"
+proxy = "XRT"
+
+[[benchmark]]
+id = "OIL_GAS_EP"
+group = "industry"
+index = "S&P Oil & Gas Exploration & Production Select Industry Index"
+label = "석유·가스 E&P"
+proxy = "XOP"
+
+[[benchmark]]
+id = "OIL_SERVICES"
+group = "industry"
+index = "MVIS US Listed Oil Services 25 Index"
+label = "유전서비스"
+proxy = "OIH"
+
+[[benchmark]]
+id = "METALS_MINING"
+group = "industry"
+index = "S&P Metals & Mining Select Industry Index"
+label = "금속·광업"
+proxy = "XME"
+
+[[benchmark]]
+id = "TELECOM"
+group = "industry"
+index = "S&P Telecom Select Industry Index"
+label = "통신장비·통신"
+proxy = "XTL"
+
+[[benchmark]]
+id = "REIT"
+group = "industry"
+index = "Dow Jones U.S. Select REIT Capped Index"
+label = "리츠"
+proxy = "RWR"
+valid_from = 2024-09-20
