@@ -3,6 +3,24 @@ symbol = "0000H0"
 name = "KODEX 인도Nifty미드캡100"
 index = "Nifty Midcap 100 Index (Price Return)"
 document = "https://www.funetf.co.kr/product/etf/view/KR70000H0005"
+asset_class = "Equity"
+country = "IN"
+filing = "20260722000224"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0001P0"
+name = "마이티 바이오시밀러&CDMO액티브"
+asset_class = "Equity"
+filing = "20260130000061"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0008E0"
+name = "ACE 미국중심중소형제조업"
+asset_class = "Equity"
+country = "US"
+filing = "20261214000047"
 date = "2026-12-24"
 
 [[fund]]
@@ -13,10 +31,249 @@ document = "https://www.soletf.com/ko/fund/etf/summary/211080"
 date = "2026-12-24"
 
 [[fund]]
+symbol = "0026E0"
+name = "KODEX 미국S&P500버퍼3월액티브"
+asset_class = "Equity"
+country = "US"
+filing = "20261027000018"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0036Z0"
+name = "RISE 미국천연가스밸류체인"
+asset_class = "Equity"
+country = "US"
+filing = "20260807000046"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0047P0"
+name = "RISE 테슬라고정테크100"
+asset_class = "Equity"
+filing = "20260807000047"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0047R0"
+name = "RISE 팔란티어고정테크100"
+asset_class = "Equity"
+filing = "20260807000050"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0067V0"
+name = "TIGER 차이나글로벌리더스TOP3+"
+asset_class = "Equity"
+country = "CN"
+filing = "20260528000128"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0068M0"
+name = "KODEX 미국S&P500버퍼6월액티브"
+asset_class = "Equity"
+country = "US"
+filing = "20261027000035"
+date = "2026-12-24"
+
+[[fund]]
 symbol = "0072R0"
 name = "TIGER KRX금현물"
 index = "KRX 금현물지수"
 document = "https://kind.krx.co.kr/external/2026/02/03/000932/20260203002426/68629.htm"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0086B0"
+name = "TIGER 리츠부동산인프라TOP10액티브"
+asset_class = "Equity"
+filing = "20260626000135"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0093B0"
+name = "RISE 엔비디아고정테크100"
+asset_class = "Equity"
+filing = "20260807000052"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0113D0"
+name = "TIME 글로벌탑픽액티브"
+asset_class = "Equity"
+country = "GLOBAL"
+filing = "20260804000352"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0118S0"
+name = "SOL 미국넥스트테크TOP10액티브"
+asset_class = "Equity"
+country = "US"
+filing = "20260911000103"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0127T0"
+name = "KIWOOM 미국S&P500&배당다우존스비중전환"
+asset_class = "Equity"
+country = "US"
+filing = "20260305000886"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0127V0"
+name = "KIWOOM 미국S&P500 TOP10&배당다우비중전환"
+asset_class = "Equity"
+country = "US"
+filing = "20260305000902"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0137V0"
+name = "KIWOOM 미국S&P500모멘텀"
+asset_class = "Equity"
+country = "US"
+filing = "20260305000919"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0144L0"
+name = "KODEX 미국성장커버드콜액티브"
+asset_class = "Equity"
+country = "US"
+filing = "20261001000138"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0150K0"
+name = "KoAct 수소전력ESS인프라액티브"
+asset_class = "Equity"
+filing = "20251231000058"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0151P0"
+name = "RISE 코리아전략산업액티브"
+asset_class = "Equity"
+country = "KR"
+filing = "20260807000215"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0152E0"
+name = "SOL 배당성향탑픽액티브"
+asset_class = "Equity"
+filing = "20260107000215"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0153P0"
+name = "ACE 리츠부동산인프라액티브"
+asset_class = "Equity"
+filing = "20261222000051"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0166S0"
+name = "PLUS K제조업핵심기업액티브"
+asset_class = "Equity"
+country = "KR"
+filing = "20260311003219"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0168K0"
+name = "TIGER 기술이전바이오액티브"
+asset_class = "Equity"
+filing = "20260311003369"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0172Y0"
+name = "ACE K수출핵심TOP10산업액티브"
+asset_class = "Equity"
+country = "KR"
+filing = "20261214000067"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0174R0"
+name = "KIWOOM 미국성장다우존스"
+asset_class = "Equity"
+country = "US"
+filing = "20260323000175"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0190M0"
+name = "KIWOOM 미국AI테크하이베타"
+asset_class = "Equity"
+country = "US"
+filing = "20260429000013"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0207Z0"
+name = "KIWOOM 미국우주데이터센터인프라"
+asset_class = "Equity"
+country = "US"
+filing = "20260601000160"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0238F0"
+name = "KODEX 미국AI메모리TOP2플러스"
+asset_class = "Equity"
+country = "US"
+filing = "20260904000239"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0241R0"
+name = "TIGER 현대차LG전자고정피지컬AI밸류체인"
+asset_class = "Equity"
+filing = "20260910000057"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0256C0"
+name = "1Q 엔비디아고정미국AI반도체"
+asset_class = "Equity"
+country = "US"
+filing = "20261002000058"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0270V0"
+name = "PLUS 글로벌AI병목인프라액티브"
+asset_class = "Equity"
+country = "GLOBAL"
+filing = "20261116000095"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0271B0"
+name = "TIGER 글로벌LLM액티브"
+asset_class = "Equity"
+country = "GLOBAL"
+filing = "20261116000093"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0273T0"
+name = "TIGER 미국3개지수액티브"
+asset_class = "Equity"
+country = "US"
+filing = "20261123000029"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0279G0"
+name = "ACE 미국AI TOP6 Plus"
+asset_class = "Equity"
+country = "US"
+filing = "20261118000021"
 date = "2026-12-24"
 
 [[fund]]
@@ -38,6 +295,16 @@ symbol = "105010"
 name = "TIGER 라틴35"
 index = "BNY Latin America 35 ADR Index"
 document = "https://www.funetf.co.kr/product/etf/view/KR7105010003"
+asset_class = "Equity"
+country = "LATAM"
+filing = "20261211000188"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "130730"
+name = "KIWOOM 단기자금"
+asset_class = "Fixed Income"
+filing = "20260305001197"
 date = "2026-12-24"
 
 [[fund]]
@@ -90,6 +357,14 @@ document = "https://www.funetf.co.kr/product/etf/view/KR7176950004"
 date = "2026-12-24"
 
 [[fund]]
+symbol = "189400"
+name = "PLUS 글로벌MSCI(합성 H)"
+asset_class = "Equity"
+country = "GLOBAL"
+filing = "20261211000006"
+date = "2026-12-24"
+
+[[fund]]
 symbol = "225130"
 name = "ACE 골드선물 레버리지(합성 H)"
 index = "S&P GSCI Gold Index"
@@ -125,10 +400,34 @@ document = "https://www.plusetf.co.kr/product/detail?n=006298"
 date = "2026-12-24"
 
 [[fund]]
+symbol = "256440"
+name = "ACE MSCI인도네시아(합성)"
+asset_class = "Equity"
+country = "ID"
+filing = "20261214000014"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "256450"
+name = "PLUS 심천차이넥스트(합성)"
+asset_class = "Equity"
+country = "CN"
+filing = "20261211000019"
+date = "2026-12-24"
+
+[[fund]]
 symbol = "261220"
 name = "KODEX WTI원유선물(H)"
 index = "S&P GSCI Crude Oil Index"
 document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji-fa-asia-pacific-listed-etfs.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "265690"
+name = "ACE 러시아MSCI(합성)"
+asset_class = "Equity"
+country = "RU"
+filing = "20260305000243"
 date = "2026-12-24"
 
 [[fund]]
@@ -153,6 +452,22 @@ document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji
 date = "2026-12-24"
 
 [[fund]]
+symbol = "275980"
+name = "TIGER 글로벌4차산업혁신기술(합성 H)"
+asset_class = "Equity"
+country = "GLOBAL"
+filing = "20260430000011"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "277540"
+name = "ACE 아시아TOP50"
+asset_class = "Equity"
+country = "ASIA"
+filing = "20261120000077"
+date = "2026-12-24"
+
+[[fund]]
 symbol = "282000"
 name = "RISE 국고채3년선물인버스"
 index = "국채선물지수(F-KTB)"
@@ -164,6 +479,21 @@ symbol = "289670"
 name = "PLUS 국채선물10년"
 index = "국채 10년 선물지수(F-LKTB Index)"
 document = "https://www.plusetf.co.kr/product/detail?n=006314"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "291130"
+name = "ACE MSCI멕시코(합성)"
+asset_class = "Equity"
+country = "MX"
+filing = "20261214000016"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "291890"
+name = "KODEX MSCI EM선물(H)"
+asset_class = "Equity"
+filing = "20260716000058"
 date = "2026-12-24"
 
 [[fund]]
@@ -195,10 +525,42 @@ document = "https://www.plusetf.co.kr/product/detail?n=006317"
 date = "2026-12-24"
 
 [[fund]]
+symbol = "298770"
+name = "KODEX 한국대만IT프리미어"
+asset_class = "Equity"
+filing = "20260916000038"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "309230"
+name = "ACE 미국WideMoat동일가중"
+asset_class = "Equity"
+country = "US"
+filing = "20260213000192"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "310080"
+name = "RISE 중국MSCI China(H)"
+asset_class = "Equity"
+country = "CN"
+filing = "20260129000075"
+date = "2026-12-24"
+
+[[fund]]
 symbol = "315930"
 name = "KODEX Top5PlusTR"
 index = "FnGuide TOP 5 Plus Total Return Index"
 document = "https://www.funetf.co.kr/product/etf/view/KR7315930008"
+asset_class = "Equity"
+filing = "20261001000022"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "315960"
+name = "RISE 대형고배당10TR"
+asset_class = "Equity"
+filing = "20260227001050"
 date = "2026-12-24"
 
 [[fund]]
@@ -230,6 +592,30 @@ document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji
 date = "2026-12-24"
 
 [[fund]]
+symbol = "365040"
+name = "TIGER AI코리아그로스액티브"
+asset_class = "Equity"
+country = "KR"
+filing = "20260515000057"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "373490"
+name = "KODEX 코리아혁신성장액티브"
+asset_class = "Equity"
+country = "KR"
+filing = "20261204000066"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "373790"
+name = "KIWOOM 미국방어배당성장나스닥"
+asset_class = "Equity"
+country = "US"
+filing = "20260305000156"
+date = "2026-12-24"
+
+[[fund]]
 symbol = "381170"
 name = "TIGER 미국테크TOP10 INDXX"
 index = "Indxx US Tech Top 10 Index"
@@ -237,10 +623,48 @@ document = "https://www.funetf.co.kr/product/etf/view/KR7381170000"
 date = "2026-12-24"
 
 [[fund]]
+symbol = "385590"
+name = "ACE ESG액티브"
+asset_class = "Equity"
+filing = "20261222000020"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "385710"
+name = "TIME K이노베이션액티브"
+asset_class = "Equity"
+country = "KR"
+filing = "20260804000387"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "387270"
+name = "TIGER 글로벌이노베이션액티브"
+asset_class = "Equity"
+country = "GLOBAL"
+filing = "20260515000023"
+date = "2026-12-24"
+
+[[fund]]
 symbol = "390390"
 name = "KODEX 미국반도체"
 index = "MVIS US Listed Semiconductor 25 Index (KRW)"
 document = "https://m.samsungfund.com/sheet/20250204/2ETFE8_20250131.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "391600"
+name = "ACE 미국친환경그린테마"
+asset_class = "Equity"
+country = "US"
+filing = "20261214000018"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "391670"
+name = "HK 베스트일레븐액티브"
+asset_class = "Equity"
+filing = "20260721000047"
 date = "2026-12-24"
 
 [[fund]]
@@ -265,10 +689,25 @@ document = "https://www.funetf.co.kr/product/etf/view/KR7411060007"
 date = "2026-12-24"
 
 [[fund]]
+symbol = "413930"
+name = "WON AI ESG액티브"
+asset_class = "Equity"
+filing = "20261120000121"
+date = "2026-12-24"
+
+[[fund]]
 symbol = "417630"
 name = "TIGER KEDI혁신기업ESG30"
 index = "KEDI 혁신기업ESG30 지수"
 document = "https://tmsstory.co.kr/etf-radar/417630/"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "428560"
+name = "KODEX 미국ETF산업Top10 Indxx"
+asset_class = "Equity"
+country = "US"
+filing = "20260908000012"
 date = "2026-12-24"
 
 [[fund]]
@@ -283,6 +722,17 @@ symbol = "429010"
 name = "TIGER 미국나스닥넥스트100"
 index = "Nasdaq Next Generation 100 Index (Price Return)"
 document = "https://investments.miraeasset.com/tigeretf/ko/product/search/detail/index.do?ksdFund=KR7429010002"
+asset_class = "Equity"
+country = "US"
+filing = "20261211000171"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "429980"
+name = "SOL 한국형글로벌전기차&2차전지액티브"
+asset_class = "Equity"
+country = "GLOBAL"
+filing = "20260113000534"
 date = "2026-12-24"
 
 [[fund]]
@@ -293,10 +743,72 @@ document = "https://riseetf.co.kr/prod/finderDetail/44D0"
 date = "2026-12-24"
 
 [[fund]]
+symbol = "433220"
+name = "에셋플러스 글로벌대장장이액티브"
+asset_class = "Equity"
+country = "GLOBAL"
+filing = "20260211000675"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "433250"
+name = "UNICORN R&D 액티브"
+asset_class = "Equity"
+filing = "20260522000354"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "435040"
+name = "ACE 글로벌브랜드TOP10"
+asset_class = "Equity"
+country = "GLOBAL"
+filing = "20261222000026"
+date = "2026-12-24"
+
+[[fund]]
 symbol = "438570"
 name = "SOL 국고채10년"
 index = "KAP 국고채10년지수(총수익지수)"
 document = "https://www.soletf.com/ko/fund/etf/210935"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "441800"
+name = "TIME Korea플러스배당액티브"
+asset_class = "Equity"
+country = "KR"
+filing = "20260804000279"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "442090"
+name = "에셋플러스 코리아대장장이액티브"
+asset_class = "Equity"
+country = "KR"
+filing = "20260211000601"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "442260"
+name = "마이티 다이나믹퀀트액티브"
+asset_class = "Equity"
+filing = "20260130000083"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "444200"
+name = "SOL 코리아메가테크액티브"
+asset_class = "Equity"
+country = "KR"
+filing = "20260113000295"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "446690"
+name = "KODEX 아시아AI반도체exChina액티브"
+asset_class = "Equity"
+country = "ASIA"
+filing = "20260908000035"
 date = "2026-12-24"
 
 [[fund]]
@@ -311,6 +823,50 @@ symbol = "447660"
 name = "PLUS 애플채권혼합"
 index = "FnGuide 애플채권혼합 지수"
 document = "https://www.plusetf.co.kr/product/detail?n=006237"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "448570"
+name = "FOCUS AI코리아액티브"
+asset_class = "Equity"
+country = "KR"
+filing = "20260424000346"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "449680"
+name = "TIGER 한중전기차(합성)"
+asset_class = "Equity"
+filing = "20260515000173"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "449690"
+name = "TIGER 한중반도체(합성)"
+asset_class = "Equity"
+filing = "20260515000049"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "450180"
+name = "KODEX 한중전기차(합성)"
+asset_class = "Equity"
+filing = "20260916000023"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "450190"
+name = "KODEX 한중반도체(합성)"
+asset_class = "Equity"
+filing = "20260916000019"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "451150"
+name = "에셋플러스 글로벌영에이지액티브"
+asset_class = "Equity"
+country = "GLOBAL"
+filing = "20260211000725"
 date = "2026-12-24"
 
 [[fund]]
@@ -356,6 +912,22 @@ document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji
 date = "2026-12-24"
 
 [[fund]]
+symbol = "460960"
+name = "ACE 글로벌인컴TOP10"
+asset_class = "Multi-Asset"
+country = "GLOBAL"
+filing = "20260827000336"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "462340"
+name = "에셋플러스 글로벌다이나믹시니어액티브"
+asset_class = "Equity"
+country = "GLOBAL"
+filing = "20260211000752"
+date = "2026-12-24"
+
+[[fund]]
 symbol = "463640"
 name = "KODEX 미국S&P500유틸리티"
 index = "S&P Utilities Select Sector Index"
@@ -377,6 +949,14 @@ document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji
 date = "2026-12-24"
 
 [[fund]]
+symbol = "464930"
+name = "TIGER 글로벌혁신블루칩TOP10"
+asset_class = "Equity"
+country = "GLOBAL"
+filing = "20260515000087"
+date = "2026-12-24"
+
+[[fund]]
 symbol = "465580"
 name = "ACE 미국빅테크TOP7 Plus"
 index = "Solactive US Big Tech Top 7 Plus Price Return Index"
@@ -388,6 +968,22 @@ symbol = "465610"
 name = "ACE 미국빅테크TOP7 Plus레버리지(합성)"
 index = "Solactive US Big Tech Top 7 Plus Price Return Index"
 document = "https://www.funetf.co.kr/product/etf/view/KR7465610004"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "465670"
+name = "TIGER 미국캐시카우100"
+asset_class = "Equity"
+country = "US"
+filing = "20261211000140"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "466950"
+name = "TIGER 글로벌AI액티브"
+asset_class = "Equity"
+country = "GLOBAL"
+filing = "20260515000072"
 date = "2026-12-24"
 
 [[fund]]
@@ -412,10 +1008,122 @@ document = "https://www.funetf.co.kr/product/etf/view/KR7472160001"
 date = "2026-12-24"
 
 [[fund]]
+symbol = "473460"
+name = "KODEX 미국서학개미"
+asset_class = "Equity"
+country = "US"
+filing = "20260908000061"
+date = "2026-12-24"
+
+[[fund]]
 symbol = "475350"
 name = "RISE 버크셔포트폴리오TOP10"
 index = "Solactive Berkshire Portfolio Top10 Index(PR)"
 document = "https://www.riseetf.co.kr/prod/finderDetail/44G1"
+asset_class = "Equity"
+filing = "20260807000049"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "475380"
+name = "RISE 글로벌리얼티인컴"
+asset_class = "Equity"
+country = "GLOBAL"
+filing = "20260807000238"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "476000"
+name = "UNICORN 포스트IPO액티브"
+asset_class = "Equity"
+filing = "20260522000378"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "476310"
+name = "RISE 글로벌비만산업TOP2+"
+asset_class = "Equity"
+country = "GLOBAL"
+filing = "20260807000054"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "476800"
+name = "KODEX 한국부동산리츠인프라"
+asset_class = "Equity"
+country = "KR"
+filing = "20260813000136"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "479730"
+name = "TIGER 인도빌리언컨슈머"
+asset_class = "Equity"
+country = "IN"
+filing = "20260515000156"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "480020"
+name = "ACE 미국빅테크7+데일리타겟커버드콜(합성)"
+asset_class = "Equity"
+country = "US"
+filing = "20261222000038"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "480030"
+name = "ACE 미국500데일리타겟커버드콜(합성)"
+asset_class = "Equity"
+country = "US"
+filing = "20261222000043"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "480460"
+name = "WON 한국부동산TOP3플러스"
+asset_class = "Equity"
+country = "KR"
+filing = "20261014000066"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "483030"
+name = "KIWOOM 미국블록버스터바이오테크의약품+"
+asset_class = "Equity"
+country = "US"
+filing = "20260305000995"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "486240"
+name = "DAISHIN AI반도체&인프라액티브"
+asset_class = "Equity"
+filing = "20260819000044"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "487920"
+name = "ACE 인도시장대표BIG5그룹액티브"
+asset_class = "Equity"
+country = "IN"
+filing = "20261214000046"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "487950"
+name = "KODEX 대만테크고배당다우존스"
+asset_class = "Equity"
+country = "TW"
+filing = "20260722000239"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "488480"
+name = "RISE 일본섹터TOP4Plus"
+asset_class = "Equity"
+country = "JP"
+filing = "20260807000082"
 date = "2026-12-24"
 
 [[fund]]
@@ -426,10 +1134,48 @@ document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji
 date = "2026-12-24"
 
 [[fund]]
+symbol = "489290"
+name = "WON 미국빌리어네어"
+asset_class = "Equity"
+country = "US"
+filing = "20261014000054"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "490330"
+name = "KoAct 미국치매&뇌질환치료제액티브"
+asset_class = "Equity"
+country = "US"
+filing = "20261204000181"
+date = "2026-12-24"
+
+[[fund]]
 symbol = "491820"
 name = "HANARO 전력설비투자"
 index = "iSelect 전력설비투자지수"
 document = "https://www.hanaroetf.com/fund/24A384532ECE491A"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "492500"
+name = "1Q 현대차그룹채권(A+이상)&국고통안"
+asset_class = "Fixed Income"
+filing = "20260812000323"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "494210"
+name = "SOL 미국500타겟데일리커버드콜액티브"
+asset_class = "Equity"
+country = "US"
+filing = "20260624000077"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "494330"
+name = "ACE 라이프자산주주가치액티브"
+asset_class = "Equity"
+filing = "20260827000484"
 date = "2026-12-24"
 
 [[fund]]
