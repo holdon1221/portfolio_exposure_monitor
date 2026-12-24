@@ -146,7 +146,7 @@ def _product(taxonomy: Taxonomy, item: dict, bounds: tuple[Decimal, Decimal, Dec
             raise TaxonomyError("cash-equivalent products need a cash_kind and no leverage")
         cls = Classification(CASH_EQUIVALENT, entity=cash_kind)
     digest = hashlib.sha256(json.dumps([item, [str(b) for b in bounds]], sort_keys=True, default=str).encode())
-    stored = {k: v for k, v in asdict(cls).items() if k != "active"}
+    stored = {k: v for k, v in asdict(cls).items() if k not in ("active", "named")}
     entry = json.dumps({"type": kind_type, "multiple": str(multiple), "classification": stored,
                         "document": document, "document_date": document_date}, sort_keys=True)
     return Product(InstrumentKey(kind, venue, symbol), kind_type, multiple, cls, document, document_date,

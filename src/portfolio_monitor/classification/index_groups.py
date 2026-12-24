@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from portfolio_monitor.classification.etf_indexes import FAMILIES
 from portfolio_monitor.classification.etf_names import BOND_MIX, COUNTRIES, MIX, SECTORS
 from portfolio_monitor.exposure.lookthrough import COMMODITIES, CRYPTO, EQUITY, FIXED_INCOME, FX, INDEX, MULTI_ASSET
 
@@ -33,7 +34,7 @@ STOCKS = re.compile(r"주식|\b(?:equit(?:y|ies)|stocks?)\b", re.I)
 TOP_PICKS = re.compile(r"(?<![A-Za-z])TOP\s?\d", re.I)
 JOINED_TOP = re.compile(r"(?:(?<=[a-z])|(?<=[A-Z]{2}))(?=T(?:OP|op)\s?\d)")
 OVERLAY = re.compile(r"커버드콜|covered call|buy-?write", re.I)
-REFERENCE = re.compile(r"\((?!(?:PUT|CALL|IPO|SPAC|BDC|CTA|FRN)\))[A-Z]{3,4}\)")
+REFERENCE = re.compile(r"\((?!(?:PUT|CALL|IPO|SPAC|BDC|CTA|FRN|INV|LEV|BEAR|BULL|HDG)\))[A-Z]{3,4}\)")
 MIX_TAIL = re.compile(r"채권?혼합\d*$|혼합\d*$")
 BUSINESS_GROUP = re.compile(r"([가-힣A-Za-z]{2,8}?)그룹")
 FUTURES_THEMES = ("Energy", "Materials", "Nuclear & Power Infrastructure", "Batteries", "Agribusiness", "Clean Energy")
@@ -104,6 +105,8 @@ class Rules:
             self._add(words, *(("context", "context") if kind == "context" else ("commodity", kind)))
         for group, words in data["benchmarks"].items():
             self._add(words, "benchmark", group)
+            for word in words.split("|"):
+                self._add(FAMILIES.get(word, word), "benchmark", group)
         self.styles = tuple(data["styles"])
         literals = sorted(self.meanings, key=len, reverse=True)
         self.token = re.compile("|".join(f"(?P<w{n}>{_literal(w)})" for n, w in enumerate(literals)), re.I)
