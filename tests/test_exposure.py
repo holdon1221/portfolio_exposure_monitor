@@ -645,7 +645,7 @@ def test_regression_currency_metadata_on_every_row_and_leg_and_version_bump():
     assert (row["currency_kind"], row["iso"]) == (None, None) and not result.currency_complete
     legs = {leg["currency"]: leg for leg in result.fx_legs}
     assert legs["CNH"]["currency_kind"] is None and legs["XDR"]["currency_kind"] is None
-    assert CALCULATION_VERSION == "calc-2026.7"
+    assert CALCULATION_VERSION == "calc-2026.8"
 
 
 def test_regression_unknown_and_untyped_currencies_are_incomplete_not_guessed():
@@ -747,7 +747,7 @@ def test_regression_coin_margin_converts_through_collateral_quote_and_side_survi
 
 def test_regression_calculation_version_marks_new_rules():
     from portfolio_monitor.snapshot import CALCULATION_VERSION
-    assert CALCULATION_VERSION == "calc-2026.7"
+    assert CALCULATION_VERSION == "calc-2026.8"
 
 
 def test_regression_cross_margin_row_reports_requirement_not_assigned_margin():

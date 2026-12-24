@@ -8,6 +8,7 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
+from portfolio_monitor.classification.etf_indexes import reviewed_funds
 from portfolio_monitor.classification.etf_names import NameFacts, classify_name
 from portfolio_monitor.classification.products import maturity_bucket
 from portfolio_monitor.classification.taxonomy import Taxonomy, TaxonomyError
@@ -283,7 +284,12 @@ def sync_listing_funds(conn: sqlite3.Connection, taxonomy: Taxonomy, targets: se
                 tracked = tracked or stored.get("tracked_index")
                 exempt = stored.get("tax_exempt") if exempt is None else exempt
             evidence |= {k: v for k, v in (("tracked_index", tracked), ("tax_exempt", exempt)) if v}
-            facts = classify_name(name, multiple, tracked, bool(exempt)) if key.venue == "XKRX" else None
+            if key.venue == "XKRX":
+                known = reviewed_funds().get(key.symbol)
+                if known is not None and known.name == name:
+                    tracked = known.index
+                    evidence |= {"reviewed_index": known.index, "document": known.document}
+                facts = classify_name(name, multiple, tracked, bool(exempt))
         if facts is not None:
             found = {"basis": "provider", "country": facts.country, "index": facts.index, "issuer": facts.issuer,
                      "maturity": _maturity(facts, now)}
