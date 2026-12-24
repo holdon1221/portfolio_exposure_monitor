@@ -273,7 +273,11 @@ class Collector:
         if self.risk is None or self.risk_task is not None and not self.risk_task.done():
             return
         now = self.clock()
-        held = repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now) | recorded_keys(self.conn)
+        held = repo.latest_position_keys(self.conn, [a.id for a in self.accounts], now)
+        try:
+            held |= recorded_keys(self.conn)
+        except Exception as exc:
+            log.warning("recorded risk positions are unreadable (%s)", type(exc).__name__)
         if self.risk.due(held, now):
             self.risk_task = asyncio.create_task(self.refresh_risk(held))
 

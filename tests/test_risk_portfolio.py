@@ -457,3 +457,40 @@ def test_a_silent_exchange_costs_one_timeout_and_stocks_come_first(world, monkey
     venues = [k.venue for k in order]
     assert len(world.exchange.calls) == 1 
     assert set(venues[venues.index("OKX"):]) == {"OKX"}
+
+
+@pytest.mark.parametrize("cash", [[], [(WON, D(0))], [(DOLLARS, D(0))], [(DOLLARS, D(10))], [(WON, D(0)), (DOLLARS, D(10))]])
+@pytest.mark.parametrize("horizon", HORIZONS)
+def test_riskless_or_empty_rows_never_stand_in_for_unestimated_holdings(world, horizon, cash):
+    world.run()
+    nav = D(1000) + sum(v for _, v in cash)
+    accounts = accounts_of(a=account_payload([(key("YOUNG"), D(1000))], nav, "ok", cash))
+    view = show(world.conn, accounts, horizon)
+    assert view["volatility_pct"] is None and view["reason"] == "no_estimate" and not view["coverage"]["complete"]
+    assert all(r["risk_pct"] is None for r in view["components"])
+    estimates = Estimates(world.conn, horizon, {e.key for e in entries(accounts, "*")})
+    found = summarize(contributions(accounts, "*", BY_ID["SP500"], estimates, NOW), accounts["*"],
+                      modeled_volatility(accounts, "*", estimates, NOW))
+    assert found["beta"] is None and found["r2"] is None and found["reason"] == "insufficient_history"
+
+
+def test_a_fully_estimated_flat_position_keeps_its_zero(world):
+    world.held |= {SWAP}
+    world.run()
+    accounts = accounts_of(a=account_payload([], D(100), "ok", [(DOLLARS, D(100))], [(SWAP, D(5), None), (SWAP, D(-5), None)]))
+    view = show(world.conn, accounts)
+    assert view["volatility_pct"] == 0 and view["reason"] == "no_variation" and view["coverage"]["complete"]
+
+
+def test_unreadable_recorded_positions_do_not_stop_the_market_refresh(world):
+    record_day(world.conn, NOW, {"*": {"nav": D(1), "status": "ok"}})
+    world.conn.execute("UPDATE risk_days SET payload = x'00'")
+    settings = Settings(data_dir=world.path, secrets_file=world.path / "s.toml", accounts=())
+    collector = Collector(settings, world.conn, {}, None, None, QuoteBook(), clock=lambda: NOW, risk=world.updater)
+
+    async def scenario():
+        collector.start_risk()
+        await collector.risk_task
+
+    asyncio.run(scenario())
+    assert "results" in newest(world.conn, WON, "weekly")
