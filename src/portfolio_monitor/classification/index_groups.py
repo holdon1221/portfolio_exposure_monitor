@@ -1,0 +1,249 @@
+from __future__ import annotations
+
+import re
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+from portfolio_monitor.classification.etf_names import COUNTRIES, MIX, SECTORS
+from portfolio_monitor.exposure.lookthrough import COMMODITIES, EQUITY, FIXED_INCOME, FX, INDEX, MULTI_ASSET
+
+DEFAULT_RULES = Path(__file__).with_name("index_groups.toml")
+UNGROUPED = "index_ungrouped"
+BROAD = "Broad Market"
+TECHNOLOGY = "Technology"
+MIXED_THEMES = "Mixed Themes"
+EQUITY_BOND = "Equity & Bond Mix"
+MULTI = "MULTI"
+AGGREGATE = "Aggregate Bonds"
+GOVERNMENT = "Government Bonds"
+MONEY = "Money Market"
+YEARS = re.compile(r"(\d{1,2})(?:\s?[-~]\s?(\d{1,2}))?\s?(\+)?\s?-?(?:년|years?\b|yrs?\b|y\b)\s?(\+)?", re.I)
+MONTHS = re.compile(r"(\d{1,2})(?:\s?[-~]\s?(\d{1,2}))?\s?-?(?:개월|months?\b|m\b)", re.I)
+MATURITIES = ("short", "intermediate", "long")
+NOISE = re.compile(r"[\s\W_]+|\d+(?:\.\d+)?%?")
+CJK = re.compile(r"[가-힣]")
+SPLIT = re.compile(r"(?<!\d)(\d0)\s?[:/]?\s?(\d0)(?!\d)")
+BUSINESS_GROUP = re.compile(r"([가-힣A-Za-z]{2,8}?)그룹")
+GENERIC_REGIONS = ("GLOBAL", "EM", "ASIA", "LATAM")
+GENERIC_THEMES = ("Infrastructure", "Materials", TECHNOLOGY)
+REGION_CODES = {"DE": "EU", "FR": "EU", "EUROPE": "EU", "HK": "CN"}
+BOND_ORDER = ("Preferred Securities", MONEY, "High Yield Bonds", "Mortgage & Securitized", "Municipal Bonds",
+              "Corporate Bonds", "Central Bank Bonds", GOVERNMENT, AGGREGATE)
+
+
+@dataclass(frozen=True)
+class IndexGroup:
+    path: tuple[str, ...] | None
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class Reading:
+    found: dict[str, tuple[str, ...]]
+    unknown: tuple[str, ...]
+
+    def get(self, kind: str) -> tuple[str, ...]:
+        return self.found.get(kind, ())
+
+
+def _literal(word: str) -> str:
+    pattern = "".join(re.escape(c) + (r"\s?" if CJK.match(c) and CJK.match(n) else "")
+                      for c, n in zip(word, word[1:] + " "))
+    pattern = pattern.replace(r"\ ", r"[\s-]+")
+    if len(word) == 1 and CJK.match(word):
+        return rf"(?<![가-힣]){pattern}(?![가-힣])"
+    left = r"(?<![A-Za-z])" if word[0].isascii() and word[0].isalpha() else ""
+    right = r"(?![A-Za-z])" if word[-1].isascii() and word[-1].isalpha() else ""
+    return left + pattern + right
+
+
+class Rules:
+    def __init__(self, path: Path = DEFAULT_RULES):
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        self.cuts = data["cuts"]
+        self.meanings: dict[str, list[tuple[str, str]]] = {}
+        self.families = tuple((region, re.compile(p)) for region, patterns in data["families"].items() for p in patterns)
+        self.aliases = data["aliases"]
+        for region, words in (*COUNTRIES.items(), *data["regions"].items()):
+            self._add("|".join(w for w in words.split("|") if w != "KRX"), "region", region)
+        for region, words in data["implied"].items():
+            self._add(words, "implied", region)
+        for region, words in data["companies"].items():
+            self._add(words, "region", region)
+            for word in words.split("|"):
+                self._add(word, "company", word)
+        for kind, words in data["providers"].items():
+            self._add(words, "provider", kind)
+        for kind in ("neutral", "vague", "broad", "mixed", "allocation"):
+            self._add(data[kind]["words"], kind, kind)
+        for word in data["strategy"]["words"].split("|"):
+            self._add(word, "strategy", word)
+        for levels, words in SECTORS.items():
+            self._add(words, "theme", self.segment(levels))
+        for kind, table in (("theme", "themes"), ("style", "styles"), ("bond", "bonds"), ("currency", "currencies")):
+            for segment, words in data[table].items():
+                self._add(words, kind, segment)
+        for kind, words in data["commodities"].items():
+            self._add(words, *(("context", "context") if kind == "context" else ("commodity", kind)))
+        for group, words in data["benchmarks"].items():
+            self._add(words, "benchmark", group)
+        self.styles = tuple(data["styles"])
+        literals = sorted(self.meanings, key=len, reverse=True)
+        self.token = re.compile("|".join(f"(?P<w{n}>{_literal(w)})" for n, w in enumerate(literals)), re.I)
+        self.words = literals
+
+    def _add(self, words: str, kind: str, value: str) -> None:
+        for word in words.split("|"):
+            meaning = (kind, value)
+            known = self.meanings.setdefault(word.lower(), [])
+            if meaning not in known:
+                known.append(meaning)
+
+    def segment(self, levels: tuple[str, ...]) -> str:
+        for depth in range(len(levels), 0, -1):
+            if (segment := self.cuts.get(" > ".join(levels[:depth]))) is not None:
+                return segment
+        return levels[0]
+
+    def read(self, name: str) -> Reading:
+        for alias, written in self.aliases.items():
+            name = re.sub(rf"\b{re.escape(alias)}\b", written, name)
+        text = MIX.sub(" 혼합 ", YEARS.sub(" ", MONTHS.sub(" ", name)))
+        text = SPLIT.sub(lambda m: " Blend " if int(m[1]) + int(m[2]) == 100 else m[0], text)
+        matches = list(self.token.finditer(text))
+        starts, ends = [m.start() for m in matches] + [len(text)], [0] + [m.end() for m in matches]
+        gaps = [text[a:b] for a, b in zip(ends, starts)]
+        unknown = [gap.strip() for gap in gaps if NOISE.sub("", gap)]
+        found: dict[str, list[str]] = {}
+        for n, match in enumerate(matches):
+            word = match.group()
+            if CJK.match(word) and CJK.search(gaps[n][-1:]) or CJK.match(word[-1]) and CJK.match(gaps[n + 1]):
+                unknown.append(word)
+                continue
+            for kind, value in self.meanings[self.words[int(match.lastgroup[1:])]]:
+                values = found.setdefault(kind, [])
+                if value not in values:
+                    values.append(value)
+        for region, pattern in self.families:
+            if pattern.search(name) and "region" not in found:
+                found["region"] = [region]
+        business = BUSINESS_GROUP.search(name)
+        if business:
+            found["business"] = [business[1]]
+        return Reading({k: tuple(v) for k, v in found.items()}, tuple(unknown))
+
+
+@lru_cache(maxsize=1)
+def rules() -> Rules:
+    return Rules()
+
+
+def _maturity(name: str, evidence: Mapping) -> str | None:
+    spans = [(int(a), 99 if p or q else int(b or a)) for a, b, p, q in YEARS.findall(name)]
+    if len(spans) == 1:
+        low, high = spans[0]
+        return MATURITIES[0] if high <= 3 else MATURITIES[1] if high <= 10 else MATURITIES[2] if low >= 10 else None
+    if not spans and MONTHS.search(name):
+        return MATURITIES[0]
+    stated = [m for m in evidence.get("maturity", ()) if m in MATURITIES or m == "ultra_short"]
+    return None if len(stated) != 1 or spans else "short" if stated[0] == "ultra_short" else stated[0]
+
+
+def _region(read: Reading, evidence: Mapping) -> tuple[str | None, str | None]:
+    named = {REGION_CODES.get(r, r) for r in read.get("region")}
+    stated = {REGION_CODES.get(c, c) for c in evidence.get("country", ())}
+    known = stated.copy().pop() if len(stated) == 1 else None
+    specific = named - set(GENERIC_REGIONS) or named
+    if len(specific) > 1:
+        return MULTI, None
+    if specific:
+        region = specific.pop()
+        conflict = known and known != region and region not in GENERIC_REGIONS and known not in GENERIC_REGIONS
+        return (None, "conflict") if conflict else (region, None)
+    if known:
+        return known, None
+    if len(implied := read.get("implied")) == 1:
+        return implied[0], None
+    if len(stated) > 1:
+        return None, "conflict"
+    return ("KR", None) if "native" in read.get("provider") and not read.unknown else (None, "region")
+
+
+def _equity(read: Reading, evidence: Mapping, table: Rules) -> tuple[tuple[str, ...] | None, str | None]:
+    themes = [t for t in read.get("theme") if t not in GENERIC_THEMES] or \
+        [t for t in GENERIC_THEMES if t in read.get("theme")][:1]
+    styles = [s for s in table.styles if s in read.get("style")]
+    benchmarks = [b.partition(" > ")[::2] for b in read.get("benchmark")]
+    region, problem = _region(read, evidence)
+    if len(benchmarks) == 1 and region is None and problem == "region":
+        region, problem = benchmarks[0][0], None
+    business, companies = read.get("business"), read.get("company")
+    plain = not read.unknown and not read.get("vague")
+    levels = [tuple(path) for path in evidence.get("levels", ())]
+    if business:
+        segment = ("Business Group", business[0])
+    elif len(themes) > 1 or read.get("mixed"):
+        segment = (MIXED_THEMES,)
+    elif themes:
+        segment = (themes[0],)
+    elif styles:
+        segment = (styles[0],)
+    elif len(benchmarks) == 1 and not read.unknown:
+        segment = (benchmarks[0][1],)
+    elif len(companies) == 1 and plain and not read.get("broad"):
+        segment = ("Single Stock", companies[0])
+    elif len(levels) == 1 and levels[0]:
+        segment = (table.segment(levels[0]),)
+    elif plain and not companies and not read.get("commodity") and (read.get("broad") or read.get("provider")):
+        segment = (BROAD,)
+    else:
+        return None, "segment"
+    return (None, problem) if problem else ((EQUITY, region, *segment), None)
+
+
+def _bond(name: str, read: Reading, evidence: Mapping) -> tuple[tuple[str, ...] | None, str | None]:
+    kinds = read.get("bond")
+    if kinds == (AGGREGATE,) and (read.get("theme") or read.get("style") or read.get("benchmark")):
+        return None, "composite"
+    kind = next((k for k in BOND_ORDER if k in kinds), AGGREGATE)
+    if kind == "Corporate Bonds" and {GOVERNMENT, "Central Bank Bonds"} & set(kinds):
+        kind = AGGREGATE
+    region, problem = _region(read, evidence)
+    if problem:
+        return None, problem
+    maturity = None if kind == MONEY else _maturity(name, evidence)
+    return (FIXED_INCOME, region, kind, *([maturity] if maturity else [])), None
+
+
+def _commodity(read: Reading) -> tuple[str, ...]:
+    kinds = read.get("commodity") or ("Energy",)
+    return COMMODITIES, kinds[0] if len(kinds) == 1 else "Broad Commodities"
+
+
+def index_group(name: str, evidence: Mapping | None = None) -> IndexGroup:
+    evidence, table = evidence or {}, rules()
+    read = table.read(name)
+    stated = {EQUITY if c == INDEX else c for c in evidence.get("asset_class", ())}
+    bonds, commodities = read.get("bond"), read.get("commodity")
+    commodity = read.get("context") and (commodities or read.get("theme") == ("Energy",) and not read.get("region"))
+    if any(word != "Short" or not bonds for word in read.get("strategy")):
+        return IndexGroup(None, "strategy")
+    equities = any(read.get(kind) for kind in ("theme", "style", "benchmark", "company", "broad", "business"))
+    if read.get("allocation") or read.get("mixed") and (bonds or commodities or stated == {MULTI_ASSET} or MIX.search(name)):
+        path, problem = (MULTI_ASSET, "Other Mix" if commodities and not (bonds and equities) else EQUITY_BOND), None
+    elif bonds:
+        path, problem = _bond(name, read, evidence)
+    elif read.get("currency"):
+        path, problem = (FX, read.get("currency")[0]), None
+    elif commodity or commodities and stated == {COMMODITIES}:
+        path, problem = _commodity(read), None
+    elif commodities and not equities:
+        path, problem = None, "asset_class"
+    else:
+        path, problem = _equity(read, evidence, table)
+    if path and stated and path[0] not in stated:
+        return IndexGroup(None, "conflict")
+    return IndexGroup(path, problem)
