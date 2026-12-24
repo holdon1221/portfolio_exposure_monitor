@@ -57,6 +57,12 @@ def test_app_uses_no_storage_or_innerhtml():
     assert 'cache: "no-store"' in js and "setInterval(() => refresh(true), 10000)" in js
 
 
+def test_index_view_opens_grouped_and_keeps_the_exact_indices():
+    html, js = (WEB / "index.html").read_text(), (WEB / "app.js").read_text()
+    assert html.index('value="index_group"') < html.index('value="index"')
+    assert "r.indices.map(" in js and "money(d[measure], rate)" in js
+
+
 def test_vendor_license_present():
     assert "Apache License" in (WEB / "vendor/ECHARTS_LICENSE").read_text()
     assert "Apache" in (WEB / "vendor/ECHARTS_NOTICE").read_text()
