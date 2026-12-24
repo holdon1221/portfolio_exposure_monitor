@@ -252,6 +252,40 @@ def test_reconciliation_failures_are_indeterminate(tr, mutate, check):
     assert fetch.detail["reconciliation"][check] is False
 
 
+def same_day_purchase(prsm):
+    fake = Fake()
+    rows = [{"stk_cd": "A005930", "rmnd_qty": "10", "cur_prc": "+72000", "pur_amt": "700000", "evlt_amt": "720000",
+             "pur_cmsn": "100", "sell_cmsn": "110", "tax": "1080", "tdy_buyq": "10"},
+            {"stk_cd": "A069500", "rmnd_qty": "5", "cur_prc": "+35000", "pur_amt": "175000", "evlt_amt": "175000",
+             "pur_cmsn": "20", "sell_cmsn": "20", "tax": "0", "tdy_buyq": "5"}]
+    fake.overrides["kt00018"] = lambda r: httpx.Response(200, json=dict(
+        KT00018_P1, tot_evlt_amt="895000", prsm_dpst_aset_amt=prsm, acnt_evlt_remn_indv_tot=rows))
+    fake.overrides["kt00001"] = lambda r: httpx.Response(200, json=dict(
+        KT00001, entr="1000000", d1_entra="1000000", d2_buy_exct_amt="875120", d2_entra="124880"))
+    return run(make(fake, creds=dict(CREDS, include_us=False)))
+
+
+def test_same_day_purchase_reconciles_net_of_selling_costs_without_reducing_nav():
+    from portfolio_monitor.classification.resolver import Classifier
+    from portfolio_monitor.exposure.valuation import Market, value_account
+
+    fetch = same_day_purchase("1018670")
+    assert fetch.nav_quality is NavQuality.EXACT and all(fetch.detail["reconciliation"].values())
+    assert fetch.cash == {"KRW": Decimal("124880")} and fetch.unsettled == {"KRW": Decimal("-875120")}
+    assert fetch.detail["reported_totals_krw"]["domestic_selling_costs"] == Decimal("1210")
+    assert value_account(fetch, Market({}, {"KRW": Decimal(1)}), Classifier({}), lambda k: None).nav_krw \
+        == Decimal("1019880")
+    rows = fetch.raw[0].payload["acnt_evlt_remn_indv_tot"]
+    assert [(r["sell_cmsn"], r["tax"]) for r in rows] == [("110", "1080"), ("20", "0")]
+
+
+@pytest.mark.parametrize("prsm", ["1019880", "1018760", "1018668"])
+def test_difference_not_explained_by_selling_costs_is_indeterminate(prsm):
+    fetch = same_day_purchase(prsm)
+    assert fetch.status is FetchStatus.OK and fetch.nav_quality is NavQuality.INDETERMINATE
+    assert [k for k, ok in fetch.detail["reconciliation"].items() if not ok] == ["domestic_total"]
+
+
 def test_liabilities_are_explicit_and_reconciled():
     fake = Fake()
     p1 = copy.deepcopy(KT00018_P1)
