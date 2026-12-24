@@ -45,10 +45,8 @@ def _merged(holdings) -> list[list]:
 
 def account_payload(holdings: list[tuple[InstrumentKey, Decimal | None]], nav: Decimal | None, status: str,
                     balances=(), contracts=()) -> dict:
-    reasons: dict[InstrumentKey, str] = {key: reason for key, _, reason in contracts if reason}
     return {"nav": nav, "status": status, "positions": _merged(holdings), "balances": _merged(balances),
-            "contracts": [[*row, reasons.get(InstrumentKey(*row[:3]))]
-                          for row in _merged((key, value) for key, value, _ in contracts)]}
+            "contracts": [[k.kind, k.venue, k.symbol, value, reason] for k, value, reason in contracts]}
 
 
 def record_day(conn: sqlite3.Connection, minute: datetime, payloads: dict[str, dict]) -> None:
@@ -134,6 +132,10 @@ def entries(accounts: dict[str, dict], account: str, version: str | None = None)
     return out
 
 
+def recorded_keys(conn: sqlite3.Connection) -> set[InstrumentKey]:
+    return {e.key for _, accounts in load_days(conn)[-1:] for e in entries(accounts, "*")}
+
+
 def out_of_scope(entry: Entry, version: str | None) -> str | None:
     key = entry.key
     if entry.reason and entry.reason != "unvalued":
@@ -208,6 +210,7 @@ class Component:
     found: dict
     returns: list[float] | None
     unvalued: int = 0
+    gross: Decimal = ZERO
 
 
 def components(accounts: dict[str, dict], account: str, estimates: Estimates, minute: datetime) -> list[Component]:
@@ -222,6 +225,7 @@ def components(accounts: dict[str, dict], account: str, estimates: Estimates, mi
                 entry.key, entry.contract, ZERO, reason, scope is None, estimate,
                 None if reason else usd_returns(estimate) if estimate else [])
         found.value += entry.value or ZERO
+        found.gross += abs(entry.value or ZERO)
         found.unvalued += entry.value is None
     return list(merged.values())
 

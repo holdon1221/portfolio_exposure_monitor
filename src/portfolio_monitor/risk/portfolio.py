@@ -68,7 +68,7 @@ def portfolio_view(accounts: dict[str, dict], account: str, estimates: Estimates
     nav = Decimal(payload["nav"]) if payload.get("nav") is not None else None
     defined = nav is not None and nav > 0 and payload["status"] == "ok"
     found = components(accounts, account, estimates, minute)
-    modeled = [c for c in found if c.returns is not None and c.value]
+    modeled = [c for c in found if c.returns is not None and (c.value or not c.unvalued)]
     total, shares = euler([(c.value / nav, c.returns) for c in modeled], estimates.horizon) if defined else (None, [])
     split = {id(c): share for c, share in zip(modeled, shares)}
     rows = sorted((_row(c, nav if defined else None, split.get(id(c)), estimates.horizon) for c in found),
@@ -89,8 +89,8 @@ def portfolio_view(accounts: dict[str, dict], account: str, estimates: Estimates
 
 
 def _coverage(found: list[Component]) -> dict:
-    gross = sum((abs(c.value) for c in found), ZERO)
-    modeled = sum((abs(c.value) for c in found if c.returns is not None), ZERO)
+    gross = sum((c.gross for c in found), ZERO)
+    modeled = sum((c.gross for c in found if c.returns is not None), ZERO)
     return {"gross": gross, "net": sum((c.value for c in found), ZERO), "modeled": modeled,
             "modeled_pct": modeled / gross * 100 if gross else None, "count": len(found),
             "modeled_count": sum(c.returns is not None for c in found)}
