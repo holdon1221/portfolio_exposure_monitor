@@ -5,11 +5,12 @@ import json
 import re
 import tomllib
 import sqlite3
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from portfolio_monitor.classification.etf_names import benchmark
 from portfolio_monitor.classification.taxonomy import Taxonomy, TaxonomyError
 from portfolio_monitor.exposure.lookthrough import CASH_EQUIVALENT, EQUITY, FIXED_INCOME, INDEX, Classification, \
     symbol as entity_key
@@ -138,13 +139,15 @@ def _product(taxonomy: Taxonomy, item: dict, bounds: tuple[Decimal, Decimal, Dec
         if maturity == "ultra_short" and multiple == 1:
             cls = Classification(CASH_EQUIVALENT, entity="ultra_short_bond")
         else:
-            cls = Classification(FIXED_INCOME, entity=entity, country=country or region, maturity=maturity)
+            cls = Classification(FIXED_INCOME, entity=entity, country=country or region, index=index,
+                                 maturity=maturity)
     else:
         if cash_kind not in CASH_KINDS or levels or multiple != 1:
             raise TaxonomyError("cash-equivalent products need a cash_kind and no leverage")
         cls = Classification(CASH_EQUIVALENT, entity=cash_kind)
     digest = hashlib.sha256(json.dumps([item, [str(b) for b in bounds]], sort_keys=True, default=str).encode())
-    entry = json.dumps({"type": kind_type, "multiple": str(multiple), "classification": asdict(cls),
+    stored = {k: v for k, v in asdict(cls).items() if k != "active"}
+    entry = json.dumps({"type": kind_type, "multiple": str(multiple), "classification": stored,
                         "document": document, "document_date": document_date}, sort_keys=True)
     return Product(InstrumentKey(kind, venue, symbol), kind_type, multiple, cls, document, document_date,
                    digest.hexdigest(), entry)
@@ -177,14 +180,14 @@ def _key_text(key: InstrumentKey) -> str:
 def record_products(conn: sqlite3.Connection, products: dict[InstrumentKey, Product], now: datetime) -> int:
     written = 0
     with write_tx(conn):
-        latest = {r[0]: r[1] for r in conn.execute(
-            """SELECT instrument_key, digest FROM product_versions v WHERE version_id = (
+        latest = {r[0]: (r[1], r[2]) for r in conn.execute(
+            """SELECT instrument_key, digest, entry FROM product_versions v WHERE version_id = (
                  SELECT version_id FROM product_versions WHERE instrument_key = v.instrument_key
                  ORDER BY recorded_at DESC, version_id DESC LIMIT 1)""")}
         rows = {_key_text(k): (p.digest, p.entry) for k, p in products.items()}
-        rows |= {k: (None, None) for k, digest in latest.items() if digest is not None and k not in rows}
+        rows |= {k: (None, None) for k, (digest, _) in latest.items() if digest is not None and k not in rows}
         for key, (digest, entry) in sorted(rows.items()):
-            if latest.get(key) != digest:
+            if latest.get(key, (None, None)) != (digest, entry):
                 conn.execute("INSERT INTO product_versions (instrument_key, recorded_at, digest, entry) "
                              "VALUES (?, ?, ?, ?)", (key, iso(now), digest, entry))
                 written += 1
@@ -209,8 +212,9 @@ class ProductLookup:
                 continue
             try:
                 stored = json.loads(entry)
+                cls = Classification(**stored["classification"])
                 product = Product(instrument, stored["type"], Decimal(stored["multiple"]),
-                                  Classification(**stored["classification"]), stored["document"],
+                                  replace(cls, index=benchmark(cls.index)), stored["document"],
                                   stored["document_date"], digest, entry, parse_iso(recorded), version_id)
             except (ValueError, TypeError, KeyError, ArithmeticError):
                 self.failed.append(key)

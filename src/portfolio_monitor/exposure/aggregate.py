@@ -10,6 +10,8 @@ DIMENSIONS = ("asset_class", "sector", "industry_group", "industry", "sub_indust
 LEVELS = ("sector", "industry_group", "industry", "sub_industry")
 HUNDRED = Decimal(100)
 UNASSIGNED = "unassigned"
+NO_INDEX = "no_index"
+INDEX_MISSING = "index_missing"
 METHOD = "product-exposure-v2"
 ZERO = Decimal(0)
 CATEGORY = "category"
@@ -22,8 +24,11 @@ def _bucket_key(leaf: Leaf, dimension: str) -> tuple[str, str]:
         return c.asset_class, c.asset_class
     if dimension == "entity":
         return leaf.entity, leaf.entity
-    if dimension in ("index", "country"):
-        value = getattr(c, dimension) or UNASSIGNED
+    if dimension == "country":
+        return c.country or UNASSIGNED, c.country or UNASSIGNED
+    if dimension == "index":
+        direct = not c.fund and len(leaf.path) == 1 and c.asset_class != UNKNOWN
+        value = c.index or (NO_INDEX if c.active or direct else INDEX_MISSING)
         return value, value
     if c.entity and (c.asset_class == INDEX or c.fund and c.asset_class in (COMMODITIES, FX)):
         return f"{c.asset_class} > {c.entity}", c.entity
