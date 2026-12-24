@@ -1,0 +1,168 @@
+[regions]
+KR = "Korea|Korean|국내|국고채|통안채|국고통안|MSB|KTB|KTB Futures|국채선물|KOFR|KOSPI|KOSDAQ|KTOP|KRW Cash|K|KQ|한·중|한중"
+US = "US|U.S.|USA|United States|America|American|S&P 500|S&P 100|S&P 400|S&P 600|S&P MidCap 400|S&P SmallCap 600|S&P Composite 1500|NASDAQ|NASDAQ 100|Dow Jones Industrial Average|Russell|US Corporate|PHLX|SOFR|SOFR Daily|미국채|미국국채"
+CN = "China|Chinese|CSI|Hang Seng|HSTECH|Hong Kong|Hong Kong-listed|홍콩|항셍|SSE|SZSE|한·중|한중"
+JP = "Japan|Japanese|Nikkei|TOPIX|Tokyo Stock Exchange|JPX|도쿄"
+IN = "India|Indian|Nifty|Sensex"
+EU = "Europe|European|EURO|Eurozone|Euro|STOXX|EURO STOXX|DAX|독일|Germany|German|France|CAC 40|Italy|Spain|Netherlands|프랑스"
+GB = "UK|United Kingdom|FTSE 100|FTSE 250|영국"
+CH = "Switzerland|Swiss|스위스"
+CA = "Canada|Canadian|캐나다"
+AU = "Australia|Australian|호주"
+TW = "Taiwan|Taiwanese|TAIEX|대만"
+VN = "Vietnam|베트남|VN30"
+ID = "Indonesia|인도네시아"
+TH = "Thailand|태국"
+MY = "Malaysia|말레이시아"
+PH = "Philippines|필리핀"
+SG = "Singapore"
+BR = "Brazil|브라질"
+MX = "Mexico|멕시코"
+SA = "Saudi Arabia|사우디|사우디아라비아"
+TR = "Turkey|Türkiye|튀르키예"
+ZA = "South Africa|남아공"
+PL = "Poland|폴란드"
+RU = "Russia|러시아"
+LATAM = "Latin America|라틴|중남미"
+ASIA = "Asia|Asian|ASIA50|Asia Pacific|ASEAN|아세안"
+EM = "Emerging|Emerging Market|Emerging Markets|EM|신흥국|이머징|이머징마켓"
+GLOBAL = "Global|World|ACWI|EAFE|International|Developed|Developed Markets|All-World|토탈월드"
+
+[companies]
+KR = "삼성|삼성전자|삼성전기|SK하이닉스|하이닉스|SK|LG|LG전자|현대차|기아|두산|한화|포스코|카카오|네이버|Samsung|SK hynix|Hyundai"
+US = "엔비디아|테슬라|애플|구글|Google|알파벳|아마존|마이크로소프트|마이크로|팔란티어|버크셔|샌디스크|스페이스X|메타|NVIDIA|TSLA|Tesla|Apple|Berkshire|Eli Lilly|Palantir|Microsoft|Amazon|Alphabet"
+CN = "알리바바|텐센트|샤오미|Alibaba|Tencent"
+TW = "TSMC"
+
+[providers]
+native = "KRX|FnGuide|Fn|MKF|FnGuide-RAFI|WISE|WISE-KAP|iSelect|KEDI|KAP|KIS|KOBI|MK|NICE|DeepSearch|Akros|에프앤가이드"
+other = "Solactive|SOLACTIVE|MSCI|FTSE|S&P|Dow Jones|DowJones|다우존스|Indxx|INDXX|Bloomberg|FactSet|FACTSET|ICE|ICE BofA|BofA|BofAML|BofaAML|NYSE|NYSE Arca|Cboe|MVIS|MarketVector|MorningStar|Morningstar|WisdomTree|Mirae Asset|Global X|BlueStar|Markit|iBoxx|STOXX|CRSP|Nasdaq Clean Edge|NASDAQ OMX|OMX|Clean Edge|Intellidex|Dynamic|S-Network|EQM|Zacks|ROBO Global|ROBO|Kelly|BNY|Alerian|VettaFi|Kensho|iEdge|BITA|RAFI|JPX|CSI|SZSE|SSE|Intercontinental Exchange|Credit Suisse"
+
+[implied]
+US = "Treasury|Treasuries|Treasury Bond|Treasury Note|T-Bond|Ultra T-Bond|T-Bill|T-Bills"
+
+[families]
+US = ["^(?:S&P )?.+ Select Sector$", "^S&P .+ Select Industry$"]
+
+[aliases]
+"SAMs" = "삼성그룹"
+
+[neutral]
+words = "Index|지수|지수PR|인덱스|Select|Listed|Capped|Cap|Equal Weight|Equal Weighted|동일가중|TOP|Top|Plus|플러스|PLUS|MAX|Custom|Enhanced|Core|Broad|Total|Composite|Total Market|Standard|IMI|ADR|Investable|주식|Equity|Equities|Stock|Stocks|Futures|선물|Spot|현물|Price|Return|Total Return|PR|TR|NTR|ER|Net|Gross|Covered Call|커버드콜|콜매도|BuyWrite|Buy-Write|PutWrite|Premium|프리미엄|Target|타겟|타겟프리미엄|Daily|데일리|데일리옵션|옵션|Weekly|위클리|Monthly|참여|분배|Distribution|Decrement|Partial|OTM|ATM|Contingent|Volatility Contingent|FW|EW|SW|Hedged|Yen Hedged|Unhedged|헤지|엔화노출|환노출|노출|KRW|USD|JPY|and|of|with|the|및|ESG|ESG Leaders|ESG Universal|Universal|유니버설|Scored & Screened|Screened|사회책임경영지수|사회책임|탄소효율|A|B|S|X|W|V1|V2|V3|II|III|UCITS|Series|25/50|초대형제외|단기|중기|장기|Short-Term|Short Term|Ultra Short|대형|AAA|AA|BBB"
+
+[vague]
+words = "Industry|Industries|Sector|산업|테마|Thematic|Themes|Theme|업종|섹터|Companies|Company|기업|혁신기업|Group|그룹|그룹주|Fixed|고정|핵심|포커스|Focus|주도|Leaders|Leading|리더스|밸류체인|Value Chain|Supply Chain|관련주|대표|Securities|ETF|가격|Next Generation|Exponential|Innovative|Exposure|소부장|장비|설비|공정|부품|소재부품장비"
+
+[strategy]
+words = "Long/Short|Long-Short|롱|숏|Short|Inverse|인버스|Market Neutral|마켓뉴트럴|Merger|Arbitrage|Buffer|버퍼|Volatility|VIX|변동성지수|ex|Excluding|제외|Dispersion|Managed Futures"
+
+[cuts]
+"Information Technology" = "Technology"
+"Information Technology > Semiconductors & Equipment" = "Semiconductors"
+"Information Technology > Software" = "Software & Internet"
+"Communication Services" = "Media & Communications"
+"Consumer Discretionary > Automobiles" = "Autos & Mobility"
+"Consumer Staples > Household & Personal Products" = "Cosmetics"
+"Industrials > Capital Goods > Aerospace & Defense" = "Aerospace & Defense"
+"Industrials > Capital Goods > Shipbuilding" = "Shipbuilding"
+"Industrials > Capital Goods > Construction & Engineering" = "Construction"
+
+[themes]
+"Semiconductors" = "Semiconductor|Semiconductors|Semiconductor Chip|Chip Makers|Chipmakers|Fabless|HBM|DRAM|Memory|메모리|낸드|파운드리|비메모리|반도체코어테크|AI Custom Semiconductor|AI 반도체|AI반도체|AI Semiconductor|Semiconductor Materials and Equipment|Semiconductor Equipment|CPU반도체|CPU 반도체|CPU Semiconductor|Memory Semiconductor|AI 메모리|AI 반도체핵심장비"
+"Software & Internet" = "Software|Cybersecurity|Cyber Security|Cloud|Cloud Computing|Internet|Internet Content|SaaS|Platform|Interactive Media|Social Media|인터넷|플랫폼|클라우드|클라우드컴퓨팅|클라우드 인프라|AI소프트웨어|AI Software|AI Agents|Agentic AI|에이전틱AI|AI에이전트|E커머스|e커머스|E-Commerce|Online Retail"
+"Technology" = "Technology|Technology Sector|Information Technology|TECH|Tech|Big Tech|Big TECH|빅테크|테크|테크놀로지|IT|AI|AI테크|AI 테크|AI Tech|AI빅테크|Artificial Intelligence|인공지능|생성형AI|온디바이스AI|On-Device AI|AI테크플랫폼|혁신기술|Innovation|Disruptive Technology|프론티어테크|Technologies|AI 플랫폼|소버린AI|정보기술|Information Technology and Interactive Media & Services"
+"Digital Infrastructure & Hardware" = "Data Center|Data Centers|AI Data Center|Data Center & Tech Infrastructure|AI Optical Communication|Optical Communication|Networking|5G|데이터센터|AI데이터센터|AI 데이터센터|데이터센터인프라|광통신|네트워크|네트워크 인프라|MLCC|MLCC and Semiconductor Substrate|기판|AI기판|Hardware|하드웨어"
+"Quantum Computing" = "Quantum|Quantum Computing|양자컴퓨팅"
+"Robotics & Automation" = "Robotics|Robot|Robots|Humanoid|Humanoid Robot|Humanoid Robotics|Automation|Robotics & Automation|Robotics & Artificial Intelligence|로봇|로보틱스|휴머노이드|휴머노이드로봇|피지컬AI|AI&로봇|K휴머노이드"
+"Aerospace & Defense" = "Defense|Defence|Aerospace|Aerospace & Defense|Space|Space Tech|Space Satellite Communications|Satellite|Drone|Drones|방산|방위산업|우주|우주테크|우주항공|우주항공테크|항공우주|항공|드론|드론UAM|UAM|위성"
+"Batteries" = "Battery|Batteries|Lithium|Lithium & Battery|2차전지|이차전지|배터리|전고체|전고체배터리|실리콘음극재|양극재|리튬|2차전지소재|2차전지핵심소재|리사이클링|ESS"
+"Autos & Mobility" = "Auto|Autos|Automobile|Automobiles|Automotive|Electric Vehicle|Electric Vehicles|EV|Autonomous|Autonomous & Electric Vehicles|Autonomous Driving|Self-Driving|Smart Transportation|Mobility|전기차|수소차|전기&수소차|자율주행|로보택시|스마트카|모빌리티|친환경차"
+"Nuclear & Power Infrastructure" = "Nuclear|Nuclear Energy|SMR|Uranium|Electricity|Power Infrastructure|Smart Grid|Smart Grid Infrastructure|Grid|Electrification|원자력|원전|SMR원자력|우라늄|전력|AI전력|AI 전력|전력인프라|전력설비|전력기기|전력설비투자|전력핵심설비|전력핵심인프라|AI전력핵심설비|AI전력기기|AI전력핵심인프라|전력그리드"
+"Clean Energy" = "Clean Energy|Clean Energy Transition|Green Energy|Renewable|Renewable Energy|Solar|Photovoltaic|Wind|Wind Energy|Hydrogen|Hydrogen Economy|Hydrogen and NextGen Fuel Cell|Fuel Cell|Green Infrastructure|Carbon Efficient|신재생|신재생에너지|친환경|친환경에너지|클린에너지|태양광|풍력|수소|수소 경제|수소경제|연료전지|기후변화|기후변화 솔루션|그린뉴딜|태양광 & ESS"
+"Health Care" = "Health Care|Healthcare|Biotech|Biotechnology|Biotech Drugs|Pharma|Big Pharma|Pharmaceutical|Pharmaceuticals|Drugs|Medical|Medical Device|Medical Devices|Medtech|Genomics|Obesity Treatment|Life Sciences|의료|의료AI|메디컬|메디컬AI|비만|비만 산업|비만치료제|바이오|바이오테크|제약|헬스케어|의료기기"
+"Financials" = "Financial|Financials|Bank|Banks|Banking|Regional Banks|Insurance|Broker-Dealers|Fintech|Capital Markets|초대형IB|금융지주|금융 & 지주|금융테크|은행|증권|보험"
+"Energy" = "Energy|Oil & Gas|Oil & Gas Exploration & Production|Exploration & Production|Upstream|Midstream|MLP|Natural Gas Value Chain|Gas Infrastructure|Energy Infrastructure|Oil Services|에너지|에너지화학|에너지/화학|정유|원유에너지기업"
+"Materials" = "Materials|Metals & Mining|Metal & Mining|Steel|Chemicals|Rare Earth|Rare Earth/Strategic Metals|Strategic Metals|Copper Miners|소재|철강|철강/소재|화학|희토류|비철금속"
+"Natural Resources" = "Natural Resources|Upstream Resources|Resources|천연자원"
+"Gold Miners" = "Gold Miners|Gold Mining|Junior Gold Miners|Silver Miners|금채굴|금채굴기업"
+"Industrials" = "Industrial|Industrials|Machinery|Transportation|Airlines|Airline|Logistics|Manufacturing|기계|기계장비|산업재|중공업|조선해운|운송|설비투자|해운"
+"Shipbuilding" = "Shipbuilding|조선|조선기자재"
+"Construction" = "Construction|Homebuilders|Home Construction|Engineering & Construction|건설"
+"Utilities" = "Utilities|Utility|유틸리티"
+"Real Estate" = "Real Estate|Realty|REIT|REITs|Property|부동산|리츠|부동산리츠|오피스 리츠|프라임 오피스 리츠|부동산리츠인프라|리츠부동산인프라"
+"Infrastructure" = "Infrastructure|인프라"
+"Agribusiness" = "Agribusiness|Agriculture Producers|농업|농업융복합|농업융복합산업"
+"Consumer Discretionary" = "Consumer Discretionary|Consumer Cyclical|Luxury|Luxury Goods|Retail|Travel|Leisure|Gaming & Leisure|Consumer Trend|CONSUMER TREND|Billion Consumer|Consumer|경기소비재|여행|여행레저|명품|럭셔리|골프|소비|성장소비주도|내수|내수주"
+"Holding Companies" = "지주회사|지주|Holding Companies"
+"Consumer Staples" = "Consumer Staples|Staples|Food & Beverage|Food|필수소비재|생활소비재|음식료|푸드|경기방어소비재"
+"Cosmetics" = "Cosmetics|Beauty|화장품|뷰티"
+"Media & Communications" = "Communication Services|Communications|Telecom|Media|Media & Entertainment|Entertainment|Video Games|Video Gaming|Esports|게임|K게임|게임 테크|미디어|미디어컨텐츠|콘텐츠|K콘텐츠|엔터|드라마|웹툰|웹툰&드라마|K-POP|KPOP|K-POP & 미디어|커뮤니케이션서비스|메타버스|통신"
+
+[styles]
+"Dividend & Shareholder Return" = "Dividend|Dividends|High Dividend|Dividend Aristocrats|Dividend Monarchs|Dividend Achievers|Dividend Growth|Dividend Growers|Yield|High Yield Equity|Buyback|Shareholder Yield|배당|고배당|배당성장|배당가치|배당귀족|배당주|고배당주|K고배당|KQ고배당|웰스 고배당|주주환원|자사주|생애배당"
+"Low Volatility" = "Low Volatility|Low Vol|Minimum Volatility|Min Vol|저변동|저변동성|최소변동성|로우볼"
+"Value & Quality" = "Value|Enhanced Value|Pure Value|Quality|Wide Moat|Cash Flow Kings|Free Cash Flow|Cash Cows|가치|가치주|밸류|벨류|퀄리티|퀄리티밸류|우량|셀렉트 밸류|셀렉트벨류"
+"Momentum" = "Momentum|모멘텀|주도업종|주도주"
+"Growth" = "Growth|Pure Growth|성장|성장주"
+"Small & Mid Cap" = "Small Cap|SmallCap|Small-Cap|Mid Cap|MidCap|Mid-Cap|Midcap|Small|중형주|중소형|중소형주|소형주"
+"Preferred Stock" = "우선주"
+
+[broad]
+words = "Large Cap|Large-Cap|Mega Cap|MegaCap|Blue Chip|Bluechip|대형주|블루칩|우량업종대표주|초대형주|All Cap|All Shares|Total Stock Market"
+
+[benchmarks]
+"KR > Broad Market" = "KOSPI|KOSPI 200|KOSPI 100|KOSPI 50|KRX 100|KRX 300|KTOP 30|Korea Value-up|코리아 밸류업|MSCI Korea|FnGuide TOP10"
+"KR > Growth" = "KOSDAQ|KOSDAQ 150|KOSDAQ Global|KOSDAQ TOP 10"
+"US > Broad Market" = "S&P 500|S&P 100|S&P Composite 1500|Dow Jones Industrial Average|Russell 1000|Russell 3000|CRSP US Total Market"
+"US > Semiconductors" = "Philadelphia Semiconductor|NYSE Semiconductor"
+"US > Health Care" = "Dynamic Pharmaceutical Intellidex"
+"US > Value & Quality" = "MorningStar Wide Moat Focus"
+"GLOBAL > Gold Miners" = "NYSE Arca Gold Miners"
+"US > Growth" = "NASDAQ 100|NASDAQ Composite|Russell 1000 Growth"
+"US > Small & Mid Cap" = "Russell 2000|Russell Midcap|Russell 2500|S&P MidCap 400|S&P SmallCap 600"
+"CN > Broad Market" = "CSI 300|CSI 100|CSI A50|CSI A500|FTSE China A50|FTSE China 50|SSE 50|SSE Composite|Hang Seng|Hang Seng China Enterprises"
+"CN > Small & Mid Cap" = "CSI 500|CSI 1000|CSI 2000"
+"CN > Growth" = "ChiNext|STAR 50|STAR 100"
+"CN > Technology" = "Hang Seng Tech|HSTECH"
+"JP > Broad Market" = "Nikkei 225|TOPIX|TOPIX 100|JPX-Nikkei 400"
+"EU > Broad Market" = "EURO STOXX 50|STOXX Europe 600|EURO STOXX|DAX|CAC 40"
+"GB > Broad Market" = "FTSE 100"
+"IN > Broad Market" = "Nifty 50|S&P BSE Sensex"
+"VN > Broad Market" = "VN30"
+"TW > Broad Market" = "TAIEX"
+"GLOBAL > Broad Market" = "MSCI World|MSCI ACWI|MSCI EAFE|FTSE All-World|FTSE Developed"
+"EM > Broad Market" = "MSCI EM|MSCI Emerging Markets"
+
+[bonds]
+"Government Bonds" = "국고채|국고통안|국채|국채선물|물가채|미국채|미국국채|TIPS|KTB|KTB Futures|Treasury|Treasuries|Treasury Bond|T-Bond|Ultra T-Bond|Treasury Note|T-Bill|T-Bills|Bund|Government Bond|Government|Sovereign|JGB"
+"Money Market" = "KOFR|SOFR|SOFR Daily|CD|CD금리|머니마켓|Money Market|KRW Cash|Cash Equivalent|Overnight|T-Bills Ultra Short"
+"Central Bank Bonds" = "통안채|단기통안채|MSB"
+"High Yield Bonds" = "High Yield Corporate|Liquid High Yield|High Yield Bond|High Yield|하이일드"
+"Corporate Bonds" = "회사채|금융채|은행채|전단채|여전채|크레딧|CREDIT|Credit|US Corporate|USD Corporate|Euro Corporate|Corporate Bond|Corporates|Investment Grade|그룹채권|IG"
+"Mortgage & Securitized" = "MBS|Mortgage-Backed|Mortgage Backed|ABS|CLO"
+"Municipal Bonds" = "Municipal|Muni"
+"Preferred Securities" = "Preferred Securities|Preferred Stock|Fixed Rate Preferred Securities|우선증권|신종자본증권"
+"Aggregate Bonds" = "채권|국공채|종합채권|Bond|Bonds|Aggregate|Aggregate Bond|Fixed Income"
+
+[commodities]
+"Gold" = "Gold|금현물|국제금현물|국제금|골드|금"
+"Silver & Other Precious Metals" = "Silver|Platinum|Palladium|Precious Metals|은|은현물|백금|팔라듐|금은"
+"Energy" = "Crude Oil|WTI|Brent|Natural Gas|Gasoline|원유|천연가스"
+"Industrial Metals" = "Copper|North American Copper|Cash Copper|Aluminum|Nickel|Zinc|Industrial Metals|구리|구리실물|알루미늄|니켈"
+"Agriculture" = "Agriculture|Grains|Soybeans|Soybean|Corn|Wheat|Coffee|Sugar|Livestock|농산물|콩|옥수수|밀|커피"
+"Carbon Allowances" = "Carbon|EUA|Carbon Emission Allowances|Carbon Futures|탄소배출권"
+"Broad Commodities" = "Commodity|Commodities|원자재"
+context = "GSCI|Futures|선물|Spot|현물|금현물|국제금현물|은현물|구리실물|Commodity|Commodities|EUA|Emission|Carbon Futures|Carbon Emission Allowances|탄소배출권|DBIQ|Bullion|LBMA"
+
+[currencies]
+"USD/KRW" = "미국달러선물|미국달러|달러선물|USD/KRW"
+"JPY/KRW" = "엔선물|일본엔선물|일본엔|JPY/KRW"
+"EUR/KRW" = "유로선물|EUR/KRW"
+"CNY/KRW" = "위안선물|CNY/KRW|CNH/KRW"
+"US Dollar Index" = "US Dollar Index|Dollar Index|DXY"
+
+[mixed]
+words = "혼합|채권혼합|국채혼합|국공채혼합|국고통안채 혼합|주식국채혼합|Blend|Blended"
+
+[allocation]
+words = "Balanced|Target Date|Target Risk|TDF|TRF|자산배분|멀티에셋|Multi-Asset|Multi Asset|Asset Allocation|Allocation"

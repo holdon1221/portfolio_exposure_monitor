@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+from portfolio_monitor.classification.index_groups import UNGROUPED, index_group
 from portfolio_monitor.classification.taxonomy import SECTORS
 from portfolio_monitor.exposure.lookthrough import CASH, CASH_EQUIVALENT, COMMODITIES, EQUITY, ETF_CASH, \
     ETF_UNITEMIZED, FIXED_INCOME, FX, INDEX, NON_RISK, STABLECOINS, UNKNOWN, Leaf, worst
@@ -15,6 +16,7 @@ INDEX_MISSING = "index_missing"
 METHOD = "product-exposure-v2"
 ZERO = Decimal(0)
 CATEGORY = "category"
+INDEX_GROUP = "index_group"
 AMOUNTS = ("long", "short", "long_pct", "short_pct", "net_pct", "gross_pct", "net_pct_of_known", "gross_pct_of_known")
 
 
@@ -46,13 +48,29 @@ def _bucket_key(leaf: Leaf, dimension: str) -> tuple[str, str]:
     return " > ".join(parts), parts[-1]
 
 
+def index_evidence(leaves: list[Leaf]) -> dict[str, dict[str, list]]:
+    out: dict[str, dict[str, list]] = {}
+    for leaf in leaves:
+        c = leaf.classification
+        if not c.fund or c.index is None or len(leaf.path) != 1:
+            continue
+        levels = [level for level in (c.sector, c.industry_group, c.industry, c.sub_industry) if level]
+        facts = out.setdefault(c.index, {})
+        for name, value in (("asset_class", c.asset_class), ("country", c.country), ("levels", levels),
+                            ("maturity", c.maturity)):
+            if value and value not in facts.setdefault(name, []):
+                facts[name].append(value)
+    return {index: {name: sorted(values) for name, values in facts.items() if values} for index, facts in out.items()}
+
+
 def _ratio(amount: Decimal, nav: Decimal | None) -> Decimal | None:
     return None if nav is None or nav <= 0 else amount / nav * HUNDRED
 
 
 def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unvalued: list[str] = (),
               derivatives: list[dict] = (), nav_exact: bool = True, accounts_complete: bool = True,
-              currencies: dict | None = None, fx_legs: list[dict] = (), currency_complete: bool = False) -> dict:
+              currencies: dict | None = None, fx_legs: list[dict] = (), currency_complete: bool = False,
+              evidence: dict | None = None) -> dict:
     ratio_nav = nav if nav_complete else None
     risk = [leaf for leaf in leaves if leaf.classification.asset_class not in NON_RISK]
     long = sum((leaf.exposure for leaf in risk if leaf.exposure > 0), ZERO)
@@ -84,6 +102,10 @@ def aggregate(leaves: list[Leaf], nav: Decimal | None, nav_complete: bool, unval
             b["net_pct_of_known"] = _ratio(b["net"], nav)
             b["gross_pct_of_known"] = _ratio(b["gross"], nav)
         dimensions[dimension] = buckets
+    evidence = index_evidence(leaves) if evidence is None else evidence
+    for index, bucket in dimensions["index"].items():
+        if evidence.get(index):
+            bucket["evidence"] = evidence[index]
     total_abs = sum((abs(leaf.exposure) for leaf in risk), ZERO)
     unknown_abs = sum((abs(leaf.exposure) for leaf in risk if leaf.classification.asset_class == UNKNOWN), ZERO)
     unclassified_equity = sum((abs(leaf.exposure) for leaf in risk if leaf.classification.asset_class == EQUITY
@@ -164,6 +186,40 @@ def _detail(label: str, b: dict) -> dict:
     return {"label": label, "long": long, "short": short, "net": long - short, "gross": long + short}
 
 
+def _add(total: dict, b: dict) -> None:
+    for f in AMOUNTS:
+        value = _amount(b.get(f))
+        total[f] = None if value is None or total[f] is None else total[f] + value
+    total["quality"] = worst(total["quality"], b["quality"])
+
+
+def index_groups(dimensions: dict) -> dict:
+    out: dict[str, dict] = {}
+    for index, b in dimensions.get("index", {}).items():
+        reason, parent = None, None
+        if index in (NO_INDEX, INDEX_MISSING, UNASSIGNED):
+            key, label = index, index
+        else:
+            group = index_group(index, b.get("evidence"))
+            reason = group.reason
+            key = " > ".join(group.path) if group.path else UNGROUPED
+            label, parent = (" > ".join(group.path[1:]), group.path[0]) if group.path else (UNGROUPED, None)
+        g = out.setdefault(key, {"label": label, "sector": parent, "quality": "exact", "indices": [],
+                                 **{f: ZERO for f in AMOUNTS}})
+        _add(g, b)
+        if key != index:
+            g["indices"].append({"key": index, "reason": reason, "quality": b["quality"], **_detail(b["label"], b)})
+    for g in out.values():
+        g["net"], g["gross"] = g["long"] - g["short"], g["long"] + g["short"]
+        g["indices"].sort(key=lambda d: d["gross"], reverse=True)
+    return out
+
+
+def buckets_at(dimensions: dict, level: str) -> dict:
+    derived = {CATEGORY: categories, INDEX_GROUP: index_groups}.get(level)
+    return derived(dimensions) if derived else dimensions.get(level, {})
+
+
 def categories(dimensions: dict) -> dict:
     out: dict[str, dict] = {}
     for path, b in dimensions.get("sub_industry", {}).items():
@@ -173,10 +229,7 @@ def categories(dimensions: dict) -> dict:
             c = out[key] = {"label": key.split(" > ")[-1] if key != path or sector else b["label"], "sector": sector,
                             "quality": "exact", "sub_industries": [], "entities": [],
                             **{f: ZERO for f in AMOUNTS}}
-        for f in AMOUNTS:
-            value = _amount(b.get(f))
-            c[f] = None if value is None or c[f] is None else c[f] + value
-        c["quality"] = worst(c["quality"], b["quality"])
+        _add(c, b)
         if sector and len(path.split(" > ")) == 4 and not path.endswith(" > unspecified"):
             c["sub_industries"].append(_detail(b["label"], b))
     for b in dimensions.get("entity", {}).values():

@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from portfolio_monitor.auth import COOKIE_NAME, SESSION_SECONDS, LoginLimiter, Sessions, verify_password
-from portfolio_monitor.exposure.aggregate import CATEGORY, DIMENSIONS, categories
+from portfolio_monitor.exposure.aggregate import CATEGORY, DIMENSIONS, INDEX_GROUP, buckets_at
 from portfolio_monitor.etf.rebalance import status_of
 from portfolio_monitor.etf.versions import version_at
 from portfolio_monitor.models import InstrumentKey, iso, minute_floor, parse_iso, utc_now
@@ -45,7 +45,7 @@ MAX_BARS = 1500
 LOGOUT_MARKER = "pem_logout"
 ACCOUNT_KEY = r"^(\*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
 TOTAL_FIELDS = ("nav_krw", "usd_krw", "cash", "stablecoins", "long", "short", "net", "gross")
-LEVEL = "^(" + "|".join(DIMENSIONS + (CATEGORY,)) + ")$"
+LEVEL = "^(" + "|".join(DIMENSIONS + (CATEGORY, INDEX_GROUP)) + ")$"
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
        "connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; "
        "frame-ancestors 'none'; form-action 'self'")
@@ -383,7 +383,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         row = _snapshot_row(conn, revision, _time(at, "at"))
         payload = _payload(conn, row["snapshot_id"], account)
         dimensions = payload.get("dimensions", {})
-        buckets = categories(dimensions) if level == CATEGORY else dimensions.get(level, {})
+        buckets = buckets_at(dimensions, level)
         ordered = sorted(buckets.items(), key=lambda kv: abs(Decimal(str(kv[1][measure]))), reverse=True)
         shares, denominators = _shares(payload, buckets)
         return jsonable({**_envelope(row), "usd_krw": row["usd_krw"], "account": account, "level": level,
@@ -408,7 +408,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
             stored = conn.execute("SELECT payload FROM exposure_snapshots WHERE snapshot_id = ? AND account_key = ?",
                                   (row["snapshot_id"], account)).fetchone()
             dimensions = unpack_limited(stored["payload"], budget).get("dimensions", {}) if stored else {}
-            bucket = (categories(dimensions) if level == CATEGORY else dimensions.get(level, {})).get(entity)
+            bucket = buckets_at(dimensions, level).get(entity)
             points.append({"as_of": row["minute"], "revision": row["revision"], "revision_kind": row["kind"],
                            "quality": row["nav_quality"], "completeness": row["completeness"],
                            "usd_krw": row["usd_krw"], "bucket": bucket})
