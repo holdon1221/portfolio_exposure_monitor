@@ -8,7 +8,7 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
-from portfolio_monitor.classification.etf_indexes import reviewed_funds
+from portfolio_monitor.classification.etf_indexes import FundEvidence, reviewed_funds
 from portfolio_monitor.classification.etf_names import NameFacts, classify_name, registered_type, tracked_index
 from portfolio_monitor.classification.products import maturity_bucket
 from portfolio_monitor.classification.taxonomy import Taxonomy, TaxonomyError
@@ -260,10 +260,21 @@ def _maturity(facts: NameFacts, now: datetime) -> str | None:
     return None
 
 
+def _read_fund(name: str, multiple: Decimal, tracked: str | None, exempt: bool,
+               known: FundEvidence | None) -> tuple[NameFacts | None, dict]:
+    facts, extra = classify_name(name, multiple, tracked, exempt), {}
+    if facts is None and known is not None and known.asset_class:
+        facts = registered_type(name, multiple, tracked, known.asset_class, known.country)
+        extra = {"filing": known.filing} if facts else {}
+    index = facts.index if facts else tracked_index(name, multiple, tracked)
+    return facts, extra | ({"index": index} if index else {})
+
+
 def sync_listing_funds(conn: sqlite3.Connection, taxonomy: Taxonomy, targets: set[InstrumentKey],
                        listings: dict[InstrumentKey, bool | None], now: datetime,
                        info: dict[InstrumentKey, tuple[str, Decimal | None]],
-                       profiles: dict[InstrumentKey, tuple[str | None, bool | None]] | None = None) -> None:
+                       profiles: dict[InstrumentKey, tuple[str | None, bool | None]] | None = None,
+                       official: dict[str, tuple[str, str]] | None = None) -> None:
     source = "toss_listing"
     previous = repo.latest_by_source(conn, source)
     rows = {}
@@ -287,15 +298,18 @@ def sync_listing_funds(conn: sqlite3.Connection, taxonomy: Taxonomy, targets: se
             if key.venue == "XKRX":
                 known = reviewed_funds().get(key.symbol)
                 known = known if known is not None and known.name == name else None
-                if known is not None and known.index:
-                    tracked = known.index
-                    evidence |= {"reviewed_index": known.index, "document": known.document}
-                facts = classify_name(name, multiple, tracked, bool(exempt))
-                if facts is None and known is not None and known.asset_class:
-                    facts = registered_type(name, multiple, tracked, known.asset_class, known.country)
-                    evidence |= {"filing": known.filing} if facts else {}
-                if facts is None and (index := tracked_index(name, multiple, tracked)):
-                    evidence["index"] = index
+                listed, published = (official or {}).get(key.symbol, (None, None))
+                if listed is None or listed.replace(" ", "") != name.replace(" ", ""):
+                    published = stored.get("official_index") if stored.get("name") == name else None
+                evidence |= {"official_index": published} if published else {}
+                reviewed = {"reviewed_index": known.index, "document": known.document} if known and known.index else {}
+                sources = [(published, {}), (reviewed.get("reviewed_index"), reviewed), (tracked, {})]
+                sources = [found for found in sources if found[0]] or [(None, {})]
+                readings = (_read_fund(name, multiple, source, bool(exempt), known) + (used,) for source, used in sources)
+                first = next(readings)
+                facts, extra, used = first if first[1].get("index") else next(
+                    (found for found in readings if found[1].get("index")), first)
+                evidence |= used | extra
         if facts is not None:
             found = {"basis": "provider", "country": facts.country, "index": facts.index, "issuer": facts.issuer,
                      "maturity": _maturity(facts, now)}

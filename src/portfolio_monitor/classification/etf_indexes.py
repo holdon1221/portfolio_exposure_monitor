@@ -19,15 +19,25 @@ FIELDS = {"symbol", "name", "date"}
 INDEX_FIELDS = {"index", "document"}
 TYPE_FIELDS = {"asset_class", "filing"}
 CLASSES = frozenset({EQUITY, FIXED_INCOME, MULTI_ASSET})
-VARIANT = re.compile(r"\((?:총수익(?:지수)?|시장가격|원화환산|TR|PR|ER|NTR|KRW|USD|H|(?:Net )?Total Return|Price Return)\)", re.I)
+_VARIANTS = (r"총수익(?:\s?지수)?|시장가격(?:\s?지수)?|원화환산|TR|PR|ER|NTR|KRW|USD|EUR|HKD|CNH|INR|TWD|H|(?:Net )?Total Ret(?:ur|ru)n|"
+             r"Price Return|Excess Return")
+VARIANT = re.compile(rf"\((?:{_VARIANTS})(?:,\s*(?:{_VARIANTS}))*\)", re.I)
 ENDING = re.compile(r"\s*(?:지수|인덱스|\bIndex)$", re.I)
+SPELLINGS = ((r"^S&P\s?500(?=\S| )", "S&P 500"), (r"^Dow ?Jones U\.?S\.?(?= )", "Dow Jones U.S."),
+             (r"^NASDAQ[- ]100(?= )", "NASDAQ 100"), (r"\bGOLD\b", "Gold"), (r"^KRX(?=[가-힣A-Z])", "KRX "),
+             (r"^(?:K|KOSPI\s?|코스피\s?)200\s*(?=\D)", "KOSPI 200 "), (r"^코스피\s*(?=\S)", "KOSPI "),
+             (r"^코스닥\s?150\s*(?=\D)", "KOSDAQ 150 "), (r"^코스닥\s*(?=\S)", "KOSDAQ "))
 RETURNS = re.compile(r"\s*(?:(?:(?:Net )?Total|Price|Excess) Return|\bN?TR|\bPR|\bER)$", re.I)
 SELECT_SECTOR = re.compile(r"(?:S&P )?(?:(?P<a>.+) Select Sector|Select Sector (?P<b>.+))", re.I)
 FAMILIES = {
-    "KOSPI": "종합(KOSPI)", "KOSDAQ": "종합(KOSDAQ)", "KOSDAQ Global": "코스닥글로벌", "Korea Value-up": "코리아밸류업",
-    "Hang Seng China Enterprises": "HSCEI(Hang Seng China Enterprise Index)|HSCEI", "Nifty 50": "CNX NIFTY",
-    "NASDAQ 100": "NASDAQ-100",
-    "3-Year KTB Futures": "국채선물지수(F-KTB)|국채선물(F-KTB)",
+    "KOSPI": "종합(KOSPI)|코스피", "KOSDAQ": "종합(KOSDAQ)|코스닥", "KOSDAQ Global": "코스닥글로벌", "Korea Value-up": "코리아밸류업",
+    "KOSPI 200": "코스피200|코스피200선물", "KOSDAQ 150": "코스닥150|코스닥150선물",
+    "Hang Seng China Enterprises": "HSCEI(Hang Seng China Enterprise Index)|HSCEI|Hang Seng China H", "Nifty 50": "CNX NIFTY",
+    "NASDAQ 100": "NASDAQ-100", "Russell 2000": "FTSE Russell 2000", "ChiNext": "SZSE ChiNext Price|SZSE ChiNext",
+    "CSI 100": "CSI A100", "Philadelphia Semiconductor": "PHLX Semiconductor Sector|PHLX Semiconductor",
+    "NYSE Semiconductor": "NYSE Semicondoctor", "S&P 500 Scored & Screened": "S&P500 Scored&Screened",
+    "FnGuide 고배당주": "FnGuide 배당주", "FnGuide K고배당": "FnGuide 고배당 알파", "KIS 국고채 10년": "KIS 10년 국고채",
+    "3-Year KTB Futures": "국채선물지수(F-KTB)|국채선물(F-KTB)|국채선물",
     "10-Year KTB Futures": "10년국채선물|10년국채선물지수(F-LKTB)|국채10년선물지수(F-LKTB Index)",
 }
 MARKETS = {"200": "KOSPI 200", "코스피200": "KOSPI 200", "코스피 200": "KOSPI 200", "코스피": "KOSPI"}
@@ -51,7 +61,9 @@ def _squash(text: str) -> str:
 
 
 def index_family(name: str, core: str, broad: tuple[str, ...]) -> str:
-    text = RETURNS.sub("", ENDING.sub("", VARIANT.sub("", " ".join(name.split())).strip()))
+    text, before = VARIANT.sub("", " ".join(name.split())).strip(), None
+    while text != before:
+        before, text = text, RETURNS.sub("", ENDING.sub("", text)).strip()
     known = {_squash(label): label for label in broad}
     known |= {_squash(alias): label for label, aliases in FAMILIES.items() for alias in aliases.split("|")}
     for spelling in (text, re.sub(r"^F-", "", text), re.sub(r"\s*Futures$", "", text)):
@@ -59,8 +71,8 @@ def index_family(name: str, core: str, broad: tuple[str, ...]) -> str:
             return label
     if (sector := SELECT_SECTOR.fullmatch(text)) is not None:
         return f"{sector['a'] or sector['b']} Select Sector"
-    text = re.sub(r"^KRX(?=[^\s\d])", "KRX ", re.sub(r"^(?:K|코스피\s?)200\s*(?=\D)", "KOSPI 200 ", text))
-    text = re.sub(r"^코스피\s*(?=\S)", "KOSPI ", text)
+    for pattern, spelling in SPELLINGS:
+        text = re.sub(pattern, spelling, text)
     if re.fullmatch(r"[가-힣]+", text):
         text = next((f"{label} {text}" for word, label in MARKETS.items() if core.startswith(word)), text)
     return text
@@ -70,8 +82,9 @@ def index_sizes(text: str) -> set[str]:
     return set(re.findall(r"(?<![\d.~-])\d{2,3}(?![\d~-])", re.sub(r"TOP\s?\d+|\d+\s?(?:년|개월)", " ", text, flags=re.I)))
 
 
-def index_terms(text: str) -> set[str]:
-    return set(re.findall(r"(?<![\d~])(\d{1,2})년", text))
+def index_terms(text: str) -> set[int]:
+    found = re.findall(r"(?<![\d~])(\d{1,2})년(\+?)", text)
+    return {term for years, more in found for term in range(int(years), 100 if more else int(years) + 1)}
 
 
 def subject(name: str) -> str:
