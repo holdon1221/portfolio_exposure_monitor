@@ -306,7 +306,7 @@ def open_alerts(conn):
 
 class IndexFake:
     def __init__(self):
-        self.names, self.error, self.calls = {"900001": "SYN Official 5년 지수(TR)"}, None, 0
+        self.names, self.error, self.calls = {"900001": ("SYN 국채선물5년인버스", "SYN Official 5년 지수(TR)")}, None, 0
 
     async def index_names(self, now):
         self.calls += 1

@@ -67,7 +67,7 @@ def test_official_spellings_map_to_the_same_family(name, core, family):
 
 @pytest.mark.parametrize("name, tracked, country", [
     ("SYN 한중반도체(합성)", "KRX CSI 한·중 반도체지수", None), ("SYN 삼성전자SK하이닉스미국채혼합50", "KRX 삼성전자 SK하이닉스 미국채 혼합지수", None),
-    ("SYN 수수께끼TOP10", "KRX 수수께끼 TOP10", "KR"),
+    ("SYN 수수께끼TOP10", "KRX 수수께끼 TOP10", "KR"), ("SYN 수수께끼", "KRX US Tech", None),
 ])
 def test_a_domestic_index_name_with_foreign_assets_states_no_country(name, tracked, country):
     facts = registered_type(name, D(1), tracked, "Equity", None)
@@ -77,12 +77,14 @@ def test_a_domestic_index_name_with_foreign_assets_states_no_country(name, track
 def test_a_term_with_a_plus_is_open_ended():
     assert classify_name("SYN 미국30년국채(합성)", D(1), "X 미국 국채 20년+ 지수").index == "X 미국 국채 20년+"
     assert classify_name("SYN 미국30년국채(합성)", D(1), "X 미국 국채 20년 지수").index is None
+    assert classify_name("SYN 국고채10년", D(1), "X 국고채 30년+").index is None
 
 
 def test_official_index_precedes_reviewed_and_broker_names_and_survives_an_outage(conn):
     info = {SEMI: ("KODEX 미국반도체", D(1)), BANK: ("SYN 은행", D(1)), ACTIVE: ("SYN 바이오액티브", D(1))}
     listed = dict.fromkeys(info, True)
-    official = {"390390": "MVIS Example 25 Index", "900014": "KRX 은행", "900013": "KRX 헬스케어"}
+    official = {"390390": ("KODEX 미국반도체", "MVIS Example 25 Index"), "900014": ("SYN 은행", "KRX 은행"),
+                "900013": ("SYN 바이오액티브", "KRX 헬스케어")}
 
     def at(day, names, info=info):
         now = M.replace(day=day)
@@ -94,7 +96,20 @@ def test_official_index_precedes_reviewed_and_broker_names_and_survives_an_outag
     assert json.loads(evidence)["official_index"] == "MVIS Example 25 Index" and "reviewed_index" not in evidence
     assert at(2, {})(SEMI).index == "MVIS Example 25" and at(2, {})(BANK).index == "KRX 은행"
     assert at(3, {}, {BANK: ("SYN 은행TOP10", D(1))})(BANK).index is None
-    assert at(4, official | {"900014": "KRX 새은행"})(BANK).index == "KRX 새은행"
+    assert at(4, official | {"900014": ("SYN 은행", "KRX 새은행")})(BANK).index == "KRX 새은행"
+    assert at(5, official, {BANK: ("SYN 은행TOP10", D(1))})(BANK).index is None
+    assert at(6, {"900014": ("SYN 은행 TOP10", "KRX 은행")}, {BANK: ("SYN 은행TOP10", D(1))})(BANK).index == "KRX 은행"
+
+
+def test_a_contradicting_official_name_falls_back_to_the_next_source(conn):
+    info = {BOND: ("SYN 국채선물10년인버스", D(-1)), SEMI: ("KODEX 미국반도체", D(1))}
+    official = {"900012": ("SYN 국채선물10년인버스", "KRX 은행"), "390390": ("KODEX 미국반도체", "KRX 은행")}
+    sync_listing_funds(conn, load_taxonomy(), set(info), dict.fromkeys(info, True), M, info,
+                       {BOND: ("10년국채선물지수", None)}, official)
+    found = classifier_at(conn, M, M)
+    assert (found(BOND).index, found(SEMI).index) == ("10-Year KTB Futures", "MVIS US Listed Semiconductor 25")
+    evidence = json.loads(repo.latest_by_source(conn, "toss_listing")[("stock", "XKRX", "390390")]["evidence"])
+    assert evidence["official_index"] == "KRX 은행" and evidence["reviewed_index"].startswith("MVIS")
 
 
 def test_similar_indexes_stay_apart():

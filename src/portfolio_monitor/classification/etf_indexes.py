@@ -82,8 +82,9 @@ def index_sizes(text: str) -> set[str]:
     return set(re.findall(r"(?<![\d.~-])\d{2,3}(?![\d~-])", re.sub(r"TOP\s?\d+|\d+\s?(?:년|개월)", " ", text, flags=re.I)))
 
 
-def index_terms(text: str) -> set[str]:
-    return set(re.findall(r"(?<![\d~])(\d{1,2})년(?!\+)", text))
+def index_terms(text: str) -> set[int]:
+    found = re.findall(r"(?<![\d~])(\d{1,2})년(\+?)", text)
+    return {term for years, more in found for term in range(int(years), 100 if more else int(years) + 1)}
 
 
 def subject(name: str) -> str:
