@@ -9,7 +9,8 @@ from decimal import Decimal
 from pathlib import Path
 
 from portfolio_monitor.classification.etf_indexes import FundEvidence, reviewed_funds
-from portfolio_monitor.classification.etf_names import NameFacts, classify_name, is_active, registered_type, tracked_index
+from portfolio_monitor.classification.etf_names import NameFacts, classify_name, is_active, named_facts, registered_type, \
+    tracked_index
 from portfolio_monitor.classification.products import maturity_bucket
 from portfolio_monitor.classification.taxonomy import Taxonomy, TaxonomyError
 from portfolio_monitor.exposure.lookthrough import CASH, CASH_EQUIVALENT, COMMODITIES, CRYPTO, \
@@ -128,7 +129,7 @@ class Classifier:
                               country=evidence.get("country"), maturity=evidence.get("maturity"),
                               index=evidence.get("index") or (row["entity"] if row["asset_class"] == INDEX else None),
                               multiple=Decimal(multiple) if multiple else None,
-                              active=is_active(evidence.get("name")))
+                              active=is_active(evidence.get("name")), named=named_facts(evidence.get("name")))
 
 
 def classifier_at(conn: sqlite3.Connection, boundary: datetime, knowledge: datetime) -> Classifier:

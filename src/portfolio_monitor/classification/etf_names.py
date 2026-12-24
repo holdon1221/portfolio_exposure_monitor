@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
-from portfolio_monitor.classification.etf_indexes import DOMESTIC, index_family, index_sizes, index_terms, subject
+from portfolio_monitor.classification.etf_indexes import DOMESTIC, FAMILIES, index_family, index_sizes, index_terms, subject
 from portfolio_monitor.exposure.lookthrough import CASH_EQUIVALENT, COMMODITIES, EQUITY, FIXED_INCOME, FX, INDEX, \
     MULTI_ASSET
 
@@ -143,6 +143,12 @@ TOKEN = re.compile("|".join([f"(?P<{kind}_{n}>{p})" for n, (kind, p) in enumerat
                             + [f"(?P<literal>{_LITERAL})"]
                             + [f"(?P<{kind}_late{n}>{p})" for n, (kind, p) in enumerate(LATE_PATTERNS)]))
 MIX = re.compile(PATTERNS[0][1])
+BOND_MIX = re.compile(r"채권?\s?혼합")
+LONG_GOVERNMENT = re.compile(r"(?<!중)장기.*국채|국채.*(?<!중)장기")
+OVERLAYS = ((re.compile("커버드콜"), re.compile(r"커버드콜|Covered Call|Buy-?Write", re.I)),
+            (re.compile("엔화노출"), re.compile(r"엔화노출|Yen Hedged", re.I)))
+OVERLAY_WORDS = re.compile(r"커버드콜|엔화노출|타겟|프리미엄|데일리|위클리|고정|분배|옵션|지수|(?<![A-Za-z])(?:Covered Call|Buy-?Write|Yen Hedged|Cboe|Target|"
+                           r"Premium|Daily|Weekly|Monthly|Fixed|Distribution|Volatility Contingent|ATM|OTM|Index|V\d)(?![A-Za-z])", re.I)
 NOT_PLAIN_EQUITY = re.compile("채(?!굴)|금리|통안|달러|엔화|원유|금현물|롱|숏|헤지|버퍼|인컴|우선증권|단기자금|GOLD|BOND|Bond|코인|이더리움|가상자산")
 TRACKING = {"track", "country", "index"}
 FIXED = {"bond", "government", "corporate", "bond_detail", "term", "rating", "track", "country", "strategy", "shape"}
@@ -314,6 +320,11 @@ def is_active(name: str | None) -> bool:
     return bool(name) and ACTIVE.search(name) is not None
 
 
+def named_facts(name: str | None) -> tuple[str, ...]:
+    return tuple(fact for fact, pattern in (("bond_mix", BOND_MIX), ("long_government", LONG_GOVERNMENT))
+                 if name and pattern.search(name))
+
+
 def benchmark(name: str | None) -> str | None:
     return index_family(name, "", tuple(INDEXES)) or name if name else None
 
@@ -331,8 +342,26 @@ def classify_name(name: str, multiple: Decimal, tracked: str | None = None,
     return _indexed(_classify(name, multiple, tracked, tax_exempt), name, multiple, tracked)
 
 
+def _overlaid(text: str) -> str | None:
+    found = [(match.end() - match.start(), label, text[:match.start()] + " " + text[match.end():])
+             for label, words in INDEXES.items()
+             for word in (label, *words.split("|"), *FAMILIES.get(label, label).split("|"))
+             if (match := re.search(r"[\s-]*".join(map(re.escape, re.sub(r"[\s-]", "", word))) + r"(?!\d)", text, re.I))]
+    _, label, rest = max(found, default=(0, None, ""))
+    return None if re.search(r"[^\W\d_]", OVERLAY_WORDS.sub(" ", rest)) else label
+
+
+def _overlay(facts: NameFacts, name: str, multiple: Decimal, tracked: str | None) -> NameFacts:
+    index = tracked_index(name, multiple, tracked, facts)
+    if index and _overlaid(index) == facts.index and any(a.search(name) and b.search(index) for a, b in OVERLAYS):
+        return replace(facts, index=index)
+    return facts
+
+
 def _indexed(facts: NameFacts | None, name: str, multiple: Decimal, tracked: str | None) -> NameFacts | None:
-    if facts is None or facts.index or (index := tracked_index(name, multiple, tracked, facts)) is None:
+    if facts is not None and facts.index:
+        return _overlay(facts, name, multiple, tracked)
+    if facts is None or (index := tracked_index(name, multiple, tracked, facts)) is None:
         return facts
     return replace(facts, index=index, country=facts.country or ("KR" if index.startswith(DOMESTIC) and not FOREIGN.search(index)
                                                                    else None))

@@ -89,7 +89,7 @@ statement = "tracks the index"
     products = load_products_text(load_taxonomy(), text)
     assert (record_products(conn, products, now), record_products(conn, products, now)) == (1, 0)
     stored = json.loads(conn.execute("SELECT entry FROM product_versions").fetchone()[0])["classification"]
-    assert "active" not in stored
+    assert not {"active", "named"} & set(stored)
     return ProductLookup(conn, now)
 
 
