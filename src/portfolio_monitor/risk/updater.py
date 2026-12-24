@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
 import sqlite3
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
@@ -11,9 +12,9 @@ from portfolio_monitor.adapters.common import ProviderError
 from portfolio_monitor.models import InstrumentKey, dumps, iso, parse_iso
 from portfolio_monitor.risk.clock import HORIZONS, ExchangeCalendar, UnknownSession, last_completed
 from portfolio_monitor.risk.estimate import VERSION, benchmark_vectors, benchmark_volatility, digest, estimate, \
-    load_benchmarks, sample
-from portfolio_monitor.risk.history import FALLBACK_AFTER, FX_KEY, NEW_YORK, SETTLED, PriceHistory, load_series, \
-    released_day, series_rows, settled_day
+    load_benchmarks, sample, sample_crypto, sample_won
+from portfolio_monitor.risk.history import BTC_USD, BTC_USDT, FALLBACK_AFTER, FX_KEY, NEW_YORK, OKX_UNKNOWN, SETTLED, \
+    PriceHistory, load_series, released_day, series_rows, settled_day
 from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.db import write_tx
 
@@ -24,11 +25,31 @@ GRACE = {"weekly": timedelta(days=5), "monthly": timedelta(days=9)}
 VENUES = ("US", "XKRX")
 ALIGNMENT = "korean_close_common_clock"
 REFERENCES = {"US": InstrumentKey("stock", "US", "SPY"), "XKRX": InstrumentKey("stock", "XKRX", "069500")}
+WON = InstrumentKey("cash", "FIAT", "KRW")
+COIN = re.compile(r"[A-Z0-9]{1,20}")
+LINEAR_SWAP = re.compile(r"[A-Z0-9]{1,20}-USDT-SWAP")
+CRYPTO_CONVENTIONS = {"asset": "okx_usdt_price_in_usd", "swap": "okx_mark_price_usdt_settled"}
 log = logging.getLogger("portfolio_monitor.risk")
 
 
 def eligible(key: InstrumentKey) -> bool:
-    return key.kind == "stock" and key.venue in VENUES
+    return key == WON or key.kind == "stock" and key.venue in VENUES \
+        or (key.kind, key.venue) == ("asset", "CRYPTO") and COIN.fullmatch(key.symbol) is not None \
+        or (key.kind, key.venue) == ("swap", "OKX") and LINEAR_SWAP.fullmatch(key.symbol) is not None
+
+
+def price_keys(key: InstrumentKey) -> tuple[InstrumentKey, ...]:
+    if key == WON:
+        return (FX_KEY,)
+    if key.kind == "stock":
+        return (key,)
+    symbol = key.symbol if key.kind == "swap" else f"{key.symbol}-USDT"
+    own = () if key.symbol == "USDT" else (InstrumentKey("fx", "OKX", symbol),)
+    return tuple(dict.fromkeys((BTC_USD, BTC_USDT, *own)))
+
+
+def closed(key: InstrumentKey, point: tuple[date, date]) -> date:
+    return point[1] if key.venue in ("US", "H10") else point[0]
 
 
 def covers(row: sqlite3.Row | None, needed: date) -> bool:
@@ -36,7 +57,7 @@ def covers(row: sqlite3.Row | None, needed: date) -> bool:
 
 
 def settled(row: sqlite3.Row | None) -> bool:
-    return row is not None and row["failures"] >= FALLBACK_AFTER
+    return row is not None and (row["failures"] >= FALLBACK_AFTER or row["error"] == OKX_UNKNOWN)
 
 
 class RiskUpdater:
@@ -56,17 +77,17 @@ class RiskUpdater:
     async def run(self, held: set[InstrumentKey]) -> None:
         now = self.clock()
         self.ran_at = now
-        stocks = sorted((k for k in held if eligible(k)), key=lambda k: (k.venue, k.symbol))
-        self.seen |= set(stocks)
-        failed = await self.refresh_prices(stocks, now)
-        await self.refresh_estimates(stocks, now)
+        wanted = sorted({k for k in held if eligible(k)} | {WON}, key=lambda k: (k.kind != "stock", k.venue, k.symbol, k.kind))
+        self.seen |= set(wanted)
+        failed = await self.refresh_prices(wanted, now)
+        await self.refresh_estimates(wanted, now)
         if failed:
             repo.raise_alert(self.conn, "risk:history", "warning", "risk price history failed for "
                              + ", ".join(f"{k.symbol} ({code})" for k, code in failed), self.clock())
         else:
             repo.resolve_alert(self.conn, "risk:history", self.clock())
 
-    async def refresh_prices(self, stocks: list[InstrumentKey], now: datetime) -> list[tuple[InstrumentKey, str]]:
+    async def refresh_prices(self, wanted: list[InstrumentKey], now: datetime) -> list[tuple[InstrumentKey, str]]:
         rows, failed = series_rows(self.conn), []
         self.history.begin()
         fx = rows.get(FX_KEY)
@@ -78,13 +99,15 @@ class RiskUpdater:
         fx = series_rows(self.conn).get(FX_KEY)
         if fx["covered_through"] and fx["covered_through"] < released_day(now - RATE_OVERDUE).isoformat():
             failed.append((FX_KEY, "h10_overdue"))
-        for key in dict.fromkeys([*REFERENCES.values(), *self.proxies.values(), *stocks]):
+        needed = [p for k in wanted for p in price_keys(k) if p != FX_KEY]
+        for key in dict.fromkeys([*REFERENCES.values(), *self.proxies.values(), *needed]):
             if not self._due(rows.get(key), settled_day(key.venue, now), now):
                 continue
             try:
                 await self.history.refresh(key, rows.get(key), now)
             except ProviderError as exc:
-                failed.append((key, exc.code))
+                if exc.code != OKX_UNKNOWN or key in (BTC_USD, BTC_USDT):
+                    failed.append((key, exc.code))
         return failed
 
     @staticmethod
@@ -94,12 +117,12 @@ class RiskUpdater:
         return (row["covered_through"] is None or row["covered_through"] < needed.isoformat()) \
             and now - parse_iso(row["attempted_at"]) >= interval
 
-    async def refresh_estimates(self, stocks: list[InstrumentKey], now: datetime) -> None:
+    async def refresh_estimates(self, wanted: list[InstrumentKey], now: datetime) -> None:
         rows = series_rows(self.conn)
         self.calendar.refresh(self.conn)
         for horizon in HORIZONS:
             try:
-                await self._refresh_horizon(horizon, stocks, rows, now)
+                await self._refresh_horizon(horizon, wanted, rows, now)
             except UnknownSession as exc:
                 self.problems[horizon] = [f"no session information for {exc}"]
         found = list(dict.fromkeys(p for listed in self.problems.values() for p in listed))
@@ -109,7 +132,7 @@ class RiskUpdater:
         else:
             repo.resolve_alert(self.conn, "risk:calendar", self.clock())
 
-    def _window(self, horizon: str, stocks: list[InstrumentKey], rows: dict,
+    def _window(self, horizon: str, wanted: list[InstrumentKey], rows: dict,
                 now: datetime) -> tuple[date, list[tuple[date, date]]] | None:
         end = last_completed(now.astimezone(NEW_YORK).date(), horizon)
         for closing in (end, last_completed(end, horizon)):
@@ -119,28 +142,28 @@ class RiskUpdater:
                                         (horizon, closing.isoformat(), VERSION)).fetchone()
             ready = all(covers(rows.get(k), us) for k in (FX_KEY, *self.proxies.values())) \
                 and covers(rows.get(REFERENCES["XKRX"]), cutoff) \
-                and all(covers(rows.get(k), us if k.venue == "US" else cutoff) or settled(rows.get(k)) for k in stocks)
+                and all(all(covers(rows.get(p), closed(p, clock[-1])) for p in price_keys(k))
+                        or any(settled(rows.get(p)) for p in price_keys(k)) for k in wanted)
             usable = any(covers(rows.get(k), us) for k in self.proxies.values())
             late = now - datetime.combine(closing, SETTLED, NEW_YORK) >= GRACE[horizon]
             if started or ready or usable and late:
                 return closing, clock
         return None
 
-    async def _refresh_horizon(self, horizon: str, stocks: list[InstrumentKey], rows: dict, now: datetime) -> None:
-        window = self._window(horizon, stocks, rows, now)
+    async def _refresh_horizon(self, horizon: str, wanted: list[InstrumentKey], rows: dict, now: datetime) -> None:
+        window = self._window(horizon, wanted, rows, now)
         if window is None:
             return
         end, clock = window
-        cutoff, us = clock[-1]
         shared = tuple(sorted((k.symbol, r["changed_at"] or "") for k, r in rows.items()
                               if k == FX_KEY or k in REFERENCES.values() or k in self.proxies.values()))
         waiting = {}
-        for key in stocks:
-            row = rows.get(key)
-            stamp = (end, tuple(clock), row and row["changed_at"], shared)
+        for key in wanted:
+            found = {p: rows.get(p) for p in price_keys(key)}
+            stamp = (end, tuple(clock), *(row and row["changed_at"] for row in found.values()), shared)
             if self.done.get((key, horizon)) != stamp and (
-                    covers(row, us if key.venue == "US" else cutoff)
-                    or settled(row) and row["covered_through"] is None):
+                    all(covers(row, closed(p, clock[-1])) for p, row in found.items())
+                    or any(settled(row) and row["covered_through"] is None for row in found.values())):
                 waiting[key] = stamp
         if not waiting:
             return
@@ -158,12 +181,23 @@ class RiskUpdater:
         payloads = {}
         for key in waiting:
             await asyncio.sleep(0)
-            if not rows[key]["covered_through"]:
-                payloads[key] = {"reason": "no_price_history", "available": 0}
+            absent = [p for p in price_keys(key) if p not in rows or not rows[p]["covered_through"]]
+            if absent:
+                payloads[key] = {"reason": "missing_usd_rate" if {BTC_USD, BTC_USDT} & {*absent} else "no_price_history",
+                                 "available": 0}
                 continue
-            security = load_series(self.conn, rows[key])
-            found = sample(security, key.venue, clock, fx)
-            payload = {"provider": security.provider, "convention": security.convention, **common}
+            if key == WON:
+                provider, convention, found = fx.provider, fx.convention, sample_won(clock, fx)
+            elif key.kind == "stock":
+                security = load_series(self.conn, rows[key])
+                provider, convention = security.provider, security.convention
+                found = sample(security, key.venue, clock, fx)
+            else:
+                series = {p: load_series(self.conn, rows[p]) for p in price_keys(key)}
+                own = next((p for p in series if p.symbol in (key.symbol, f"{key.symbol}-USDT")), None)
+                provider, convention = "okx", CRYPTO_CONVENTIONS[key.kind]
+                found = sample_crypto(series.get(own), series[BTC_USD], series[BTC_USDT], clock, key.kind == "swap")
+            payload = {"provider": provider, "convention": convention, **common}
             if "reason" not in found:
                 payload |= measured | {"results": estimate(found, vector)}
                 found |= {f: [d.isoformat() for d in found[f]] for f in ("days", "rate_days") if f in found}

@@ -27,8 +27,9 @@ from portfolio_monitor.etf.rebalance import status_of
 from portfolio_monitor.etf.versions import version_at
 from portfolio_monitor.risk.clock import HORIZONS
 from portfolio_monitor.risk.estimate import load_benchmarks
-from portfolio_monitor.risk.exposure import Estimates, contributions, excluded, holdings as risk_holdings, load_days, \
+from portfolio_monitor.risk.exposure import Estimates, contributions, entries as risk_entries, excluded, load_days, \
     modeled_volatility, summarize
+from portfolio_monitor.risk.portfolio import portfolio_view
 from portfolio_monitor.models import InstrumentKey, iso, minute_floor, parse_iso, utc_now
 from portfolio_monitor.ohlc import INTERVALS, bucket_start, build_bars, minutes_in
 from portfolio_monitor.storage.db import connect
@@ -490,7 +491,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'risk_days'").fetchone() is None:
             return [], None
         days = [(minute, accounts) for minute, accounts in load_days(conn, since) if account in accounts]
-        keys = {key for _, accounts in days for _, key, _ in risk_holdings(accounts, account)}
+        keys = {e.key for _, accounts in days for e in risk_entries(accounts, account)}
         return days, Estimates(conn, horizon, keys)
 
     def risk_envelope(conn: sqlite3.Connection, days: list, account: str, horizon: str, estimates) -> dict:
@@ -523,6 +524,16 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
             modeled = modeled_volatility(accounts, account, estimates, minute)
             body |= {"benchmarks": [described(b) | summarize(rows[b.id], accounts[account], modeled) for b in benchmarks],
                      "excluded": excluded(rows[benchmarks[0].id])}
+        return jsonable(body)
+
+    @app.get("/v1/risk/portfolio", dependencies=[Depends(user)])
+    def risk_portfolio(account: str = Query("*", pattern=ACCOUNT_KEY), horizon: Literal["monthly", "weekly"] = "monthly",
+                       conn=Depends(db)) -> dict:
+        days, estimates = risk_rows(conn, account, horizon)
+        body = {**risk_envelope(conn, days, account, horizon, estimates), "portfolio": None}
+        if days:
+            minute, accounts = days[-1]
+            body["portfolio"] = portfolio_view(accounts, account, estimates, minute)
         return jsonable(body)
 
     @app.get("/v1/risk/{benchmark}", dependencies=[Depends(user)])

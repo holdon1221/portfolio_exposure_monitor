@@ -33,9 +33,9 @@ from portfolio_monitor.risk.estimate import VERSION, Series, benchmark_volatilit
     ols, returns, sample
 from portfolio_monitor.risk.exposure import Estimates, account_payload, contributions, load_days, modeled_volatility, \
     record_day, summarize
-from portfolio_monitor.risk.history import FX_KEY, FedRates, PriceHistory, load_series, released_day, series_rows, \
+from portfolio_monitor.risk.history import FX_KEY, FedRates, OkxCandles, PriceHistory, load_series, released_day, series_rows, \
     settled_day
-from portfolio_monitor.risk.updater import RiskUpdater
+from portfolio_monitor.risk.updater import WON, RiskUpdater
 from portfolio_monitor.snapshot import compute_snapshot, write_snapshot
 from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.db import connect, migrate
@@ -86,6 +86,15 @@ class Market:
                 won[d] = f"{float(spy[prior[0]]) * float(self.rates[prior[0]]):.8f}"
         self.bars[key("360750", "XKRX")] = won
 
+        every = [date(2021, 3, 1) + timedelta(days=i) for i in range(2130)]
+        usdt = {d: 1 + rng.gauss(0, 0.0005) for d in every}
+        dollars = {d: float(c) * 400 for d, c in self.path(every, lambda d: rng.gauss(0.0005, 0.03)).items()}
+        self.coins = {"BTC-USD": {d: f"{c:.4f}" for d, c in dollars.items()},
+                      "BTC-USDT": {d: f"{c / usdt[d]:.4f}" for d, c in dollars.items()},
+                      "BTC-USDT-SWAP": {d: f"{c / usdt[d] * (1 + rng.gauss(0, 0.0003)):.4f}" for d, c in dollars.items()},
+                      "USDC-USDT": {d: f"{(1 + rng.gauss(0, 0.0004)) / usdt[d]:.6f}" for d in every},
+                      "USDG-USDT": {d: f"{1 / usdt[d]:.6f}" for d in every if d >= date(2025, 6, 11)}}
+
     @staticmethod
     def path(days, move):
         price, out = 100.0, {}
@@ -104,6 +113,7 @@ def built():
 def market(built):
     copy = Market.__new__(Market)
     copy.rates, copy.bars = dict(built.rates), {k: dict(v) for k, v in built.bars.items()}
+    copy.coins = {k: dict(v) for k, v in built.coins.items()}
     return copy
 
 
@@ -136,6 +146,31 @@ class Broker:
             "candles": rows, "nextBefore": f"{rest[0]}T00:00:00+09:00" if rest else None}})
 
 
+class Exchange:
+    paths = {"BTC-USD": "/api/v5/market/history-index-candles",
+             "BTC-USDT-SWAP": "/api/v5/market/history-mark-price-candles"}
+
+    def __init__(self, market):
+        self.market, self.calls, self.fail, self.today = market, [], {}, date(2026, 12, 23)
+
+    def __call__(self, request):
+        q = request.url.params
+        symbol = q["instId"]
+        self.calls.append(symbol)
+        assert request.url.path == self.paths.get(symbol, "/api/v5/market/history-candles")
+        assert q["bar"] == "1Dutc" and "ok-access-key" not in request.headers
+        code = self.fail.get(symbol) or (None if symbol in self.market.coins else "51001")
+        if code:
+            return httpx.Response(200, json={"code": code, "data": [], "msg": "x"})
+        rows = []
+        for day, close in sorted(self.market.coins[symbol].items(), reverse=True):
+            opened = int(datetime.combine(day - timedelta(days=1), time(), timezone.utc).timestamp() * 1000)
+            if day <= self.today and ("after" not in q or opened < int(q["after"])):
+                volume = ["5", "5", "5"] if request.url.path.endswith("market/history-candles") else []
+                rows.append([str(opened), close, close, close, close, *volume, "0" if day == self.today else "1"])
+        return httpx.Response(200, json={"code": "0", "data": rows[:int(q["limit"])]})
+
+
 def h10_page(rates, last):
     rows = [f'<tr><th id="r1" headers="a1"> {d.day}-{d:%b}-{d:%y} </th>\n<td headers="a2">{rates.get(d, "ND")}</td></tr>'
             for d in weekdays(min(rates), last)]
@@ -163,11 +198,14 @@ def world(tmp_path, market, monkeypatch):
                        clock=lambda: clock[0])
     for spacing in toss.state.spacing.values():
         spacing.min_interval = 0
-    history = PriceHistory(conn, toss, None, FedRates(httpx.MockTransport(fed)))
+    exchange = Exchange(market)
+    candles = OkxCandles(httpx.MockTransport(exchange))
+    candles.spacing.min_interval = 0
+    history = PriceHistory(conn, toss, None, FedRates(httpx.MockTransport(fed)), candles)
     updater = RiskUpdater(conn, history, lambda: clock[0])
     held = {key("LEV2"), key("INV3"), key("YOUNG"), key("SPY"), key("360750", "XKRX"),
             InstrumentKey("asset", "CRYPTO", "BTC")}
-    world = type("World", (), dict(conn=conn, clock=clock, broker=broker, fed=fed, market=market, toss=toss,
+    world = type("World", (), dict(conn=conn, clock=clock, broker=broker, fed=fed, exchange=exchange, market=market, toss=toss,
                                    updater=updater, history=history, held=held, path=tmp_path))
     world.run = staticmethod(lambda: asyncio.run(updater.run(held)))
     return world
@@ -690,19 +728,19 @@ def test_exposure_uses_actual_value_direct_beta_and_full_nav(world):
     snap = two_accounts(world.conn, minute)
     assert "risk" not in snap.exposures["*"] and set(snap.exposures) == {"*", A1.id, A2.id}
     (at, accounts), = load_days(world.conn)
-    keys = {key(s) for s in ("LEV2", "INV3", "YOUNG")}
+    keys = {key(s) for s in ("LEV2", "INV3", "YOUNG")} | {WON}
     estimates = Estimates(world.conn, "monthly", keys)
     rows = contributions(accounts, "*", BY_ID["SP500"], estimates, at)
-    beta = {k.symbol: D(str(newest(world.conn, k, "monthly")["results"]["SP500"][0])) for k in (key("LEV2"), key("INV3"))}
+    beta = {k.symbol: D(str(newest(world.conn, k, "monthly")["results"]["SP500"][0])) for k in (key("LEV2"), key("INV3"), WON)}
     total = summarize(rows, accounts["*"])
-    assert total["exposure"] == 4000 * beta["LEV2"] + 1000 * beta["INV3"]
+    assert total["exposure"] == 4000 * beta["LEV2"] + 1000 * beta["INV3"] + 4500 * beta["KRW"]
     assert D(accounts["*"]["nav"]) == 10000 and total["beta"] == total["exposure"] / 10000
-    assert total["supported"] == 4 and total["estimated"] == 3 and not total["complete"]
-    assert total["coverage_pct"] == D(5000) / D(5500) * 100
+    assert total["supported"] == 6 and total["estimated"] == 5 and not total["complete"]
+    assert total["coverage_pct"] == total["nav_coverage_pct"] == 95
     one = summarize(contributions(accounts, A1.id, BY_ID["SP500"], estimates, at), accounts[A1.id])
-    assert one["exposure"] == 1000 * beta["LEV2"] and one["beta"] == one["exposure"] / 2000
+    assert one["exposure"] == 1000 * beta["LEV2"] + 500 * beta["KRW"] and one["beta"] == one["exposure"] / 2000
     reasons = {(r["symbol"], r["reason"]) for r in rows if r["reason"]}
-    assert reasons == {("YOUNG", "insufficient_history"), ("BTC-USDT-SWAP", "derivative")}
+    assert reasons == {("YOUNG", "insufficient_history"), ("BTC-USDT-SWAP", "missing_contract_spec")}
     short = account_payload([(key("LEV2"), D(-100))], D(1000), "ok")
     rows = contributions({"a": short}, "a", BY_ID["SP500"], estimates, at)
     assert summarize(rows, short)["exposure"] == -100 * beta["LEV2"]
@@ -749,9 +787,9 @@ def test_api_serves_risk_from_the_replica(world, monkeypatch):
     client.post("/v1/login", json={"password": "long enough password"})
     body = client.get("/v1/risk", params={"horizon": "weekly"}).json()
     assert body["as_of"].startswith("2026-12-22T03:06") and len(body["benchmarks"]) == 32
-    assert body["excluded"] == {"derivative": {"count": 1, "value": "0"}}
+    assert body["excluded"] == {"missing_contract_spec": {"count": 1, "value": "0"}}
     detail = client.get("/v1/risk/SP500", params={"horizon": "weekly", "account": A2.id}).json()
-    assert [s["symbol"] for s in detail["securities"]] == ["LEV2", "INV3"]
+    assert [s["symbol"] for s in detail["securities"]] == ["LEV2", "INV3", "KRW"]
     assert detail["securities"][0]["observations"] == 104 and detail["securities"][0]["account_label"] == "T"
     assert sum(D(s["exposure"]) for s in detail["securities"]) == D(detail["summary"]["exposure"])
     past = client.get("/v1/risk/SP500/history", params={"days": 366}).json()
@@ -903,17 +941,18 @@ def test_mixed_portfolio_agrees_across_accounts(world):
              lambda at: fetched(A2, [won("INV3", "US", 500), won("360750", "XKRX", 1500)], at, cash="4000"))
     (at, accounts), = load_days(world.conn)
     for horizon, count in HORIZONS.items():
-        estimates = Estimates(world.conn, horizon, {key("LEV2"), key("INV3"), key("360750", "XKRX")})
+        estimates = Estimates(world.conn, horizon, {key("LEV2"), key("INV3"), key("360750", "XKRX"), WON})
         found = {a: summarize(contributions(accounts, a, BY_ID["SP500"], estimates, at), accounts[a],
                               modeled_volatility(accounts, a, estimates, at)) for a in ("*", A1.id, A2.id)}
         assert found["*"]["beta"] * 10000 == pytest.approx(found[A1.id]["beta"] * 4000 + found[A2.id]["beta"] * 6000)
         assert len({f["benchmark_volatility_pct"] for f in found.values()}) == 1
-        assert found[A1.id]["r2"] > 0.99 and found["*"]["complete"]
+        assert found[A1.id]["r2"] > 0.8 and found["*"]["complete"]
         clock = [us for _, us in CALENDAR.clock(horizon, date(2026, 11, 30) if count == 60 else date(2026, 12, 18))]
         bars = world.market.bars
         spy = returns([float(bars[key("SPY")][d]) for d in clock])
-        total = [a * .1 + b * .05 + c * .35 for a, b, c in zip(
-            *(returns([float(bars[key(s)][d]) for d in clock]) for s in ("LEV2", "INV3")), spy)]
+        cash = returns([1 / float(world.market.rates[d]) for d in clock])
+        total = [a * .1 + b * .05 + c * .35 + k * .5 for a, b, c, k in zip(
+            *(returns([float(bars[key(s)][d]) for d in clock]) for s in ("LEV2", "INV3")), spy, cash)]
         line = statistics.linear_regression(spy, total)
         assert float(found["*"]["beta"]) == pytest.approx(line.slope, abs=1e-6)
         assert found["*"]["r2"] == pytest.approx(statistics.correlation(spy, total) ** 2, abs=1e-6)
