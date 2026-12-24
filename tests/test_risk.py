@@ -756,7 +756,7 @@ def test_beta_is_undefined_without_full_nav_and_estimates_expire(world):
     late = contributions(accounts, "*", BY_ID["SP500"], estimates, at + timedelta(days=60))
     assert {r["reason"] for r in late if r["symbol"] == "LEV2"} == {"estimate_expired"}
     gone = summarize(late, accounts["*"])
-    assert gone["exposure"] is None and gone["beta"] is None and gone["reason"] is None
+    assert gone["exposure"] is None and gone["beta"] is None and gone["reason"] == "no_estimate"
     leveraged = summarize([r for r in late if r["symbol"] == "LEV2"], accounts["*"])
     assert leveraged["reason"] == "estimate_expired"
     early = contributions(accounts, "*", BY_ID["SP500"], estimates, NOW - timedelta(days=1))
