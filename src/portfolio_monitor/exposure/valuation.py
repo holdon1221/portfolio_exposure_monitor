@@ -80,10 +80,31 @@ class AccountValuation:
     products: set[str] = field(default_factory=set)
     nav_inputs_exact: bool = True
     holdings: list[tuple[InstrumentKey, Decimal | None]] = field(default_factory=list)
+    balances: list[tuple[InstrumentKey, Decimal | None]] = field(default_factory=list)
+    contracts: list[tuple[InstrumentKey, Decimal | None, str | None]] = field(default_factory=list)
 
 
 def _crypto_key(code: str) -> InstrumentKey:
     return InstrumentKey("asset", "CRYPTO", code)
+
+
+def _cash_key(code: str) -> InstrumentKey:
+    return InstrumentKey("cash", "FIAT", fiat_code(code) or code)
+
+
+def _contract_reason(p: Position, leaf: Leaf | None, flags: list[str]) -> str | None:
+    spec = p.extra.get("spec") or {}
+    if p.instrument.kind != "swap":
+        return "unsupported_contract"
+    if not valid_swap_spec(spec):
+        return "missing_contract_spec"
+    if spec["ctType"] != "linear":
+        return "inverse_contract"
+    if p.instrument.symbol != f"{spec.get('ctValCcy')}-{spec['settleCcy']}-SWAP" or spec["settleCcy"] != "USDT":
+        return "unsupported_contract"
+    if leaf is None:
+        return "unvalued"
+    return "notional_mismatch" if any(f.startswith(("notional_mismatch", "notional_unparsed")) for f in flags) else None
 
 
 def _valuations(p: Position, market: Market) -> Iterator[tuple]:
@@ -305,6 +326,9 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
     result.holdings = [(p.instrument, value) for p, (value, _) in zip(nav_positions, nav_values)]
     result.holdings += [(p.instrument, None) for p in fetch.positions
                         if p.instrument.kind in DERIVATIVES or p.instrument.kind == "fx"]
+    result.balances = [(_cash_key(c), v) for c, v in [*zip(fetch.cash, cash_values), *unconverted.items()]]
+    result.balances += [(_crypto_key(c) if fetch.detail.get("crypto_exchange") and not fiat_code(c) else _cash_key(c), v)
+                        for c, v in zip(fetch.liabilities, debt_values)]
     for currency, amount, value in zip(fetch.cash, fetch.cash.values(), cash_values):
         kind, peg, ckind = _code_kind(currency, classify, False)
         _add_currency(result, currency, kind, amount, value, peg, ckind)
@@ -354,6 +378,7 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
             leaf, flags = _derivative_leaf(account, p, market, classify)
             result.flags.extend(flags)
             result.derivatives.append(_derivative_row(p, leaf, market))
+            result.contracts.append((p.instrument, leaf.exposure if leaf else None, _contract_reason(p, leaf, flags)))
             if leaf is None:
                 result.unvalued.append(p.position_key)
             else:

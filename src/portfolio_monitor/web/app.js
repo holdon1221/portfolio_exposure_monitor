@@ -633,11 +633,12 @@ function clearData() {
   state.charts = {};
   for (const id of ["overview-cards", "overview-meta", "exposure-table", "exposure-path", "account-list", "positions",
     "etf-list", "holdings", "history-notes", "overview-industries", "overview-currencies", "as-of", "banners",
-    "exposure-period-title", "risk-note", "risk-table", "risk-detail-title", "risk-detail-note", "risk-securities"]) {
+    "exposure-period-title", "risk-note", "risk-cards", "risk-matrix", "risk-methods", "risk-table", "risk-detail-title", "risk-detail-note", "risk-securities"]) {
     $(id).replaceChildren();
   }
   $("exposure-period").hidden = true;
   $("risk-detail").hidden = true;
+  $("risk-correlation").hidden = true;
 }
 
 function showLogin(message = "") {

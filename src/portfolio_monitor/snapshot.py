@@ -165,7 +165,9 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
     identity = [i for i in inputs if i[0] not in ("price", "fx")] + list(market.quotes)
     risk = {a: account_payload(valuations[a].holdings if a in valuations else [], s.get("nav_krw"),
                                s["status"] if s["status"] == "missing" else
-                               "indeterminate" if s["nav_quality"] == "indeterminate" else "ok")
+                               "indeterminate" if s["nav_quality"] == "indeterminate" else "ok",
+                               valuations[a].balances if a in valuations else [],
+                               valuations[a].contracts if a in valuations else [])
             for a, s in states.items()}
     risk["*"] = {"nav": nav, "status": "ok" if ratios_defined else "indeterminate", "usd_krw": market.fx.get("USD")}
     return Snapshot(minute, totals, exposures, inputs, states, min(knowledge_used, knowledge), identity, risk)

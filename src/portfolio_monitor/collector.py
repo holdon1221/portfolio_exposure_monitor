@@ -43,7 +43,7 @@ from portfolio_monitor.market.etf_index import EtfIndexClient, load_key as load_
 from portfolio_monitor.market.opendart import OpenDartClient, load_key
 from portfolio_monitor.models import AccountFetch, FetchStatus, InstrumentKey, iso, minute_floor, parse_iso, utc_now
 from portfolio_monitor.risk.exposure import record_day
-from portfolio_monitor.risk.history import FedRates, PriceHistory
+from portfolio_monitor.risk.history import FedRates, OkxCandles, PriceHistory
 from portfolio_monitor.risk.updater import RiskUpdater
 from portfolio_monitor.snapshot import compute_snapshot, describe, write_snapshot
 from portfolio_monitor.storage import repo
@@ -850,9 +850,10 @@ async def serve(config: Path) -> None:
             repo.resolve_alert(conn, alert, now)
     except ConfigError as exc:
         repo.raise_alert(conn, "etf_index:key", "warning", f"ETF index names are off: {exc}", now)
-    fed = FedRates()
+    fed, candles = FedRates(), OkxCandles()
     kiwoom = next((a for a in adapters.values() if isinstance(a, KiwoomAdapter)), None)
-    risk = RiskUpdater(conn, PriceHistory(conn, toss_market, kiwoom, fed), utc_now) if toss_market or kiwoom else None
+    risk = RiskUpdater(conn, PriceHistory(conn, toss_market, kiwoom, fed, candles), utc_now) \
+        if toss_market or kiwoom else None
     collector = Collector(settings, conn, adapters, toss_market, PublicFeeds(), book, dart=dart, etf_index=etf_index,
                           risk=risk)
     loop = asyncio.get_running_loop()
@@ -867,6 +868,7 @@ async def serve(config: Path) -> None:
             await adapter.aclose()
         await collector.feeds.aclose()
         await fed.aclose()
+        await candles.aclose()
         if dart is not None:
             if collector.dart_task is not None:
                 collector.dart_task.cancel()
