@@ -76,6 +76,9 @@ def facts(name, multiple="1", *evidence):
     ("SYN 미국채권액티브(H)", "1", ("Fixed Income", None)),
     ("SYN 초단기국채레버리지", "2", ("Fixed Income", None)),
     ("SYN 골드선물인버스(H)", "-1", ("Commodities", "Gold")),
+    ("SYN 골드원유선물(H)", "1", ("Commodities", None)), ("SYN 일본엔선물", "1", ("FX", "JPY/KRW")),
+    ("SYN AI반도체핵심장비", "1", ("Equity", "Information Technology/Semiconductors & Equipment")),
+    ("SYN 건설장비", "1", None), ("SYN 싱가포르리츠", "1", ("Equity", "Real Estate")),
     ("SYN 3대농산물선물(H)", "1", ("Commodities", "Agriculture")),
     ("SYN 미국달러선물인버스2X", "-2", ("FX", "USD/KRW")),
     ("SYN 200선물인버스2X", "-2", ("Index", "KOSPI 200")),
@@ -117,7 +120,7 @@ def test_names_are_classified_only_when_every_token_and_the_factor_agree(name, m
     ("SYN 28-12 회사채(AA-이상)액티브", None, None, "corporate", (2028, 12)),
     ("SYN 종합채권(AA-이상)액티브", None, None, "aggregate", None),
     ("SYN 단기통안채", "KR", None, "central_bank", None), ("SYN 단기특수은행채액티브", "KR", None, "agency", None),
-    ("SYN 통안채&회사채", "KR", None, None, None), ("SYN 국공채", None, None, None, None), ("SYN CD1년금리액티브(합성)", "KR", None, None, None),
+    ("SYN 종합통안채", "KR", None, "central_bank", None), ("SYN 통안채&회사채", "KR", None, None, None), ("SYN 국공채", None, None, None, None), ("SYN CD1년금리액티브(합성)", "KR", None, None, None),
     ("SYN 미국&일본국채10년", None, 10, "government", None), ("SYN 국채&회사채", None, None, None, None),
     ("SYN 미국채10년선물", "US", 10, "government", None),
 ])
