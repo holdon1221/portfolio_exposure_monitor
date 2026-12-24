@@ -5,13 +5,16 @@ import sqlite3
 import zlib
 from datetime import date, datetime
 from decimal import Decimal
+from math import fsum
 
 from portfolio_monitor.models import InstrumentKey, dumps, iso, parse_iso
-from portfolio_monitor.risk.estimate import Benchmark
+from portfolio_monitor.risk.estimate import Benchmark, usd_returns, volatility
 from portfolio_monitor.risk.updater import eligible
 from portfolio_monitor.storage.db import write_tx
 
 ZERO = Decimal(0)
+ROUNDING = 1e-9
+PER_MARKET = "risk-2026.1"
 EXPIRES = {"weekly": 35, "monthly": 75}
 UNSUPPORTED = {"swap": "derivative", "futures": "derivative", "option": "derivative", "unsupported": "derivative",
                "fx": "fx", "asset": "crypto"}
@@ -55,6 +58,9 @@ class Estimates:
         self.conn, self.horizon = conn, horizon
         self.rows: dict[InstrumentKey, list[sqlite3.Row]] = {}
         self.cache: dict[int, dict] = {}
+        self.bases: dict[str, tuple[str | None, str | None]] = {}
+        self.recorded = conn.execute("""SELECT DISTINCT recorded_at, version, window_end FROM risk_estimates
+                                        WHERE horizon = ? ORDER BY recorded_at""", (horizon,)).fetchall()
         for r in conn.execute("""SELECT e.estimate_id, e.window_end, e.recorded_at, e.version, i.kind, i.venue, i.symbol
                                  FROM risk_estimates e JOIN instruments i USING (instrument_id) WHERE e.horizon = ?
                                  ORDER BY e.window_end DESC, e.revision DESC""", (horizon,)):
@@ -62,9 +68,24 @@ class Estimates:
             if key in keys:
                 self.rows.setdefault(key, []).append(r)
 
+    def basis(self, minute: datetime) -> tuple[str | None, str | None]:
+        known = iso(minute.replace(second=59, microsecond=999999))
+        if known not in self.bases:
+            self.bases[known] = self._basis(known)
+        return self.bases[known]
+
+    def _basis(self, known: str) -> tuple[str | None, str | None]:
+        rows = [r for r in self.recorded if r["recorded_at"] <= known]
+        if not rows:
+            return None, None
+        version = rows[-1]["version"]
+        return version, None if version == PER_MARKET else max(r["window_end"] for r in rows if r["version"] == version)
+
     def at(self, key: InstrumentKey, minute: datetime) -> dict:
         known = iso(minute.replace(second=59, microsecond=999999))
-        row = next((r for r in self.rows.get(key, ()) if r["recorded_at"] <= known), None)
+        version, window = self.basis(minute)
+        row = next((r for r in self.rows.get(key, ()) if r["recorded_at"] <= known and r["version"] == version
+                    and window in (None, r["window_end"])), None)
         if row is None:
             return {"reason": "estimate_pending"}
         if row["estimate_id"] not in self.cache:
@@ -94,14 +115,15 @@ def contributions(accounts: dict[str, dict], account: str, benchmark: Benchmark,
             row["reason"] = UNSUPPORTED.get(key.kind, "unsupported_instrument")
             continue
         found = estimates.at(key, minute)
-        row |= {k: found.get(k) for k in ("window_end", "provider", "convention", "alignment", "version", "available")}
+        row |= {k: found.get(k) for k in ("window_end", "provider", "convention", "alignment", "version", "available", "early", "benchmarks")}
         result = found.get("reason") or found["results"].get(benchmark.id, "benchmark_missing")
         if isinstance(result, str):
             row["reason"] = result
             continue
         beta, alpha, r2, error = result
         row |= {"beta": beta, "alpha": alpha, "r2": r2, "standard_error": error, "observations": len(found["days"]) - 1,
-                "window_start": found["days"][0], "window_last": found["days"][-1]}
+                "window_start": found["days"][0], "window_last": found["days"][-1],
+                "benchmark_volatility": found.get("volatility", {}).get(benchmark.id)}
         if value is None:
             row["reason"] = "unvalued"
         else:
@@ -109,7 +131,23 @@ def contributions(accounts: dict[str, dict], account: str, benchmark: Benchmark,
     return rows
 
 
-def summarize(rows: list[dict], payload: dict | None) -> dict:
+def modeled_volatility(accounts: dict[str, dict], account: str, estimates: Estimates, minute: datetime) -> float | None:
+    parts = []
+    nav = accounts[account].get("nav")
+    if nav is None or Decimal(nav) <= 0:
+        return None
+    for _, key, value in holdings(accounts, account):
+        found = estimates.at(key, minute) if eligible(key) and value is not None else {"reason": "excluded"}
+        if "reason" not in found:
+            weight = float(value / Decimal(nav))
+            parts.append([weight * r for r in usd_returns(found)])
+    if not parts or len({len(p) for p in parts}) > 1:
+        return None
+    total = volatility([fsum(row) for row in zip(*parts)], estimates.horizon)
+    return total if total > ROUNDING * fsum(volatility(p, estimates.horizon) for p in parts) else 0.0
+
+
+def summarize(rows: list[dict], payload: dict | None, modeled: float | None = None) -> dict:
     supported = [r for r in rows if r["kind"] == "stock" and r["venue"] in ("US", "XKRX")]
     counted = [r for r in supported if r["exposure"] is not None]
     gross = sum((abs(r["value"]) for r in supported if r["value"] is not None), ZERO)
@@ -118,9 +156,16 @@ def summarize(rows: list[dict], payload: dict | None) -> dict:
     nav = Decimal(payload["nav"]) if payload and payload.get("nav") is not None else None
     defined = nav is not None and nav > 0 and payload["status"] == "ok"
     reasons = {r["reason"] for r in supported if r["exposure"] is None}
-    return {"reason": reasons.pop() if exposure is None and len(reasons) == 1 else None, "exposure": exposure, "beta": exposure / nav if defined and exposure is not None else None,
+    beta = exposure / nav if defined and exposure is not None else None
+    sigma = counted[0]["benchmark_volatility"] if counted and len({r["benchmarks"] for r in counted}) == 1 else None
+    fitted = abs(float(beta)) * sigma if beta is not None and sigma is not None else None
+    return {"reason": reasons.pop() if exposure is None and len(reasons) == 1 else None, "exposure": exposure,
+            "beta": beta, "r2": min(1.0, (fitted / modeled) ** 2) if fitted is not None and modeled else None,
+            "benchmark_volatility_pct": None if sigma is None else sigma * 100,
+            "volatility_exposure_pct": None if fitted is None else fitted * 100,
             "supported": len(supported), "estimated": len(counted), "supported_value": gross, "covered_value": covered,
-            "coverage_pct": covered / gross * 100 if gross else None, "complete": len(counted) == len(supported)}
+            "coverage_pct": covered / gross * 100 if gross else None,
+            "nav_coverage_pct": covered / nav * 100 if defined else None, "complete": len(counted) == len(supported)}
 
 
 def excluded(rows: list[dict]) -> dict[str, dict]:

@@ -9,8 +9,9 @@ from datetime import date, datetime, timedelta
 
 from portfolio_monitor.adapters.common import ProviderError
 from portfolio_monitor.models import InstrumentKey, dumps, iso, parse_iso
-from portfolio_monitor.risk.estimate import HORIZONS, VERSION, Series, benchmark_vectors, digest, estimate, \
-    last_completed, load_benchmarks, sample
+from portfolio_monitor.risk.clock import HORIZONS, ExchangeCalendar, UnknownSession, last_completed
+from portfolio_monitor.risk.estimate import VERSION, benchmark_vectors, benchmark_volatility, digest, estimate, \
+    load_benchmarks, sample
 from portfolio_monitor.risk.history import FALLBACK_AFTER, FX_KEY, NEW_YORK, SETTLED, PriceHistory, load_series, \
     released_day, series_rows, settled_day
 from portfolio_monitor.storage import repo
@@ -19,8 +20,9 @@ from portfolio_monitor.storage.db import write_tx
 INTERVAL = timedelta(hours=1)
 RATE_INTERVAL = timedelta(hours=3)
 RATE_OVERDUE = timedelta(days=2)
-PROXY_GRACE = timedelta(days=1)
+GRACE = {"weekly": timedelta(days=5), "monthly": timedelta(days=9)}
 VENUES = ("US", "XKRX")
+ALIGNMENT = "korean_close_common_clock"
 REFERENCES = {"US": InstrumentKey("stock", "US", "SPY"), "XKRX": InstrumentKey("stock", "XKRX", "069500")}
 log = logging.getLogger("portfolio_monitor.risk")
 
@@ -29,14 +31,24 @@ def eligible(key: InstrumentKey) -> bool:
     return key.kind == "stock" and key.venue in VENUES
 
 
+def covers(row: sqlite3.Row | None, needed: date) -> bool:
+    return row is not None and row["covered_through"] is not None and row["covered_through"] >= needed.isoformat()
+
+
+def settled(row: sqlite3.Row | None) -> bool:
+    return row is not None and row["failures"] >= FALLBACK_AFTER
+
+
 class RiskUpdater:
     def __init__(self, conn: sqlite3.Connection, history: PriceHistory, clock: Callable[[], datetime]):
         self.conn, self.history, self.clock = conn, history, clock
         self.registry, self.benchmarks = load_benchmarks()
         self.proxies = {b.proxy: InstrumentKey("stock", "US", b.proxy) for b in self.benchmarks}
+        self.calendar = ExchangeCalendar()
         self.ran_at: datetime | None = None
         self.seen: set[InstrumentKey] = set()
         self.done: dict[tuple[InstrumentKey, str], tuple] = {}
+        self.problems: dict[str, list[str]] = {}
 
     def due(self, held: set[InstrumentKey], now: datetime) -> bool:
         return self.ran_at is None or now - self.ran_at >= INTERVAL or bool({k for k in held if eligible(k)} - self.seen)
@@ -84,82 +96,96 @@ class RiskUpdater:
 
     async def refresh_estimates(self, stocks: list[InstrumentKey], now: datetime) -> None:
         rows = series_rows(self.conn)
-        ends = {h: last_completed(now.astimezone(NEW_YORK).date(), h) for h in HORIZONS}
+        self.calendar.refresh(self.conn)
+        for horizon in HORIZONS:
+            try:
+                await self._refresh_horizon(horizon, stocks, rows, now)
+            except UnknownSession as exc:
+                self.problems[horizon] = [f"no session information for {exc}"]
+        found = list(dict.fromkeys(p for listed in self.problems.values() for p in listed))
+        if found:
+            repo.raise_alert(self.conn, "risk:calendar", "warning", "exchange calendar needs a check: "
+                             + ", ".join(found[:6]), self.clock())
+        else:
+            repo.resolve_alert(self.conn, "risk:calendar", self.clock())
+
+    def _window(self, horizon: str, stocks: list[InstrumentKey], rows: dict,
+                now: datetime) -> tuple[date, list[tuple[date, date]]] | None:
+        end = last_completed(now.astimezone(NEW_YORK).date(), horizon)
+        for closing in (end, last_completed(end, horizon)):
+            clock = self.calendar.clock(horizon, closing)
+            cutoff, us = clock[-1]
+            started = self.conn.execute("SELECT 1 FROM risk_estimates WHERE horizon = ? AND window_end = ? AND version = ?",
+                                        (horizon, closing.isoformat(), VERSION)).fetchone()
+            ready = all(covers(rows.get(k), us) for k in (FX_KEY, *self.proxies.values())) \
+                and covers(rows.get(REFERENCES["XKRX"]), cutoff) \
+                and all(covers(rows.get(k), us if k.venue == "US" else cutoff) or settled(rows.get(k)) for k in stocks)
+            usable = any(covers(rows.get(k), us) for k in self.proxies.values())
+            late = now - datetime.combine(closing, SETTLED, NEW_YORK) >= GRACE[horizon]
+            if started or ready or usable and late:
+                return closing, clock
+        return None
+
+    async def _refresh_horizon(self, horizon: str, stocks: list[InstrumentKey], rows: dict, now: datetime) -> None:
+        window = self._window(horizon, stocks, rows, now)
+        if window is None:
+            return
+        end, clock = window
+        cutoff, us = clock[-1]
         shared = tuple(sorted((k.symbol, r["changed_at"] or "") for k, r in rows.items()
-                              if k == FX_KEY or k in REFERENCES.values() or k.symbol in self.proxies and k.venue == "US"))
-        waiting = [(key, h, stamp) for key in stocks if (row := rows.get(key)) is not None
-                   and (row["covered_through"] or row["failures"] >= FALLBACK_AFTER)
-                   for h, end in ends.items() if self.done.get((key, h)) != (stamp := (end, row["changed_at"], shared))]
+                              if k == FX_KEY or k in REFERENCES.values() or k in self.proxies.values()))
+        waiting = {}
+        for key in stocks:
+            row = rows.get(key)
+            stamp = (end, tuple(clock), row and row["changed_at"], shared)
+            if self.done.get((key, horizon)) != stamp and (
+                    covers(row, us if key.venue == "US" else cutoff)
+                    or settled(row) and row["covered_through"] is None):
+                waiting[key] = stamp
         if not waiting:
             return
         proxies = {symbol: load_series(self.conn, rows[key]) for symbol, key in self.proxies.items()
                    if key in rows and rows[key]["covered_through"]}
-        references = {venue: load_series(self.conn, rows[key]) for venue, key in REFERENCES.items()
-                      if key in rows and rows[key]["covered_through"]}
         fx = load_series(self.conn, rows[FX_KEY]) if FX_KEY in rows and rows[FX_KEY]["covered_through"] else None
-        vectors: dict[tuple, tuple[str, dict]] = {}
-        for key, horizon, stamp in waiting:
+        self.problems[horizon] = [f"{market} {day}" for market, at in (("XKRX", 0), ("US", 1))
+                                  if covers(rows.get(REFERENCES[market]), clock[-1][at])
+                                  for day in self.calendar.conflicts(market, load_series(
+                                      self.conn, rows[REFERENCES[market]]).days, clock[0][at], clock[-1][at])]
+        vector = benchmark_vectors(self.benchmarks, proxies, [day for _, day in clock])
+        sha = digest([self.registry, vector])
+        common = {"registry": self.registry, "alignment": ALIGNMENT}
+        measured = {"benchmarks": sha, "volatility": benchmark_volatility(vector, horizon)}
+        payloads = {}
+        for key in waiting:
             await asyncio.sleep(0)
             if not rows[key]["covered_through"]:
-                self._record(key, horizon, ends[horizon], {"reason": "no_price_history", "available": 0})
-                self.done[key, horizon] = stamp
+                payloads[key] = {"reason": "no_price_history", "available": 0}
                 continue
-            security = proxies.get(key.symbol) if key.venue == "US" else None
-            security = security or load_series(self.conn, rows[key])
-            if self._estimate(key, horizon, ends[horizon], security, references, proxies, fx, vectors, now):
-                self.done[key, horizon] = stamp
+            security = load_series(self.conn, rows[key])
+            found = sample(security, key.venue, clock, fx)
+            payload = {"provider": security.provider, "convention": security.convention, **common}
+            if "reason" not in found:
+                payload |= measured | {"results": estimate(found, vector)}
+                found |= {f: [d.isoformat() for d in found[f]] for f in ("days", "rate_days") if f in found}
+            payloads[key] = payload | found
+        self._record(horizon, end, payloads, sha, vector)
+        self.done |= {(key, horizon): stamp for key, stamp in waiting.items()}
 
-    def _estimate(self, key: InstrumentKey, horizon: str, end: date, security: Series, references: dict[str, Series],
-                  proxies: dict[str, Series], fx: Series | None, vectors: dict, now: datetime) -> bool:
-        market = references.get(key.venue)
-        us = references.get("US")
-        if market is None or us is None or any(s.covered_through < end for s in (security, market, us)):
-            return False
-        late = len(proxies) < len(self.proxies) or any(s.covered_through < end for s in proxies.values())
-        if late and now - datetime.combine(end, SETTLED, NEW_YORK) < PROXY_GRACE:
-            return False
-        if key.venue != "US" and fx is None:
-            return False
-        found = sample(security, key.venue, horizon, end, market, us.days, fx)
-        payload = {"provider": security.provider, "convention": security.convention, "registry": self.registry,
-                   "alignment": "same_us_session" if key.venue == "US" else "previous_us_session"}
-        if "reason" in found:
-            payload |= {"reason": found["reason"], "available": found["available"]}
-        else:
-            if key.venue != "US" and fx.covered_through < found["paired"][-1]:
-                return False
-            paired = tuple(found["paired"])
-            if paired not in vectors:
-                vector = benchmark_vectors(self.benchmarks, proxies, list(paired))
-                vectors[paired] = digest([self.registry, vector]), vector
-            sha, vector = vectors[paired]
-            payload |= {"benchmarks": sha, "days": found["days"], "closes": found["closes"],
-                        "results": estimate(found, vector)}
-            if "rates" in found:
-                payload |= {"rate_days": found["rate_days"], "rates": found["rates"]}
-            payload["days"] = [d.isoformat() for d in payload["days"]]
-            if "rate_days" in payload:
-                payload["rate_days"] = [d.isoformat() for d in payload["rate_days"]]
-            self._keep_inputs(sha, vector, now)
-        self._record(key, horizon, end, payload)
-        return True
-
-    def _keep_inputs(self, sha: str, vector: dict, now: datetime) -> None:
-        with write_tx(self.conn):
-            self.conn.execute("INSERT INTO risk_inputs (sha256, recorded_at, payload) VALUES (?, ?, ?) "
-                              "ON CONFLICT (sha256) DO NOTHING", (sha, iso(now), repo.pack(vector)))
-
-    def _record(self, key: InstrumentKey, horizon: str, end: date, payload: dict) -> None:
+    def _record(self, horizon: str, end: date, payloads: dict[InstrumentKey, dict], sha: str, vector: dict) -> None:
         now = self.clock()
-        inputs = hashlib.sha256(dumps([VERSION, payload]).encode()).hexdigest()
         with write_tx(self.conn):
-            instrument = repo.instrument_id(self.conn, key, now)
-            last = self.conn.execute("""SELECT revision, inputs_sha256 FROM risk_estimates WHERE instrument_id = ?
-                                        AND horizon = ? AND window_end = ? ORDER BY revision DESC LIMIT 1""",
-                                     (instrument, horizon, end.isoformat())).fetchone()
-            if last is not None and last["inputs_sha256"] == inputs:
-                return
-            self.conn.execute("""INSERT INTO risk_estimates (instrument_id, horizon, window_end, revision, recorded_at,
-                                   version, inputs_sha256, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                              (instrument, horizon, end.isoformat(), 0 if last is None else last["revision"] + 1,
-                               iso(now), VERSION, inputs, repo.pack(payload)))
+            if any("results" in p for p in payloads.values()):
+                self.conn.execute("INSERT INTO risk_inputs (sha256, recorded_at, payload) VALUES (?, ?, ?) "
+                                  "ON CONFLICT (sha256) DO NOTHING", (sha, iso(now), repo.pack(vector)))
+            for key, payload in payloads.items():
+                inputs = hashlib.sha256(dumps([VERSION, payload]).encode()).hexdigest()
+                instrument = repo.instrument_id(self.conn, key, now)
+                last = self.conn.execute("""SELECT revision, inputs_sha256 FROM risk_estimates WHERE instrument_id = ?
+                                            AND horizon = ? AND window_end = ? ORDER BY revision DESC LIMIT 1""",
+                                         (instrument, horizon, end.isoformat())).fetchone()
+                if last is not None and last["inputs_sha256"] == inputs:
+                    continue
+                self.conn.execute("""INSERT INTO risk_estimates (instrument_id, horizon, window_end, revision, recorded_at,
+                                       version, inputs_sha256, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                                  (instrument, horizon, end.isoformat(), 0 if last is None else last["revision"] + 1,
+                                   iso(now), VERSION, inputs, repo.pack(payload)))

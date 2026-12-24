@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import bisect
-import calendar
 import hashlib
 import tomllib
 from dataclasses import dataclass, field
@@ -11,8 +10,8 @@ from pathlib import Path
 
 from portfolio_monitor.models import dumps
 
-VERSION = "risk-2026.1"
-HORIZONS = {"monthly": 60, "weekly": 104}
+VERSION = "risk-2026.2"
+PERIODS = {"monthly": 12, "weekly": 52}
 GROUPS = ("market", "sector", "industry")
 MAX_GAP = timedelta(days=7)
 REGISTRY = Path(__file__).with_name("benchmarks.toml")
@@ -50,36 +49,6 @@ def load_benchmarks(path: Path = REGISTRY) -> tuple[str, tuple[Benchmark, ...]]:
     return data["version"], found
 
 
-def period_end(day: date, horizon: str) -> date:
-    if horizon == "weekly":
-        return day - timedelta(days=day.weekday()) + timedelta(days=4)
-    return day.replace(day=calendar.monthrange(day.year, day.month)[1])
-
-
-def last_completed(today: date, horizon: str) -> date:
-    end = period_end(today, horizon)
-    if end < today:
-        return end
-    return end - timedelta(days=7) if horizon == "weekly" else today.replace(day=1) - timedelta(days=1)
-
-
-def window(end: date, horizon: str) -> list[date]:
-    ends = [end]
-    for _ in range(HORIZONS[horizon]):
-        last = ends[-1]
-        ends.append(last - timedelta(days=7) if horizon == "weekly" else last.replace(day=1) - timedelta(days=1))
-    return ends[::-1]
-
-
-def endpoints(days: list[date], horizon: str) -> dict[date, date]:
-    return {period_end(day, horizon): day for day in days}
-
-
-def before(days: list[date], limit: date, strict: bool) -> date | None:
-    at = (bisect.bisect_left if strict else bisect.bisect_right)(days, limit) - 1
-    return days[at] if at >= 0 and limit - days[at] <= MAX_GAP else None
-
-
 def ols(y: list[float], x: list[float]) -> tuple[float, float, float | None, float] | None:
     n = len(y)
     mean_x, mean_y = fsum(x) / n, fsum(y) / n
@@ -95,6 +64,23 @@ def ols(y: list[float], x: list[float]) -> tuple[float, float, float | None, flo
 
 def returns(prices: list[float]) -> list[float]:
     return [b / a - 1 for a, b in zip(prices, prices[1:])]
+
+
+def usd_returns(found: dict) -> list[float]:
+    closes = [float(c) for c in found["closes"]]
+    if "rates" in found:
+        closes = [c / float(r) for c, r in zip(closes, found["rates"])]
+    return returns(closes)
+
+
+def volatility(values: list[float], horizon: str) -> float:
+    mean = fsum(values) / len(values)
+    return sqrt(fsum((v - mean) ** 2 for v in values) / (len(values) - 1) * PERIODS[horizon])
+
+
+def benchmark_volatility(vectors: dict, horizon: str) -> dict[str, float]:
+    return {name: round(volatility(returns([float(c) for c in vector["closes"]]), horizon), 12)
+            for name, vector in vectors["benchmarks"].items() if not isinstance(vector, str)}
 
 
 def digest(value) -> str:
@@ -117,32 +103,39 @@ def benchmark_vectors(benchmarks: tuple[Benchmark, ...], proxies: dict[str, Seri
     return {"days": [d.isoformat() for d in days], "benchmarks": out}
 
 
-def sample(security: Series, venue: str, horizon: str, end: date, reference: Series, us_days: list[date],
-           fx: Series) -> dict:
-    ends, own = window(end, horizon), endpoints(security.days, horizon)
-    market = endpoints(reference.days, horizon)
-    usable = [e for e in ends if e in own and e in market and market[e] - own[e] <= MAX_GAP]
-    if len(usable) < len(ends):
-        first = min(own, default=end)
-        young = security.start_reached and first > ends[0] and all(e in usable for e in ends if e >= first)
+def observed(days: list[date], points: list[date]) -> list[date | None]:
+    out = []
+    for i, point in enumerate(points):
+        at = bisect.bisect_right(days, point) - 1
+        day = days[at] if at >= 0 and point - days[at] <= MAX_GAP else None
+        fresh = i == 0 or day is None or day > points[i - 1] or point == points[i - 1]
+        out.append(day if fresh else None)
+    return out
+
+
+def sample(security: Series, venue: str, clock: list[tuple[date, date]], fx: Series | None) -> dict:
+    points = [us if venue == "US" else cutoff for cutoff, us in clock]
+    days = observed(security.days, points)
+    if None in days:
+        first = security.days[0] if security.days else points[-1]
+        young = security.start_reached and first > points[0] and all(d for p, d in zip(points, days) if p >= first)
         return {"reason": "insufficient_history" if young else "missing_prices",
-                "available": max(len(usable) - 1, 0)}
-    days = [own[e] for e in ends]
+                "available": max(sum(d is not None for d in days) - 1, 0)}
+    found = {"days": days, "closes": [security.closes[d] for d in days],
+             "early": sum(d != p for p, d in zip(points, days))}
     if venue == "US":
-        return {"days": days, "paired": days, "closes": [security.closes[d] for d in days]}
-    paired = [before(us_days, d, strict=True) for d in days]
-    rated = [p and before(fx.days, p, strict=False) for p in paired]
-    if None in paired or None in rated:
-        return {"reason": "missing_fx" if None not in paired else "benchmark_missing", "available": 0}
-    return {"days": days, "paired": paired, "closes": [security.closes[d] for d in days],
-            "rate_days": rated, "rates": [fx.closes[d] for d in rated]}
+        return found
+    us = [day for _, day in clock]
+    if fx is None or fx.covered_through is None or fx.covered_through < us[-1]:
+        return {"reason": "missing_fx", "available": 0}
+    rated = observed(fx.days, us)
+    if None in rated:
+        return {"reason": "missing_fx", "available": 0}
+    return found | {"rate_days": rated, "rates": [fx.closes[d] for d in rated]}
 
 
 def estimate(found: dict, vectors: dict) -> dict[str, list | str]:
-    closes = [float(c) for c in found["closes"]]
-    if "rates" in found:
-        closes = [c / float(r) for c, r in zip(closes, found["rates"])]
-    y, out = returns(closes), {}
+    y, out = usd_returns(found), {}
     for name, vector in vectors["benchmarks"].items():
         if isinstance(vector, str):
             out[name] = vector

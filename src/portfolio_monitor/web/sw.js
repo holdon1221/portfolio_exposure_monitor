@@ -1,5 +1,5 @@
 const PREFIX = "pem-static-";
-const CACHE = `${PREFIX}v5`;
+const CACHE = `${PREFIX}v6`;
 const ASSETS = ["/", "/index.html", "/labels.js", "/risk.js", "/app.js", "/app.css", "/manifest.webmanifest", "/icon.svg",
   "/vendor/echarts.min.js"];
 
