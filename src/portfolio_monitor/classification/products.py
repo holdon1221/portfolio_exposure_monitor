@@ -180,14 +180,14 @@ def _key_text(key: InstrumentKey) -> str:
 def record_products(conn: sqlite3.Connection, products: dict[InstrumentKey, Product], now: datetime) -> int:
     written = 0
     with write_tx(conn):
-        latest = {r[0]: r[1] for r in conn.execute(
-            """SELECT instrument_key, digest FROM product_versions v WHERE version_id = (
+        latest = {r[0]: (r[1], r[2]) for r in conn.execute(
+            """SELECT instrument_key, digest, entry FROM product_versions v WHERE version_id = (
                  SELECT version_id FROM product_versions WHERE instrument_key = v.instrument_key
                  ORDER BY recorded_at DESC, version_id DESC LIMIT 1)""")}
         rows = {_key_text(k): (p.digest, p.entry) for k, p in products.items()}
-        rows |= {k: (None, None) for k, digest in latest.items() if digest is not None and k not in rows}
+        rows |= {k: (None, None) for k, (digest, _) in latest.items() if digest is not None and k not in rows}
         for key, (digest, entry) in sorted(rows.items()):
-            if latest.get(key) != digest:
+            if latest.get(key, (None, None)) != (digest, entry):
                 conn.execute("INSERT INTO product_versions (instrument_key, recorded_at, digest, entry) "
                              "VALUES (?, ?, ?, ?)", (key, iso(now), digest, entry))
                 written += 1

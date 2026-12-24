@@ -117,6 +117,38 @@ def test_a_bond_product_keeps_its_index(tmp_path):
     assert result["dimensions"]["sector"]["Fixed Income > intermediate"]["net"] == D(100)
 
 
+def test_a_bond_product_stored_without_its_index_is_completed_once(tmp_path):
+    text = """[[product]]
+kind = "stock"
+venue = "US"
+symbol = "OTHER"
+document = "https://example.com/doc"
+document_date = "2026-01-02"
+statement = "tracks the index"
+type = "bond"
+multiple = "1"
+maturity_years = "8"
+index = "KIS 국고채 10년"
+"""
+    conn = connect(tmp_path / "t.db")
+    migrate(conn)
+    products, now = load_products_text(load_taxonomy(), text), datetime(2026, 1, 3, tzinfo=timezone.utc)
+    current = products[OTHER]
+    before = json.loads(current.entry)
+    before["classification"]["index"] = None
+    record_products(conn, {OTHER: replace(current, entry=json.dumps(before, sort_keys=True))}, now)
+    assert ProductLookup(conn, now)(OTHER).classification.index is None
+    later = datetime(2026, 1, 4, tzinfo=timezone.utc)
+    assert [record_products(conn, products, later) for _ in range(2)] == [1, 0]
+    assert rows(view([("a", OTHER, 100)], {}, ProductLookup(conn, later))) == {"KIS 국고채 10년": D(100)}
+    assert [record_products(conn, {}, later) for _ in range(2)] == [1, 0]
+
+
+def test_the_index_of_a_product_precedes_the_listed_one(tmp_path):
+    products = product_lookup(tmp_path / "t.db", SECTOR + 'index = "SYN Product"')
+    assert rows(view([("a", OTHER, 50)], {}, products, CLASSES | {OTHER: CLASSES[FUND]})) == {"SYN Product": D(100)}
+
+
 @pytest.mark.parametrize("listed, row", [(CLASSES[FUND], "SYN Index"), (CLASSES[ACTIVE], "no_index"),
                                          (CLASSES[PLAIN], "index_missing"), (None, "index_missing")])
 def test_a_product_without_an_index_takes_the_listed_one(tmp_path, listed, row):
