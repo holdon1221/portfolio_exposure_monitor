@@ -1,0 +1,384 @@
+[[fund]]
+symbol = "0000H0"
+name = "KODEX 인도Nifty미드캡100"
+index = "Nifty Midcap 100 Index (Price Return)"
+document = "https://www.funetf.co.kr/product/etf/view/KR70000H0005"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0008T0"
+name = "SOL 화장품TOP3플러스"
+index = "FnGuide 화장품TOP3플러스지수(PR)"
+document = "https://www.soletf.com/ko/fund/etf/summary/211080"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "0072R0"
+name = "TIGER KRX금현물"
+index = "KRX 금현물지수"
+document = "https://kind.krx.co.kr/external/2026/02/03/000932/20260203002426/68629.htm"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "091170"
+name = "KODEX 은행"
+index = "KRX 은행"
+document = "https://www.funetf.co.kr/product/etf/view/KR7091170001"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "091220"
+name = "TIGER 은행"
+index = "KRX 은행"
+document = "https://www.funetf.co.kr/product/etf/view/KR7091220004"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "105010"
+name = "TIGER 라틴35"
+index = "BNY Latin America 35 ADR Index"
+document = "https://www.funetf.co.kr/product/etf/view/KR7105010003"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "139280"
+name = "TIGER 경기방어"
+index = "코스피 200 경기방어소비재 지수"
+document = "https://tmsstory.co.kr/etf-radar/139280/"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "143860"
+name = "TIGER 헬스케어"
+index = "KRX 헬스케어"
+document = "https://www.funetf.co.kr/product/etf/view/KR7143860005"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "152380"
+name = "KODEX 국채선물10년"
+index = "10년국채선물지수"
+document = "https://m.samsungfund.com/sheet/20230508/2ETF34_20230430.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "176950"
+name = "KODEX 국채선물10년인버스"
+index = "10년국채선물지수"
+document = "https://www.funetf.co.kr/product/etf/view/KR7176950004"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "225130"
+name = "ACE 골드선물 레버리지(합성 H)"
+index = "S&P GSCI Gold Index"
+document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji-fa-asia-pacific-listed-etfs.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "226380"
+name = "ACE Fn성장소비주도주"
+index = "FnGuide 성장소비주도 지수"
+document = "https://www.funetf.co.kr/product/etf/view/KR7226380004"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "248270"
+name = "TIGER S&P글로벌헬스케어(합성)"
+index = "S&P Global 1200 Health Care Index"
+document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji-fa-asia-pacific-listed-etfs.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "251600"
+name = "PLUS 고배당주채권혼합"
+index = "FnGuide 고배당주채권혼합 지수"
+document = "https://www.plusetf.co.kr/product/detail?n=006298"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "261220"
+name = "KODEX WTI원유선물(H)"
+index = "S&P GSCI Crude Oil Index"
+document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji-fa-asia-pacific-listed-etfs.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "266420"
+name = "KODEX 헬스케어"
+index = "KRX 헬스케어 지수"
+document = "https://www.funetf.co.kr/product/etf/view/KR7266420009"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "269370"
+name = "TIGER S&P글로벌인프라(합성)"
+index = "S&P Global Infrastructure Index"
+document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji-fa-asia-pacific-listed-etfs.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "269530"
+name = "PLUS S&P글로벌인프라"
+index = "S&P Global Infrastructure Index"
+document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji-fa-asia-pacific-listed-etfs.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "289670"
+name = "PLUS 국채선물10년"
+index = "국채 10년 선물지수(F-LKTB Index)"
+document = "https://www.plusetf.co.kr/product/detail?n=006314"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "295000"
+name = "RISE 국채선물10년"
+index = "10년국채선물지수 (F-LKTB)"
+document = "https://riseetf.co.kr/prod/finderDetail/4482"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "295020"
+name = "RISE 국채선물10년인버스"
+index = "10년국채선물지수"
+document = "https://riseetf.co.kr/prod/finderDetail/4483"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "315930"
+name = "KODEX Top5PlusTR"
+index = "FnGuide TOP 5 Plus Total Return Index"
+document = "https://www.funetf.co.kr/product/etf/view/KR7315930008"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "322410"
+name = "HANARO K고배당"
+index = "FnGuide K고배당 지수"
+document = "https://www.hanaroetf.com/fund/45C31C81B10C4B4A"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "329200"
+name = "TIGER 리츠부동산인프라"
+index = "FnGuide 리츠부동산인프라"
+document = "https://investments.miraeasset.com/tigeretf/ko/product/search/detail/index.do?ksdFund=KR7329200000"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "334690"
+name = "RISE 팔라듐선물(H)"
+index = "S&P GSCI Palladium Index"
+document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji-fa-asia-pacific-listed-etfs.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "354350"
+name = "HANARO 글로벌럭셔리S&P(합성)"
+index = "S&P Global Luxury Index"
+document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji-fa-asia-pacific-listed-etfs.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "381170"
+name = "TIGER 미국테크TOP10 INDXX"
+index = "Indxx US Tech Top 10 Index"
+document = "https://www.funetf.co.kr/product/etf/view/KR7381170000"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "390390"
+name = "KODEX 미국반도체"
+index = "MVIS US Listed Semiconductor 25 Index (KRW)"
+document = "https://m.samsungfund.com/sheet/20250204/2ETFE8_20250131.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "399110"
+name = "SOL 미국S&P500ESG"
+index = "S&P 500 Scored & Screened Index"
+document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji-fa-asia-pacific-listed-etfs.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "402970"
+name = "ACE 미국배당다우존스"
+index = "Dow Jones U.S. Dividend 100 Index"
+document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji-fa-asia-pacific-listed-etfs.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "411060"
+name = "ACE KRX금현물"
+index = "KRX 금현물지수"
+document = "https://www.funetf.co.kr/product/etf/view/KR7411060007"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "417630"
+name = "TIGER KEDI혁신기업ESG30"
+index = "KEDI 혁신기업ESG30 지수"
+document = "https://tmsstory.co.kr/etf-radar/417630/"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "429000"
+name = "TIGER 미국S&P500배당귀족"
+index = "S&P 500 Dividend Aristocrats Index (Price Return)"
+document = "https://www.funetf.co.kr/product/etf/view/KR7429000003"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "429010"
+name = "TIGER 미국나스닥넥스트100"
+index = "Nasdaq Next Generation 100 Index (Price Return)"
+document = "https://investments.miraeasset.com/tigeretf/ko/product/search/detail/index.do?ksdFund=KR7429010002"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "438570"
+name = "SOL 국고채10년"
+index = "KAP 국고채10년지수(총수익지수)"
+document = "https://www.soletf.com/ko/fund/etf/210935"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "446720"
+name = "SOL 미국배당다우존스"
+index = "Dow Jones U.S. Dividend 100 Index"
+document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji-fa-asia-pacific-listed-etfs.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "447660"
+name = "PLUS 애플채권혼합"
+index = "FnGuide 애플채권혼합 지수"
+document = "https://www.plusetf.co.kr/product/detail?n=006237"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "452360"
+name = "SOL 미국배당다우존스(H)"
+index = "Dow Jones U.S. Dividend 100 Index"
+document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji-fa-asia-pacific-listed-etfs.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "453630"
+name = "KODEX 미국S&P500필수소비재"
+index = "S&P Consumer Staples Select Sector Index"
+document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji-fa-asia-pacific-listed-etfs.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "453640"
+name = "KODEX 미국S&P500헬스케어"
+index = "S&P Health Care Select Sector Index (KRW)"
+document = "https://www.samsungfund.com/sheet/20261104/2ETFI6_20261031.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "453650"
+name = "KODEX 미국S&P500금융"
+index = "S&P Financial Select Sector Index"
+document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji-fa-asia-pacific-listed-etfs.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "453660"
+name = "KODEX 미국S&P500경기소비재"
+index = "S&P Consumer Discretionary Select Sector Index"
+document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji-fa-asia-pacific-listed-etfs.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "458730"
+name = "TIGER 미국배당다우존스"
+index = "Dow Jones U.S. Dividend 100 Index"
+document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji-fa-asia-pacific-listed-etfs.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "463640"
+name = "KODEX 미국S&P500유틸리티"
+index = "S&P Utilities Select Sector Index"
+document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji-fa-asia-pacific-listed-etfs.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "463680"
+name = "KODEX 미국S&P500테크놀로지"
+index = "S&P Technology Select Sector Index"
+document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji-fa-asia-pacific-listed-etfs.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "463690"
+name = "KODEX 미국S&P500커뮤니케이션"
+index = "S&P Communication Services Select Sector Index"
+document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji-fa-asia-pacific-listed-etfs.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "465580"
+name = "ACE 미국빅테크TOP7 Plus"
+index = "Solactive US Big Tech Top 7 Plus Price Return Index"
+document = "https://www.funetf.co.kr/product/etf/view/KR7465580009"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "465610"
+name = "ACE 미국빅테크TOP7 Plus레버리지(합성)"
+index = "Solactive US Big Tech Top 7 Plus Price Return Index"
+document = "https://www.funetf.co.kr/product/etf/view/KR7465610004"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "469050"
+name = "RISE 미국반도체NYSE(H)"
+index = "NYSE Semiconductor Index(Price Return)"
+document = "https://www.funetf.co.kr/product/etf/view/KR7469050009"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "469060"
+name = "RISE 미국반도체NYSE"
+index = "NYSE Semiconductor Index(Price Return)"
+document = "https://www.funetf.co.kr/product/etf/view/KR7469060008"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "472160"
+name = "TIGER 미국테크TOP10 INDXX(H)"
+index = "Indxx US Tech Top 10 Index"
+document = "https://www.funetf.co.kr/product/etf/view/KR7472160001"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "475350"
+name = "RISE 버크셔포트폴리오TOP10"
+index = "Solactive Berkshire Portfolio Top10 Index(PR)"
+document = "https://www.riseetf.co.kr/prod/finderDetail/44G1"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "489250"
+name = "KODEX 미국배당다우존스"
+index = "Dow Jones U.S. Dividend 100 Index"
+document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji-fa-asia-pacific-listed-etfs.pdf"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "491820"
+name = "HANARO 전력설비투자"
+index = "iSelect 전력설비투자지수"
+document = "https://www.hanaroetf.com/fund/24A384532ECE491A"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "497570"
+name = "TIGER 미국필라델피아AI반도체나스닥"
+index = "PHLX US AI Semiconductor Index (Price Return)"
+document = "https://www.funetf.co.kr/product/etf/view/KR7497570002"
+date = "2026-12-24"

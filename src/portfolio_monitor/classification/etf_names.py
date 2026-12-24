@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
+from portfolio_monitor.classification.etf_indexes import DOMESTIC, index_family, index_sizes, subject
 from portfolio_monitor.exposure.lookthrough import CASH_EQUIVALENT, COMMODITIES, EQUITY, FIXED_INCOME, FX, INDEX, \
     MULTI_ASSET
 
@@ -194,11 +195,6 @@ def _common(paths: set[tuple[str, ...]]) -> tuple[str, ...]:
     return out
 
 
-def index_label(name: str) -> str | None:
-    text = re.sub(r"^F-|\s", "", name).upper()
-    return {re.sub(r"\s", "", label).upper(): label for label in INDEXES}.get(text)
-
-
 def _country(tokens: list, index: str | None) -> str | None:
     codes = {value for kind, _, value in tokens if kind == "country"}
     codes |= {"US" for _, text, _ in tokens if text == "미국채"}
@@ -242,8 +238,8 @@ def _from_name(name: str, multiple: Decimal, tracked: str | None) -> NameFacts |
     if kinds & {"exchange", "bond_detail", "term", "rating"}:
         return None
     labels = {value for kind, _, value in tokens if kind == "index"}
-    if not labels and kinds <= {"track"} and tracked:
-        labels = {index_label(tracked)} - {None}
+    if not labels and kinds <= {"track", "country"} and tracked:
+        labels = {index_family(tracked, core, tuple(INDEXES))} & set(INDEXES)
     index = labels.pop() if len(labels) == 1 else None
     pure = index is not None and kinds <= TRACKING | {"strategy"}
     paths = {value for kind, _, value in tokens if kind == "sector"} | ({INDEX_SECTORS[index]} if index in INDEX_SECTORS
@@ -272,8 +268,26 @@ def _etn(name: str, multiple: Decimal) -> str | None:
     return f"{name[:found.start()]} {word}{name[found.end():]}"
 
 
+def _contradicts(core: str, levels: tuple[str, ...], tracked: str) -> bool:
+    sizes, stated = index_sizes(core), index_sizes(tracked)
+    kind, path = LITERALS.get(subject(tracked), (None, None))
+    return bool(sizes and stated and not sizes & stated) or bool(kind == "sector" and levels and path != levels)
+
+
+def _with_index(facts: NameFacts, core: str, tracked: str) -> NameFacts:
+    if facts.index or "액티브" in core or _contradicts(core, facts.levels, tracked):
+        return facts
+    index = index_family(tracked, core, tuple(INDEXES))
+    return replace(facts, index=index, country=facts.country or ("KR" if index.startswith(DOMESTIC) else None))
+
+
 def classify_name(name: str, multiple: Decimal, tracked: str | None = None,
                   tax_exempt: bool = False) -> NameFacts | None:
+    facts = _classify(name, multiple, tracked, tax_exempt)
+    return _with_index(facts, name.partition(" ")[2].strip(), tracked) if facts and tracked else facts
+
+
+def _classify(name: str, multiple: Decimal, tracked: str | None, tax_exempt: bool) -> NameFacts | None:
     note = ETN.search(name[:MAX_NAME])
     if len(name) > MAX_NAME or note and (name := _etn(name, multiple)) is None:
         return None
