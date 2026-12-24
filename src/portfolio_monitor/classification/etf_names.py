@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
-from portfolio_monitor.classification.etf_indexes import DOMESTIC, index_family, index_sizes, subject
+from portfolio_monitor.classification.etf_indexes import DOMESTIC, index_family, index_sizes, index_terms, subject
 from portfolio_monitor.exposure.lookthrough import CASH_EQUIVALENT, COMMODITIES, EQUITY, FIXED_INCOME, FX, INDEX, \
     MULTI_ASSET
 
@@ -90,6 +90,11 @@ INDEX_COUNTRIES = {
     "GLOBAL": "MSCI World",
 }
 INDEX_SECTORS = {"Philadelphia Semiconductor": SEMI}
+COMMODITY_KINDS = {
+    "Gold": "KRX금현물|금현물|국제금|골드|금", "Silver": "은", "Precious Metals": "금은", "Crude Oil": "WTI원유|원유",
+    "Natural Gas": "천연가스", "Copper": "구리실물|구리", "Palladium": "팔라듐", "Agriculture": "3대농산물|농산물",
+    "Soybeans": "콩", "Corn": "옥수수", "Carbon Allowances": "유럽탄소배출권|글로벌탄소배출권",
+}
 GOVERNMENT = "국채|국고채|미국채|물가채"
 CORPORATE = "회사채|금융채|은행채|하이일드|전단채"
 OVERNIGHT = "KOFR금리|SOFR금리|CD금리"
@@ -102,8 +107,7 @@ WORDS = {
     "bond": "채권|국공채|통안채|국고통안|특수은행채|특수채|변동금리부채권|머니마켓|CD1년금리|" + OVERNIGHT,
     "bond_detail": "달러|엔화|대한민국|초단기|중단기|중장기|단기|중기|장기|종합|우량|선진|투자등급|인플레이션|만기|자동연장|스트립|울트라|"
                    "알파|KIS|iShares|투자",
-    "commodity": "KRX금현물|금현물|국제금|금은|골드|금|은|WTI원유|원유|천연가스|구리실물|구리|팔라듐|3대농산물|농산물|콩|옥수수|"
-                 "유럽탄소배출권|글로벌탄소배출권",
+    "commodity": "|".join(COMMODITY_KINDS.values()),
     "exchange": "ICE",
     "fx": "미국달러선물|일본엔선물",
     "theme": THEMES, "equity": EQUITY_WORDS,
@@ -204,8 +208,7 @@ def _country(tokens: list, index: str | None) -> str | None:
 
 def _from_name(name: str, multiple: Decimal, tracked: str | None) -> NameFacts | None:
     core = name.partition(" ")[2].strip()
-    if not core or ("인버스" in core) != (multiple < 0) \
-            or ("레버리지" in core or "2X" in core) != (abs(multiple) > 1):
+    if not _agrees(core, multiple):
         return None
     if MIX.search(core):
         return NameFacts(MULTI_ASSET)
@@ -268,23 +271,45 @@ def _etn(name: str, multiple: Decimal) -> str | None:
     return f"{name[:found.start()]} {word}{name[found.end():]}"
 
 
-def _contradicts(core: str, levels: tuple[str, ...], tracked: str) -> bool:
-    sizes, stated = index_sizes(core), index_sizes(tracked)
+def _contradicts(core: str, facts: NameFacts | None, tracked: str, index: str) -> bool:
+    for read in (index_sizes, index_terms):
+        named, stated = read(core), read(tracked)
+        if named and stated and not named & stated:
+            return True
+    held = [words for label, words in COMMODITY_KINDS.items() if label in tracked]
+    if held and not any(word in core for words in held for word in words.split("|")):
+        return True
+    company = re.match(r"(.+?)(?:선물)?단일종목", core)
+    if company and company[1] not in tracked:
+        return True
+    if facts is None:
+        return False
     kind, path = LITERALS.get(subject(tracked), (None, None))
-    return bool(sizes and stated and not sizes & stated) or bool(kind == "sector" and levels and path != levels)
+    if facts.asset_class in (FIXED_INCOME, COMMODITIES, FX) and (index in INDEXES or kind == "sector"):
+        return True
+    return kind == "sector" and path != facts.levels \
+        or index.startswith(DOMESTIC) and facts.country not in (None, "KR")
 
 
-def _with_index(facts: NameFacts, core: str, tracked: str) -> NameFacts:
-    if facts.index or "액티브" in core or _contradicts(core, facts.levels, tracked):
-        return facts
+def _agrees(core: str, multiple: Decimal) -> bool:
+    return bool(core) and ("인버스" in core) == (multiple < 0) \
+        and ("레버리지" in core or "2X" in core) == (abs(multiple) > 1)
+
+
+def tracked_index(name: str, multiple: Decimal, tracked: str | None, facts: NameFacts | None = None) -> str | None:
+    core = name.partition(" ")[2].strip()
+    if not tracked or "액티브" in core or not _agrees(core, multiple):
+        return None
     index = index_family(tracked, core, tuple(INDEXES))
-    return replace(facts, index=index, country=facts.country or ("KR" if index.startswith(DOMESTIC) else None))
+    return None if _contradicts(core, facts, tracked, index) else index
 
 
 def classify_name(name: str, multiple: Decimal, tracked: str | None = None,
                   tax_exempt: bool = False) -> NameFacts | None:
     facts = _classify(name, multiple, tracked, tax_exempt)
-    return _with_index(facts, name.partition(" ")[2].strip(), tracked) if facts and tracked else facts
+    if facts is None or facts.index or (index := tracked_index(name, multiple, tracked, facts)) is None:
+        return facts
+    return replace(facts, index=index, country=facts.country or ("KR" if index.startswith(DOMESTIC) else None))
 
 
 def _classify(name: str, multiple: Decimal, tracked: str | None, tax_exempt: bool) -> NameFacts | None:
