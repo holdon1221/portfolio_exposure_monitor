@@ -5,7 +5,7 @@ import pytest
 
 from portfolio_monitor.classification import resolver
 from portfolio_monitor.classification.etf_indexes import FundEvidence, index_family, load_evidence, reviewed_funds
-from portfolio_monitor.classification.etf_names import INDEXES, classify_name
+from portfolio_monitor.classification.etf_names import INDEXES, classify_name, registered_type
 from portfolio_monitor.classification.resolver import classifier_at, sync_listing_funds
 from portfolio_monitor.classification.taxonomy import TaxonomyError, load_taxonomy
 from portfolio_monitor.exposure.aggregate import DIMENSIONS, aggregate
@@ -17,6 +17,8 @@ from portfolio_monitor.storage.db import connect, migrate
 M = datetime(2026, 12, 1, tzinfo=timezone.utc)
 SEMI, HEALTH, BOND, ACTIVE, BANK = (K("stock", "XKRX", s) for s in ("390390", "453640", "900012", "900013", "900014"))
 HEAD = '[[fund]]\nsymbol = "900011"\nname = "SYN A"\nindex = "X Index"\n'
+TYPED = ('[[fund]]\nsymbol = "900011"\nname = "SYN A"\nasset_class = "Equity"\ncountry = "KR"\n'
+         'filing = "20260101000001"\ndate = "2026-12-01"\n')
 TAIL = 'document = "https://example.com/a.pdf"\ndate = "2026-12-01"\n'
 
 
@@ -93,7 +95,7 @@ def test_index_does_not_wait_for_an_asset_class(conn, name, multiple, tracked, i
 
 
 def test_every_reviewed_index_is_shown(conn):
-    funds = {K("stock", "XKRX", f.symbol): f for f in reviewed_funds().values()}
+    funds = {K("stock", "XKRX", f.symbol): f for f in reviewed_funds().values() if f.index}
     sign = {k: D(-1 if "인버스" in f.name else 1) * (2 if "레버리지" in f.name or "2X" in f.name else 1)
             for k, f in funds.items()}
     classify = collect(conn, {k: (f.name, sign[k]) for k, f in funds.items()})
@@ -119,18 +121,65 @@ def test_reviewed_evidence_file_is_valid_and_covers_the_reported_funds():
     funds = reviewed_funds()
     assert funds["390390"].index == "MVIS US Listed Semiconductor 25 Index (KRW)"
     assert funds["453640"].index == "S&P Health Care Select Sector Index (KRW)"
-    assert all("액티브" not in f.name for f in funds.values())
+    assert all("액티브" not in f.name for f in funds.values() if f.index)
 
 
 @pytest.mark.parametrize("text", [
     HEAD + TAIL + HEAD + TAIL, HEAD, HEAD + TAIL + 'multiple = "2"\n', HEAD + TAIL.replace("https", "http"),
     HEAD + TAIL.replace("2026-12-01", "someday"), HEAD.replace("900011", "9000111") + TAIL,
-    HEAD.replace("X Index", " ") + TAIL, "[other]\n"])
+    HEAD.replace("X Index", " ") + TAIL, "[other]\n", HEAD + TAIL + 'country = "KR"\n', TYPED.replace("Equity", "Index"),
+    TYPED.replace("20260101000001", "2026"), TYPED.replace('"KR"', '"Korea"'), TYPED.replace("asset_class", "asset"),
+    HEAD + TAIL + 'filing = "20260101000001"\n'])
 def test_bad_evidence_is_refused(tmp_path, text):
     path = tmp_path / "evidence.toml"
     path.write_text(text)
     with pytest.raises(TaxonomyError):
         load_evidence(path)
+
+
+def test_type_evidence_is_read_with_and_without_an_index(tmp_path):
+    path = tmp_path / "evidence.toml"
+    path.write_text(TYPED)
+    assert load_evidence(path)["900011"].asset_class == "Equity" and load_evidence(path)["900011"].index is None
+    path.write_text(TYPED + 'index = "X Index"\ndocument = "https://example.com/a.pdf"\n')
+    assert load_evidence(path)["900011"].index == "X Index"
+
+
+@pytest.mark.parametrize("name, multiple, asset, tracked, expected", [
+    ("SYN 수수께끼30", 1, "Equity", "X 30 Index", ("Equity", "US", "X 30")),
+    ("SYN 수수께끼30", 1, "Equity", "X 25 Index", ("Equity", "US", None)),
+    ("SYN 수수께끼액티브", 1, "Equity", "X Index", ("Equity", "US", None)),
+    ("SYN 수수께끼채권", 1, "Fixed Income", None, ("Fixed Income", "US", None)),
+    ("SYN 수수께끼", -1, "Equity", "X Index", None), ("SYN 수수께끼레버리지", 1, "Equity", None, None),
+])
+def test_registered_type_needs_a_name_that_agrees_with_the_factor(name, multiple, asset, tracked, expected):
+    facts = registered_type(name, D(multiple), tracked, asset, "US")
+    assert (facts and (facts.asset_class, facts.country, facts.index)) == expected
+
+
+def test_registered_type_only_fills_names_that_cannot_be_read(conn, monkeypatch):
+    unread, read, renamed = (K("stock", "XKRX", s) for s in ("900021", "900022", "900023"))
+    monkeypatch.setattr(resolver, "reviewed_funds", lambda: {k.symbol: FundEvidence(
+        k.symbol, name, "2026-12-01", asset_class="Equity", filing="20260101000001", country="US")
+        for k, name in ((unread, "SYN 수수께끼"), (read, "SYN 국고채10년"), (renamed, "SYN 옛이름"))})
+    classify = collect(conn, {unread: ("SYN 수수께끼", D(1)), read: ("SYN 국고채10년", D(1)), renamed: ("SYN 새이름", D(1))})
+    assert [(c.asset_class, c.country) for c in map(classify, (unread, read, renamed))] == [
+        ("Equity", "US"), ("Fixed Income", "KR"), ("Unknown data", None)]
+    rows = {r["symbol"]: r["evidence"] for r in conn.execute(
+        "SELECT symbol, evidence FROM classifications JOIN instruments USING (instrument_id)")}
+    assert "20260101000001" in rows["900021"] and "filing" not in rows["900022"] + rows["900023"]
+
+
+def test_commodity_and_currency_funds_are_grouped_once_by_what_they_hold(conn):
+    keys = [K("stock", "XKRX", str(900031 + i)) for i in range(4)]
+    names = (("SYN 골드선물(H)", 1), ("SYN KRX금현물", 1), ("SYN 원유선물인버스(H)", -1), ("SYN 미국달러선물레버리지", 2))
+    classify = collect(conn, {k: (n, D(m)) for k, (n, m) in zip(keys, names)})
+    leaves = [leaf for k in keys for leaf in expand("a", k, D(100), "exact", classify, lambda _: None).leaves]
+    out = aggregate(leaves, D(1000), True)
+    sector = {k: b["net"] for k, b in out["dimensions"]["sector"].items()}
+    assert sector == {"Commodities > Gold": D(200), "Commodities > Crude Oil": D(-100), "FX > USD/KRW": D(200)}
+    assert {k: b["net"] for k, b in out["dimensions"]["asset_class"].items()} == {"Commodities": D(100), "FX": D(200)}
+    assert out["totals"]["gross"] == D(500)
 
 
 def collect(conn, info, profiles=None, now=M):
@@ -171,7 +220,7 @@ def test_index_view_holds_sector_and_inverse_bond_funds_once(conn):
 
 def test_evidence_for_another_name_is_not_used(conn, monkeypatch):
     monkeypatch.setattr(resolver, "reviewed_funds", lambda: {
-        "900014": FundEvidence("900014", "SYN 은행", "KRX 은행", "https://example.com/a", "2026-12-01")})
+        "900014": FundEvidence("900014", "SYN 은행", "2026-12-01", "KRX 은행", "https://example.com/a")})
     assert collect(conn, {BANK: ("SYN 은행", D(1))}, {BANK: ("KRX금융", None)})(BANK).index == "KRX 은행"
     assert collect(conn, {BANK: ("SYN 은행TOP10", D(1))}, {BANK: (None, None)}, M.replace(day=2))(BANK).index is None
 

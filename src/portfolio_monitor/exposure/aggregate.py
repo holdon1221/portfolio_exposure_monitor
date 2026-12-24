@@ -3,8 +3,8 @@ from __future__ import annotations
 from decimal import Decimal
 
 from portfolio_monitor.classification.taxonomy import SECTORS
-from portfolio_monitor.exposure.lookthrough import CASH, CASH_EQUIVALENT, EQUITY, ETF_CASH, ETF_UNITEMIZED, \
-    FIXED_INCOME, INDEX, NON_RISK, STABLECOINS, UNKNOWN, Leaf, worst
+from portfolio_monitor.exposure.lookthrough import CASH, CASH_EQUIVALENT, COMMODITIES, EQUITY, ETF_CASH, \
+    ETF_UNITEMIZED, FIXED_INCOME, FX, INDEX, NON_RISK, STABLECOINS, UNKNOWN, Leaf, worst
 
 DIMENSIONS = ("asset_class", "sector", "industry_group", "industry", "sub_industry", "entity", "index", "country")
 LEVELS = ("sector", "industry_group", "industry", "sub_industry")
@@ -25,8 +25,8 @@ def _bucket_key(leaf: Leaf, dimension: str) -> tuple[str, str]:
     if dimension in ("index", "country"):
         value = getattr(c, dimension) or UNASSIGNED
         return value, value
-    if c.asset_class == INDEX and c.entity:
-        return f"{INDEX} > {c.entity}", c.entity
+    if c.entity and (c.asset_class == INDEX or c.fund and c.asset_class in (COMMODITIES, FX)):
+        return f"{c.asset_class} > {c.entity}", c.entity
     if c.asset_class == FIXED_INCOME and c.maturity:
         return f"{FIXED_INCOME} > {c.maturity}", c.maturity
     if c.asset_class != EQUITY:
