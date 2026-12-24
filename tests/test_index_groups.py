@@ -47,7 +47,20 @@ def path(name, **evidence):
     (("KRX 금&은 선물", "KRX 금 은 선물", "Solactive Gold and Silver Spot", "S&P GSCI Precious Metals"),
      "Commodities > Precious Metals"),
     (("S&P GSCI Gold and Copper",), "Commodities > Gold + Industrial Metals"),
-    (("Bloomberg Commodity",), "Commodities > Broad Commodities"),
+    (("Bloomberg Commodity", "S&P GSCI", "S&P GSCI Enhanced"), "Commodities > Broad Commodities"),
+    (("S&P GSCI Energy", "S&P GSCI Energy Enhanced"), "Commodities > Energy"),
+    (("KOSPI 200 경기방어소비재", "WISE 경기방어주"), "Equity > KR > Defensive Sectors"),
+    (("KRX 소버린AI", "KRX 소버린 AI", "Solactive K-TechTOP10", "Solactive K-Tech TOP 10", "Akros 한국 생성형 AI", "Korea Generative AI"),
+     "Equity > KR > Technology"),
+    (("Bloomberg US BigTechTOP10", "Bloomberg US Big Tech Top 10", "Solactive US Sovereign AI"), "Equity > US > Technology"),
+    (("KEDI 미국 피지컬 AI", "KEDI 미국 피지컬AI", "Solactive US Physical AI"), "Equity > US > Robotics & Automation"),
+    (("ICE U.S. Treasury 20+ Year (TLT) 5% OTM Covered Call", "ICE U.S. Treasury 20+ Year(TLT) BuyWrite"),
+     "Fixed Income > US > Government Bonds > long"),
+    (("ICE U.S. Treasury 7-10 Year (IEF) Covered Call",), "Fixed Income > US > Government Bonds > intermediate"),
+    (("S&P 500 & US Treasury Mixed", "MSCI USA Equity and Bond Balanced", "FnGuide 나스닥100 채권혼합", "FnGuide 코스피200채권혼합50"),
+     "Multi-Asset > Equity & Bond Mix"),
+    (("KOSPI 200 비트코인 혼합", "KOSPI 200 달러선물 혼합", "S&P Gold and Bond Balanced", "S&P 500 금 국고채 혼합"),
+     "Multi-Asset > Other Mix"),
     (("US Listed China Internet ADR", "MSCI China Internet"), "Equity > CN > Software & Internet"),
     (("S&P Target Date 2045", "KIS 자산배분", "Bloomberg Global Asset Allocation", "FnGuide TRF 3070"), "Multi-Asset > Target Date & Allocation"),
     (("US TIPS 7-10 Year", "ICE U.S. Treasury Inflation Linked 7-10 Year"),
@@ -70,6 +83,13 @@ def test_indices_with_the_same_exposure_share_a_group(names, expected):
     ("US Treasury 2-10 Year Flattener", "unread"), ("Bloomberg Gold Zeta", "unread"), ("S&P 500 Zeta", "unread"),
     ("S&P 500 (PUT)", "unread"), ("S&P GSCI Gold, Copper and Corn", "composite"), ("US Treasury & Gold", "composite"), ("Bitcoin and US Treasury", "composite"), ("S&P 500 and Bitcoin", "composite"),
     ("S&P 500 Gold Hedged", "composite"), ("Bloomberg Gold and Bitcoin Futures", "composite"),
+    ("S&P GSCI Non-Energy", "strategy"), ("S&P GSCI ex Energy", "strategy"), ("S&P GSCI Light Energy", "unread"),
+    ("S&P GSCI Energy & Metals", "unread"), ("S&P GSCI Energy Zeta", "unread"), ("S&P GSCI Energy Companies", "composite"),
+    ("S&P GSCI Zeta", "unread"), ("KOSPI 200 리츠 혼합", "composite"), ("S&P 500 Mixed", "composite"),
+    ("KRX 국고채 회사채 혼합", "composite"), ("KRX 듣도보도못한 채권혼합", "unread"), ("KRX 듣도보도못한 TOP5 채권혼합", "unread"),
+    ("S&P 500 (PUT) Covered Call", "unread"), ("ICE US Treasury 2 Year (FRN) Covered Call", "unread"),
+    ("ICE US Treasury 20+ Year (ZETA)", "unread"), ("US Treasury 20+ Year (ex TIPS) Covered Call", "strategy"),
+    ("KOSPI 200 경기방어소비재 제외", "strategy"), ("S&P 500 Defensive", "unread"), ("US TechnoTOP10", "segment"),
     ("KOSPI 200 삼성전자", "segment"), ("US Electricity Futures", "asset_class"), ("US Banks, Software and Defense", "composite"),
 ])
 def test_insufficient_names_stay_ungrouped_with_a_reason(name, reason):
@@ -96,6 +116,14 @@ def test_fund_facts_fill_gaps_and_contradictions_stay_open():
     assert path("Indxx Cybersecurity", country=["US"]) == "Equity > US > Software & Internet"
     assert path("KTB", maturity=["short"]) == "Fixed Income > KR > Government Bonds > short"
     assert path("KIS 국고채 30년", maturity=["short"]) == "Fixed Income > KR > Government Bonds > long"
+    assert path("US Treasury Bond Futures", named=["long_government"]) == "Fixed Income > US > Government Bonds > long"
+    assert path("US Treasury 2 Year", named=["long_government"]) == "Fixed Income > US > Government Bonds > short"
+    assert path("KTB", maturity=["short"], named=["long_government"]) == "Fixed Income > KR > Government Bonds > short"
+    mixed = {"asset_class": ["Multi-Asset"], "named": ["bond_mix"]}
+    assert path("Solactive US TOP5 Balanced50", **mixed) == "Multi-Asset > Equity & Bond Mix"
+    assert path("Solactive US Balanced50", **mixed) == "Multi-Asset > Target Date & Allocation"
+    assert path("Solactive Gold Balanced50", **mixed) == "Multi-Asset > Other Mix"
+    assert path("KRX 듣도보도못한 혼합", **mixed) == "unread"
     assert path("Synthetic Unknown", country=["US"], levels=[["Financials", "Insurance"]]) == "Equity > US > Financials"
     assert path("Zorblax Semiconductor", country=["US"], levels=[["Financials"]]) == "unread"
     assert path("MSCI USA Semiconductors", country=["KR"]) == "conflict"

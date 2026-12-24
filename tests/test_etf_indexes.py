@@ -6,10 +6,10 @@ import pytest
 
 from portfolio_monitor.classification import resolver
 from portfolio_monitor.classification.etf_indexes import FundEvidence, index_family, load_evidence, reviewed_funds
-from portfolio_monitor.classification.etf_names import INDEXES, classify_name, registered_type
+from portfolio_monitor.classification.etf_names import INDEXES, classify_name, named_facts, registered_type
 from portfolio_monitor.classification.resolver import classifier_at, sync_listing_funds
 from portfolio_monitor.classification.taxonomy import TaxonomyError, load_taxonomy
-from portfolio_monitor.exposure.aggregate import DIMENSIONS, aggregate
+from portfolio_monitor.exposure.aggregate import DIMENSIONS, aggregate, index_groups
 from portfolio_monitor.exposure.lookthrough import expand
 from portfolio_monitor.models import InstrumentKey as K
 from portfolio_monitor.storage import repo
@@ -158,6 +158,35 @@ def test_index_does_not_wait_for_an_asset_class(conn, name, multiple, tracked, i
     assert {k: b["net"] for k, b in out["dimensions"]["asset_class"].items()} == {"Unknown data": D(100 * multiple)}
     assert {k: b["net"] for k, b in out["dimensions"]["index"].items()} == {
         index or ("no_index" if "액티브" in name else "index_missing"): D(100 * multiple)}
+
+
+@pytest.mark.parametrize("name, tracked, index", [
+    ("SYN 200위클리커버드콜", "코스피 200 위클리 커버드콜 ATM 지수", "KOSPI 200 위클리 커버드콜 ATM"),
+    ("SYN 200타겟위클리커버드콜", "코스피 200 타겟 7% 위클리 커버드콜 지수", "KOSPI 200 타겟 7% 위클리 커버드콜"),
+    ("SYN 미국나스닥100데일리커버드콜OTM", "NASDAQ-100 Daily Covered Call 101 Index(TR)", "NASDAQ 100 Daily Covered Call 101"),
+    ("SYN 미국S&P500엔화노출(합성 H)", "S&P500 Yen Hedged Index(PR)", "S&P 500 Yen Hedged"),
+    ("SYN 차이나항셍테크위클리타겟커버드콜", "HSTECH 15% Target Premium Weekly Covered Call Index", "HSTECH 15% Target Premium Weekly Covered Call"),
+    ("SYN 200커버드콜", "코스피 200", "KOSPI 200"), ("SYN 200", "코스피 200 커버드콜 ATM 지수", "KOSPI 200"),
+    ("SYN 미국S&P500커버드콜", "NASDAQ 100 Daily Covered Call Index", "S&P 500"),
+    ("SYN 코스피커버드콜", "코스피 200 커버드콜 ATM 지수", "KOSPI"), ("SYN 미국S&P500", "S&P 500 Futures Index(ER)", "S&P 500"),
+])
+def test_an_option_or_hedged_index_keeps_its_own_row_and_the_class_of_its_benchmark(conn, name, tracked, index):
+    classify = collect(conn, {BANK: (name, D(1))}, {BANK: (tracked, None)})
+    found = expand("a", BANK, D(100), "exact", classify, lambda _: None).leaves
+    out = aggregate(found, D(1000), True)["dimensions"]
+    plain = collect(conn, {BANK: (name, D(1))}, {BANK: (None, None)})
+    base = aggregate(expand("a", BANK, D(100), "exact", plain, lambda _: None).leaves, D(1000), True)["dimensions"]
+    assert set(out["index"]) == {index} and out["index"][index]["gross"] == D(100)
+    assert {k: v for k, v in out.items() if k != "index"} == {k: v for k, v in base.items() if k != "index"}
+    assert set(index_groups(out)) == set(index_groups({"index": {found[0].classification.entity: out["index"][index]}}))
+
+
+@pytest.mark.parametrize("name, named", [
+    ("SYN 미국장기국채선물(H)", ("long_government",)), ("SYN 중장기국채", ()), ("SYN 미국장기우량회사채", ()), ("SYN 단기국채", ()),
+    ("SYN 미국TOP5채권혼합50", ("bond_mix",)), ("SYN 미국S&P500&GOLD", ()), (None, ()),
+])
+def test_a_fund_name_states_a_long_government_term_or_a_bond_mix(name, named):
+    assert named_facts(name) == named
 
 
 def test_every_reviewed_index_is_shown(conn):
