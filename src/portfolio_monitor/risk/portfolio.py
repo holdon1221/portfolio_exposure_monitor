@@ -69,6 +69,9 @@ def portfolio_view(accounts: dict[str, dict], account: str, estimates: Estimates
     defined = nav is not None and nav > 0 and payload["status"] == "ok"
     found = components(accounts, account, estimates, minute)
     modeled = [c for c in found if c.returns is not None and (c.value or not c.unvalued)]
+    left_out = any(c.unvalued or c.returns is None and c.value for c in found)
+    if left_out and not any(c.returns and c.value for c in modeled):
+        modeled = []
     total, shares = euler([(c.value / nav, c.returns) for c in modeled], estimates.horizon) if defined else (None, [])
     split = {id(c): share for c, share in zip(modeled, shares)}
     rows = sorted((_row(c, nav if defined else None, split.get(id(c)), estimates.horizon) for c in found),

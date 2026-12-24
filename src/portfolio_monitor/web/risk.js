@@ -63,7 +63,8 @@ async function riskPortfolio() {
       ready ? "" : "포트폴리오 추정 대기"].filter(Boolean).join(" · ");
   const cover = ready ? p.coverage : null;
   $("risk-cards").replaceChildren(...(ready ? [
-    ["모델 포트폴리오 변동성 (연율)", fixed(p.volatility_pct, 2, "%"), p.reason ? RISK_VIEW_REASON_KO[p.reason] : cover.complete ? "전체 구성 추정" : "부분 추정: 전체 위험이 아님"],
+    ["모델 포트폴리오 변동성 (연율)", fixed(p.volatility_pct, 2, "%"), [p.reason ? RISK_VIEW_REASON_KO[p.reason] : "",
+      cover.complete ? "전체 구성 추정" : "부분 추정: 전체 위험이 아님"].filter(Boolean).join(" · ")],
     ["추정된 자산", fixed(cover.capital.modeled_pct, 1, "%"), `${cover.capital.modeled_count}/${cover.capital.count}개`],
     ["파생 명목금액 (총)", money(cover.contracts.gross, rate), cover.contracts.count
       ? `추정 ${fixed(cover.contracts.modeled_pct, 1, "%")} · 순 ${money(cover.contracts.net, rate)}` : "보유 없음"],

@@ -234,7 +234,8 @@ def summarize(rows: list[dict], payload: dict | None, modeled: float | None = No
     supported = [r for r in rows if r["supported"]]
     counted = [r for r in supported if r["exposure"] is not None]
     risky = [r for r in counted if "benchmarks" in r]
-    if not risky and len(counted) < len(supported):
+    left_out = any(r["exposure"] is None and r["value"] != 0 for r in supported)
+    if left_out and not any(r["value"] for r in risky):
         counted = []
     capital = sum((abs(r["value"]) for r in counted if not r["contract"]), ZERO)
     gross = sum((abs(r["value"]) for r in supported if r["value"] is not None), ZERO)
