@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from portfolio_monitor.classification.etf_indexes import FAMILIES
 from portfolio_monitor.classification.etf_names import BOND_MIX, COUNTRIES, MIX, SECTORS
 from portfolio_monitor.exposure.lookthrough import COMMODITIES, CRYPTO, EQUITY, FIXED_INCOME, FX, INDEX, MULTI_ASSET
 
@@ -105,8 +104,6 @@ class Rules:
             self._add(words, *(("context", "context") if kind == "context" else ("commodity", kind)))
         for group, words in data["benchmarks"].items():
             self._add(words, "benchmark", group)
-            for word in words.split("|"):
-                self._add(FAMILIES.get(word, word), "benchmark", group)
         self.styles = tuple(data["styles"])
         literals = sorted(self.meanings, key=len, reverse=True)
         self.token = re.compile("|".join(f"(?P<w{n}>{_literal(w)})" for n, w in enumerate(literals)), re.I)
