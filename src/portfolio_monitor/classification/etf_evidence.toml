@@ -41,6 +41,13 @@ document = "https://www.funetf.co.kr/product/etf/view/KR7105010003"
 date = "2026-12-24"
 
 [[fund]]
+symbol = "139260"
+name = "TIGER 200 IT"
+index = "코스피 200 정보기술"
+document = "https://www.funetf.co.kr/product/etf/view/KR7139260004"
+date = "2026-12-24"
+
+[[fund]]
 symbol = "139280"
 name = "TIGER 경기방어"
 index = "코스피 200 경기방어소비재 지수"
@@ -62,6 +69,20 @@ document = "https://m.samsungfund.com/sheet/20230508/2ETF34_20230430.pdf"
 date = "2026-12-24"
 
 [[fund]]
+symbol = "157450"
+name = "TIGER 단기통안채"
+index = "KIS MSB 6M(총수익)"
+document = "https://investments.miraeasset.com/tigeretf/ko/product/search/detail/index.do?ksdFund=KR7157450008"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "161510"
+name = "PLUS 고배당주"
+index = "FnGuide 고배당주 지수"
+document = "https://www.plusetf.co.kr/product/detail?n=006273"
+date = "2026-12-24"
+
+[[fund]]
 symbol = "176950"
 name = "KODEX 국채선물10년인버스"
 index = "10년국채선물지수"
@@ -80,6 +101,13 @@ symbol = "226380"
 name = "ACE Fn성장소비주도주"
 index = "FnGuide 성장소비주도 지수"
 document = "https://www.funetf.co.kr/product/etf/view/KR7226380004"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "243880"
+name = "TIGER 200IT레버리지"
+index = "코스피 200 정보기술"
+document = "https://investments.miraeasset.com/tigeretf/ko/product/search/detail/index.do?ksdFund=KR7243880002"
 date = "2026-12-24"
 
 [[fund]]
@@ -125,10 +153,24 @@ document = "https://www.spglobal.com/spdji/es/documents/ticker-info-sheets/spdji
 date = "2026-12-24"
 
 [[fund]]
+symbol = "282000"
+name = "RISE 국고채3년선물인버스"
+index = "국채선물지수(F-KTB)"
+document = "https://riseetf.co.kr/prod/finderDetail/4467"
+date = "2026-12-24"
+
+[[fund]]
 symbol = "289670"
 name = "PLUS 국채선물10년"
 index = "국채 10년 선물지수(F-LKTB Index)"
 document = "https://www.plusetf.co.kr/product/detail?n=006314"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "292770"
+name = "KODEX 국채선물3년인버스"
+index = "국채선물지수(F-KTB)"
+document = "https://www.funetf.co.kr/product/etf/view/KR7292770005"
 date = "2026-12-24"
 
 [[fund]]
@@ -143,6 +185,13 @@ symbol = "295020"
 name = "RISE 국채선물10년인버스"
 index = "10년국채선물지수"
 document = "https://riseetf.co.kr/prod/finderDetail/4483"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "298340"
+name = "PLUS 국채선물3년"
+index = "국채선물지수(F-KTB)"
+document = "https://www.plusetf.co.kr/product/detail?n=006317"
 date = "2026-12-24"
 
 [[fund]]
@@ -234,6 +283,13 @@ symbol = "429010"
 name = "TIGER 미국나스닥넥스트100"
 index = "Nasdaq Next Generation 100 Index (Price Return)"
 document = "https://investments.miraeasset.com/tigeretf/ko/product/search/detail/index.do?ksdFund=KR7429010002"
+date = "2026-12-24"
+
+[[fund]]
+symbol = "432600"
+name = "RISE 국채선물3년"
+index = "국채선물지수(F-KTB)"
+document = "https://riseetf.co.kr/prod/finderDetail/44D0"
 date = "2026-12-24"
 
 [[fund]]
