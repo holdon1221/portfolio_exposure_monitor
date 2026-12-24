@@ -29,6 +29,8 @@ PUBLISH_GRACE = timedelta(hours=12)
 PAGE = 200
 MAX_PAGES = 12
 FALLBACK_AFTER = 3
+SAME_START = timedelta(days=7)
+SHRUNK_FOR = timedelta(days=7)
 FX_KEY = InstrumentKey("fx", "H10", "USDKRW")
 CONVENTIONS = {("toss", "US"): "us_close_split_adjusted", ("kiwoom", "US"): "us_close_split_adjusted",
                ("toss", "XKRX"): "kr_krx_nxt_close_vendor_adjusted",
@@ -186,6 +188,21 @@ class PriceHistory:
                  fed: FedRates):
         self.conn, self.toss, self.kiwoom, self.fed = conn, toss, kiwoom, fed
         self.down: dict[str, ProviderError] = {}
+        self.limited_runs = 0
+        self.shrunk: dict[InstrumentKey, dict[str, tuple[date, datetime]]] = {}
+
+    def begin(self) -> None:
+        self.limited_runs = self.limited_runs + 1 if isinstance(self.down.get("toss"), RateLimitError) else 0
+        self.down = {}
+
+    def _restarted(self, key: InstrumentKey, provider: str, start: date, now: datetime) -> bool:
+        seen = self.shrunk.setdefault(key, {})
+        first, since = seen.get(provider, (start, now))
+        if abs(start - first) > SAME_START:
+            first, since = start, now
+        seen[provider] = first, since
+        return now - since >= SHRUNK_FOR or any(abs(start - other) <= SAME_START
+                                                for name, (other, _) in seen.items() if name != provider)
 
     async def _bars(self, provider: str, key: InstrumentKey, floor: date | None, last: date):
         if provider in self.down:
@@ -214,27 +231,36 @@ class PriceHistory:
                              now)
         bars, oldest, reached = await self._bars(provider, key, history_floor(now), last)
         if stored and stored.days and (
-                not bars or min(bars) > max(stored.days[0], history_floor(now)) + timedelta(days=7)):
+                not bars or min(bars) > max(stored.days[0], history_floor(now)) + SAME_START
+                and not self._restarted(key, provider, min(bars), now)):
             raise ProviderError("history_shrunk")
         return store(self.conn, key, provider, bars, covered_day(key.venue, last, bars, now), reached, True, now)
 
     async def refresh(self, key: InstrumentKey, row: sqlite3.Row | None, now: datetime) -> bool:
-        last, failure, limited = settled_day(key.venue, now), None, isinstance(self.down.get("toss"), RateLimitError)
+        last, failure, down = settled_day(key.venue, now), None, self.down.get("toss")
         failures = (row["failures"] if row else 0) + 1
-        for provider, adapter in (("toss", self.toss), ("kiwoom", self.kiwoom)):
+        order = [("toss", self.toss), ("kiwoom", self.kiwoom)]
+        if row and row["provider"] == "kiwoom" and last.weekday() != 4:
+            order.reverse()
+        for provider, adapter in order:
             if adapter is None:
                 continue
             if failure is not None and failure.code not in ("toss_stock-not-found", "no_history", "http_404") \
-                    and failures < FALLBACK_AFTER and not (row and row["provider"] == provider):
+                    and failures < FALLBACK_AFTER and not self._limited() and not (row and row["provider"] == provider):
                 break
             try:
-                return await self._refresh(provider, key, row, last, now)
+                moved = await self._refresh(provider, key, row, last, now)
+                self.shrunk.pop(key, None)
+                return moved
             except ProviderError as exc:
                 failure = failure or exc
         code = failure.code if failure else "no_provider"
-        if not limited:
+        if failure is None or failure is not down or not isinstance(down, RateLimitError):
             record_failure(self.conn, key, code, now)
         raise failure or ProviderError(code)
+
+    def _limited(self) -> bool:
+        return isinstance(self.down.get("toss"), RateLimitError) and self.limited_runs >= FALLBACK_AFTER - 1
 
     async def refresh_rates(self, now: datetime) -> bool:
         try:

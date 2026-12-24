@@ -56,7 +56,7 @@ class RiskUpdater:
 
     async def refresh_prices(self, stocks: list[InstrumentKey], now: datetime) -> list[tuple[InstrumentKey, str]]:
         rows, failed = series_rows(self.conn), []
-        self.history.down = {}
+        self.history.begin()
         fx = rows.get(FX_KEY)
         if self._due(fx, released_day(now), now, RATE_INTERVAL):
             try:
