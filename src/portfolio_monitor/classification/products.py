@@ -5,7 +5,7 @@ import json
 import re
 import tomllib
 import sqlite3
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -114,7 +114,7 @@ def _product(taxonomy: Taxonomy, item: dict, bounds: tuple[Decimal, Decimal, Dec
         raise TaxonomyError("product levels do not match the taxonomy")
     if 0 < len(levels) < 4:
         taxonomy.prefix(levels)
-    index, country, region = benchmark(_text(item, "index")), _text(item, "country"), _text(item, "region")
+    index, country, region = _text(item, "index"), _text(item, "country"), _text(item, "region")
     if (country and not CODE_RE.fullmatch(country)) or (region and not CODE_RE.fullmatch(region)):
         raise TaxonomyError("country and region must be upper-case codes")
     years = _decimal(item["maturity_years"], "maturity_years", 3) if "maturity_years" in item else None
@@ -139,14 +139,15 @@ def _product(taxonomy: Taxonomy, item: dict, bounds: tuple[Decimal, Decimal, Dec
         if maturity == "ultra_short" and multiple == 1:
             cls = Classification(CASH_EQUIVALENT, entity="ultra_short_bond")
         else:
-            cls = Classification(FIXED_INCOME, entity=entity, country=country or region, maturity=maturity)
+            cls = Classification(FIXED_INCOME, entity=entity, country=country or region, index=index,
+                                 maturity=maturity)
     else:
         if cash_kind not in CASH_KINDS or levels or multiple != 1:
             raise TaxonomyError("cash-equivalent products need a cash_kind and no leverage")
         cls = Classification(CASH_EQUIVALENT, entity=cash_kind)
-    item = item | ({"index": index} if index else {})
     digest = hashlib.sha256(json.dumps([item, [str(b) for b in bounds]], sort_keys=True, default=str).encode())
-    entry = json.dumps({"type": kind_type, "multiple": str(multiple), "classification": asdict(cls),
+    stored = {k: v for k, v in asdict(cls).items() if k != "active"}
+    entry = json.dumps({"type": kind_type, "multiple": str(multiple), "classification": stored,
                         "document": document, "document_date": document_date}, sort_keys=True)
     return Product(InstrumentKey(kind, venue, symbol), kind_type, multiple, cls, document, document_date,
                    digest.hexdigest(), entry)
@@ -211,8 +212,9 @@ class ProductLookup:
                 continue
             try:
                 stored = json.loads(entry)
+                cls = Classification(**stored["classification"])
                 product = Product(instrument, stored["type"], Decimal(stored["multiple"]),
-                                  Classification(**stored["classification"]), stored["document"],
+                                  replace(cls, index=benchmark(cls.index)), stored["document"],
                                   stored["document_date"], digest, entry, parse_iso(recorded), version_id)
             except (ValueError, TypeError, KeyError, ArithmeticError):
                 self.failed.append(key)

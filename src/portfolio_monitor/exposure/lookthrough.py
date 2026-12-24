@@ -126,8 +126,9 @@ def _per_share(composition: Composition, component: Component, shares: Decimal |
 
 
 def _tag_benchmark(leaves: list[Leaf], start: int, fund: Classification | None, index: str | None) -> None:
-    index = (fund.index if fund else None) or index
-    active = index is None and fund is not None and fund.active
+    active = fund is not None and fund.active
+    index = (fund.index if fund else None) or (None if active else index)
+    active = active and index is None
     if index or active:
         leaves[start:] = [replace(leaf, classification=replace(leaf.classification, active=active,
                                                                index=index or leaf.classification.index))
@@ -150,7 +151,11 @@ def expand(account: str, key: InstrumentKey, value: Decimal, quality: str,
             return out
     if product is not None:
         leaf_quality = worst(quality, "approximated") if product.type == "covered_call" else quality
-        out.leaves.append(Leaf(account, symbol(key), replace(product.classification, fund=True),
+        cls = replace(product.classification, fund=True)
+        listed = classify(key) if cls.index is None else None
+        if listed is not None:
+            cls = replace(cls, index=listed.index, active=listed.active)
+        out.leaves.append(Leaf(account, symbol(key), cls,
                                value * product.multiple, leaf_quality, here))
         out.products.add(product.ref)
         return out

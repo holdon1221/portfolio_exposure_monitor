@@ -1,14 +1,19 @@
+import json
 from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal as D
 
 import pytest
 
-from portfolio_monitor.classification.products import load_products_text, record_products
+from portfolio_monitor.classification.etf_names import benchmark
+from portfolio_monitor.classification.products import ProductLookup, load_products_text, record_products
 from portfolio_monitor.classification.taxonomy import load_taxonomy
+from portfolio_monitor.etf.versions import Composer
 from portfolio_monitor.exposure.aggregate import DIMENSIONS, aggregate
 from portfolio_monitor.exposure.lookthrough import CRYPTO, EQUITY, Classification, Component, Composition, expand
+from portfolio_monitor.exposure.valuation import Market
 from portfolio_monitor.models import InstrumentKey as K
+from portfolio_monitor.storage import repo
 from portfolio_monitor.storage.db import connect, migrate
 
 FUND, OTHER, ACTIVE, PLAIN, NESTED = (K("stock", "US", s) for s in ("FUND", "OTHER", "ACTV", "PLAIN", "NEST"))
@@ -68,26 +73,80 @@ def test_assets_without_an_index_are_separate_from_missing_evidence():
     assert all(sum(b["gross"] for b in result["dimensions"][d].values()) == D(27) for d in DIMENSIONS)
 
 
-def test_product_and_listed_names_of_one_benchmark_share_a_row(tmp_path):
-    text = """[[product]]
+def product_lookup(path, *entries):
+    text = "".join(f"""[[product]]
 kind = "stock"
 venue = "US"
 symbol = "OTHER"
 document = "https://example.com/doc"
 document_date = "2026-01-02"
-statement = "tracks two times the index"
-type = "index"
-multiple = "2"
-sector = "Health Care"
-index = "%s"
-"""
-    products = load_products_text(load_taxonomy(), text % "S&P Health Care Select Sector Index")
+statement = "tracks the index"
+{entry}
+""" for entry in entries)
+    conn = connect(path)
+    migrate(conn)
+    now = datetime(2026, 1, 3, tzinfo=timezone.utc)
+    products = load_products_text(load_taxonomy(), text)
+    assert (record_products(conn, products, now), record_products(conn, products, now)) == (1, 0)
+    stored = json.loads(conn.execute("SELECT entry FROM product_versions").fetchone()[0])["classification"]
+    assert "active" not in stored
+    return ProductLookup(conn, now)
+
+
+SECTOR = 'type = "single_sector"\nmultiple = "2"\nsector = "Health Care"\n'
+
+
+def test_product_and_listed_names_of_one_benchmark_share_a_row(tmp_path):
+    products = product_lookup(tmp_path / "t.db", SECTOR + 'index = "S&P Health Care Select Sector Index"')
     classes = CLASSES | {FUND: replace(CLASSES[FUND], index="Health Care Select Sector")}
-    result = view([("a", FUND, 100), ("b", OTHER, 50)], {}, products.get, classes)
+    result = view([("a", FUND, 100), ("b", OTHER, 50)], {}, products, classes)
     assert rows(result) == {"Health Care Select Sector": D(200)}
+
+
+def test_a_broad_product_keeps_its_written_name_outside_the_index_view(tmp_path):
+    products = product_lookup(tmp_path / "t.db", 'type = "index"\nmultiple = "1"\nindex = "S&P 500 Index"')
+    result = view([("a", OTHER, 100)], {}, products)
+    assert rows(result) == {"S&P 500": D(100)} and set(result["dimensions"]["sector"]) == {"Index > S&P 500 Index"}
+
+
+def test_a_bond_product_keeps_its_index(tmp_path):
+    products = product_lookup(tmp_path / "t.db", 'type = "bond"\nmultiple = "1"\nmaturity_years = "8"\n'
+                                                 'index = "KIS 국고채 10년 지수"')
+    result = view([("a", OTHER, 100)], {}, products)
+    assert rows(result) == {"KIS 국고채 10년": D(100)}
+    assert result["dimensions"]["sector"]["Fixed Income > intermediate"]["net"] == D(100)
+
+
+@pytest.mark.parametrize("listed, row", [(CLASSES[FUND], "SYN Index"), (CLASSES[ACTIVE], "no_index"),
+                                         (CLASSES[PLAIN], "index_missing"), (None, "index_missing")])
+def test_a_product_without_an_index_takes_the_listed_one(tmp_path, listed, row):
+    products = product_lookup(tmp_path / "t.db", SECTOR)
+    result = view([("a", OTHER, 50)], {}, products, CLASSES | {OTHER: listed})
+    assert rows(result) == {row: D(100)} and result["dimensions"]["sector"]["Health Care"]["net"] == D(100)
+
+
+def test_only_the_leaves_of_the_indexed_fund_are_tagged():
+    nest = Composition("issuer_full", (Component(A, "equity", D("0.5")), Component(FUND, "etf", D("0.5"))))
+    assert rows(view([("a", NESTED, 100)], {NESTED: nest, FUND: HELD})) == {
+        "index_missing": D(50), "SYN Index": D(45)}
+
+
+def test_an_active_fund_does_not_take_its_comparison_index():
+    held = replace(HELD, index="SYN Comparison")
+    assert rows(view([("a", ACTIVE, 100)], {ACTIVE: held})) == {"no_index": D(90)}
+
+
+def test_the_registry_index_reaches_the_composition(tmp_path):
     conn = connect(tmp_path / "t.db")
     migrate(conn)
     now = datetime(2026, 1, 3, tzinfo=timezone.utc)
-    assert record_products(conn, products, now) == 1
-    assert record_products(conn, load_products_text(load_taxonomy(), text % "Health Care Select Sector"), now) == 0
-    assert record_products(conn, load_products_text(load_taxonomy(), text % "SYN Other"), now) == 1
+    fund = repo.instrument_id(conn, FUND, now)
+    conn.execute("""INSERT INTO etf_versions (etf_id, as_of_date, effective_at, effective_basis, retrieved_at, recorded_at,
+                    source_kind, sha256, completeness, coverage, is_correction, origin, index_id, parser_revision)
+                    VALUES (?, '2026-01-02', ?, 'source', ?, ?, 'issuer_full', 'x', 'complete', '1', 0, 'import',
+                    'S&P 500 Index', 1)""", (fund, *["2026-01-02T00:00:00.000000Z"] * 3))
+    assert Composer(conn, Market({}, {}), now, now, lambda version: False)(FUND).index == "S&P 500"
+
+
+def test_an_index_name_of_only_generic_words_is_kept():
+    assert (benchmark("Total Return Index"), benchmark(None)) == ("Total Return Index", None)
