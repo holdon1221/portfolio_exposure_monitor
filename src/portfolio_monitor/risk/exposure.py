@@ -230,20 +230,44 @@ def components(accounts: dict[str, dict], account: str, estimates: Estimates, mi
     return list(merged.values())
 
 
-def summarize(rows: list[dict], payload: dict | None, modeled: float | None = None) -> dict:
+def unattributed(accounts: dict[str, dict], account: str) -> tuple[Decimal, bool]:
+    total, material = ZERO, False
+    for name, payload in accounts.items():
+        if name == "*" or account not in ("*", name) or payload.get("nav") is None:
+            continue
+        values = [e.value for e in entries({name: payload}, name) if not e.contract]
+        if None in values:
+            material = True
+            continue
+        nav = Decimal(payload["nav"])
+        gap = nav - sum(values, ZERO)
+        total += gap
+        material |= abs(gap) > abs(nav) * PROVIDER_REL_TOLERANCE
+    return total, material
+
+
+def undetermined(parts: list[tuple], nav: Decimal | None, material: bool) -> bool:
+    edge = abs(nav or ZERO) * PROVIDER_REL_TOLERANCE
+    net, left = {}, ZERO
+    for key, value, known, varies in parts:
+        if value is None:
+            material = True
+        elif not known:
+            left += abs(value)
+        elif varies:
+            net[key] = net.get(key, ZERO) + value
+    return (material or left > edge) and all(abs(v) <= edge for v in net.values())
+
+
+def summarize(rows: list[dict], accounts: dict[str, dict], account: str, modeled: float | None = None) -> dict:
+    payload = accounts[account]
     supported = [r for r in rows if r["supported"]]
     counted = [r for r in supported if r["exposure"] is not None]
     risky = [r for r in counted if "benchmarks" in r]
-    nav = Decimal(payload["nav"]) if payload and payload.get("nav") is not None else None
-    left_out = any(r["exposure"] is None and r["value"] != 0 for r in rows)
-    if not left_out and nav is not None:
-        listed = sum((r["value"] or ZERO for r in rows if not r["contract"]), ZERO)
-        left_out = abs(nav - listed) > abs(nav) * PROVIDER_REL_TOLERANCE
-    net: dict[tuple, Decimal] = {}
-    for r in risky:
-        key = r["kind"], r["venue"], r["symbol"], r["contract"]
-        net[key] = net.get(key, ZERO) + (r["value"] or ZERO)
-    unknown = left_out and not any(net.values())
+    nav = Decimal(payload["nav"]) if payload.get("nav") is not None else None
+    material = unattributed(accounts, account)[1]
+    unknown = undetermined([((r["kind"], r["venue"], r["symbol"], r["contract"]), r["value"], r["exposure"] is not None,
+                             "benchmarks" in r) for r in rows], nav, material)
     if unknown:
         counted = []
     capital = sum((abs(r["value"]) for r in counted if not r["contract"]), ZERO)
@@ -262,7 +286,7 @@ def summarize(rows: list[dict], payload: dict | None, modeled: float | None = No
             "supported": len(supported), "estimated": len(counted), "supported_value": gross, "covered_value": covered,
             "coverage_pct": covered / gross * 100 if gross else None,
             "nav_coverage_pct": capital / nav * 100 if defined else None,
-            "complete": not unknown and all(r["exposure"] is not None for r in rows)}
+            "complete": not material and all(r["exposure"] is not None for r in rows)}
 
 
 def excluded(rows: list[dict]) -> dict[str, dict]:

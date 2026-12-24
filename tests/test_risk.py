@@ -732,18 +732,18 @@ def test_exposure_uses_actual_value_direct_beta_and_full_nav(world):
     estimates = Estimates(world.conn, "monthly", keys)
     rows = contributions(accounts, "*", BY_ID["SP500"], estimates, at)
     beta = {k.symbol: D(str(newest(world.conn, k, "monthly")["results"]["SP500"][0])) for k in (key("LEV2"), key("INV3"), WON)}
-    total = summarize(rows, accounts["*"])
+    total = summarize(rows, accounts, "*")
     assert total["exposure"] == 4000 * beta["LEV2"] + 1000 * beta["INV3"] + 4500 * beta["KRW"]
     assert D(accounts["*"]["nav"]) == 10000 and total["beta"] == total["exposure"] / 10000
     assert total["supported"] == 6 and total["estimated"] == 5 and not total["complete"]
     assert total["coverage_pct"] == total["nav_coverage_pct"] == 95
-    one = summarize(contributions(accounts, A1.id, BY_ID["SP500"], estimates, at), accounts[A1.id])
+    one = summarize(contributions(accounts, A1.id, BY_ID["SP500"], estimates, at), accounts, A1.id)
     assert one["exposure"] == 1000 * beta["LEV2"] + 500 * beta["KRW"] and one["beta"] == one["exposure"] / 2000
     reasons = {(r["symbol"], r["reason"]) for r in rows if r["reason"]}
     assert reasons == {("YOUNG", "insufficient_history"), ("BTC-USDT-SWAP", "missing_contract_spec")}
     short = account_payload([(key("LEV2"), D(-100))], D(1000), "ok")
     rows = contributions({"a": short}, "a", BY_ID["SP500"], estimates, at)
-    assert summarize(rows, short)["exposure"] == -100 * beta["LEV2"]
+    assert summarize(rows, {"a": short}, "a")["exposure"] == -100 * beta["LEV2"]
 
 
 def test_beta_is_undefined_without_full_nav_and_estimates_expire(world):
@@ -751,13 +751,13 @@ def test_beta_is_undefined_without_full_nav_and_estimates_expire(world):
     two_accounts(world.conn, NOW + timedelta(minutes=5), NavQuality.INDETERMINATE)
     (at, accounts), = load_days(world.conn)
     estimates = Estimates(world.conn, "weekly", {key("LEV2"), key("INV3"), key("YOUNG")})
-    total = summarize(contributions(accounts, "*", BY_ID["SP500"], estimates, at), accounts["*"])
+    total = summarize(contributions(accounts, "*", BY_ID["SP500"], estimates, at), accounts, "*")
     assert total["beta"] is None and total["exposure"] is not None
     late = contributions(accounts, "*", BY_ID["SP500"], estimates, at + timedelta(days=60))
     assert {r["reason"] for r in late if r["symbol"] == "LEV2"} == {"estimate_expired"}
-    gone = summarize(late, accounts["*"])
+    gone = summarize(late, accounts, "*")
     assert gone["exposure"] is None and gone["beta"] is None and gone["reason"] == "no_estimate"
-    leveraged = summarize([r for r in late if r["symbol"] == "LEV2"], accounts["*"])
+    leveraged = summarize([r for r in late if r["symbol"] == "LEV2"], accounts, "*")
     assert leveraged["reason"] == "estimate_expired"
     early = contributions(accounts, "*", BY_ID["SP500"], estimates, NOW - timedelta(days=1))
     assert {r["reason"] for r in early if r["symbol"] == "LEV2"} == {"estimate_pending"}
@@ -843,7 +843,7 @@ def view(conn, horizon, values, nav="1000", status="ok"):
     accounts = {"a": payload}
     estimates = Estimates(conn, horizon, {key(s) for s in values})
     rows = contributions(accounts, "a", BY_ID["SP500"], estimates, NOW)
-    return summarize(rows, payload, modeled_volatility(accounts, "a", estimates, NOW))
+    return summarize(rows, accounts, "a", modeled_volatility(accounts, "a", estimates, NOW))
 
 
 def noise(seed, count, scale=0.03):
@@ -942,7 +942,7 @@ def test_mixed_portfolio_agrees_across_accounts(world):
     (at, accounts), = load_days(world.conn)
     for horizon, count in HORIZONS.items():
         estimates = Estimates(world.conn, horizon, {key("LEV2"), key("INV3"), key("360750", "XKRX"), WON})
-        found = {a: summarize(contributions(accounts, a, BY_ID["SP500"], estimates, at), accounts[a],
+        found = {a: summarize(contributions(accounts, a, BY_ID["SP500"], estimates, at), accounts, a,
                               modeled_volatility(accounts, a, estimates, at)) for a in ("*", A1.id, A2.id)}
         assert found["*"]["beta"] * 10000 == pytest.approx(found[A1.id]["beta"] * 4000 + found[A2.id]["beta"] * 6000)
         assert len({f["benchmark_volatility_pct"] for f in found.values()}) == 1

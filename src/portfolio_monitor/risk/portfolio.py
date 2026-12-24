@@ -4,10 +4,9 @@ from datetime import datetime
 from decimal import Decimal
 from math import fsum, sqrt
 
-from portfolio_monitor.exposure.valuation import PROVIDER_REL_TOLERANCE
 from portfolio_monitor.risk.estimate import PERIODS, volatility
-from portfolio_monitor.risk.exposure import DOLLARS, SECURITIES_ONLY, ZERO, Component, Estimates, components, entries, \
-    portfolio_volatility
+from portfolio_monitor.risk.exposure import DOLLARS, SECURITIES_ONLY, ZERO, Component, Estimates, components, \
+    portfolio_volatility, unattributed, undetermined
 
 MATRIX_SIZE = 12
 
@@ -42,22 +41,6 @@ def correlation(rows: list[list[float]]) -> list[list[float]]:
     return [[1.0 if a is b else max(-1.0, min(1.0, fsum(x * y for x, y in zip(a, b)))) for b in units] for a in units]
 
 
-def unattributed(accounts: dict[str, dict], account: str) -> tuple[Decimal, bool]:
-    total, material = ZERO, False
-    for name, payload in accounts.items():
-        if name == "*" or account not in ("*", name) or payload.get("nav") is None:
-            continue
-        values = [e.value for e in entries({name: payload}, name) if not e.contract]
-        if None in values:
-            material = True
-            continue
-        nav = Decimal(payload["nav"])
-        gap = nav - sum(values, ZERO)
-        total += gap
-        material |= abs(gap) > abs(nav) * PROVIDER_REL_TOLERANCE
-    return total, material
-
-
 def portfolio_view(accounts: dict[str, dict], account: str, estimates: Estimates, minute: datetime) -> dict:
     version = estimates.basis(minute)[0]
     if version is None or version in SECURITIES_ONLY or any(
@@ -70,8 +53,9 @@ def portfolio_view(accounts: dict[str, dict], account: str, estimates: Estimates
     found = components(accounts, account, estimates, minute)
     modeled = [c for c in found if c.returns is not None and (c.value or not c.unvalued)]
     gap, material = unattributed(accounts, account)
-    left_out = material or any(c.unvalued or c.returns is None and c.value for c in found)
-    if left_out and not any(c.returns and c.value for c in modeled):
+    parts = [((c.key, c.contract), c.gross if c.returns is None else c.value, c.returns is not None, bool(c.returns))
+             for c in found]
+    if undetermined(parts, nav, material or any(c.unvalued for c in found)):
         modeled = []
     total, shares = euler([(c.value / nav, c.returns) for c in modeled], estimates.horizon) if defined else (None, [])
     split = {id(c): share for c, share in zip(modeled, shares)}
