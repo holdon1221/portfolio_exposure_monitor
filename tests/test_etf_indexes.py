@@ -156,7 +156,8 @@ def test_index_does_not_wait_for_an_asset_class(conn, name, multiple, tracked, i
     classify = collect(conn, {BANK: (name, D(multiple))}, {BANK: (tracked, None)})
     out = aggregate(expand("a", BANK, D(100), "exact", classify, lambda _: None).leaves, D(1000), True)
     assert {k: b["net"] for k, b in out["dimensions"]["asset_class"].items()} == {"Unknown data": D(100 * multiple)}
-    assert {k: b["net"] for k, b in out["dimensions"]["index"].items()} == {index or "unassigned": D(100 * multiple)}
+    assert {k: b["net"] for k, b in out["dimensions"]["index"].items()} == {
+        index or ("no_index" if "액티브" in name else "index_missing"): D(100 * multiple)}
 
 
 def test_every_reviewed_index_is_shown(conn):
@@ -167,7 +168,7 @@ def test_every_reviewed_index_is_shown(conn):
     leaves = {k: expand("a", k, D(100), "exact", classify, lambda _: None).leaves for k in funds}
     assert [funds[k].name for k, found in leaves.items() if len(found) != 1 or not found[0].classification.index] == []
     index = aggregate([leaf for found in leaves.values() for leaf in found], D(100000), True)["dimensions"]["index"]
-    assert "unassigned" not in index and sum(b["net"] for b in index.values()) == sum(sign.values()) * 100
+    assert not {"no_index", "index_missing"} & set(index) and sum(b["net"] for b in index.values()) == sum(sign.values()) * 100
 
 
 def test_a_domestic_index_fills_the_country_only():
@@ -272,7 +273,7 @@ def test_index_view_holds_sector_and_inverse_bond_funds_once(conn):
     index = out["dimensions"]["index"]
     assert {k: b["net"] for k, b in index.items()} == {
         "MVIS US Listed Semiconductor 25": D(150), "Health Care Select Sector": D(30), "10-Year KTB Futures": D(-20),
-        "unassigned": D(10)}
+        "no_index": D(7), "index_missing": D(3)}
     assert out["dimensions"]["industry_group"][
         "Information Technology > Semiconductors & Equipment"]["net"] == D(150)
     assert out["totals"]["gross"] == D(210)

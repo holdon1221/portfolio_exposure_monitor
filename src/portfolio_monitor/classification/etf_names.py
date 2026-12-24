@@ -113,6 +113,7 @@ WORDS = {
     "exchange": "ICE",
     "theme": THEMES, "equity": EQUITY_WORDS,
 }
+ACTIVE = re.compile(r"액티브|\bActive\b", re.I)
 FOREIGN = re.compile("|".join(["한·중", r"\bU\.?S\b", *(re.escape(w) for code, words in COUNTRIES.items() if code != "KR"
                                           for w in words.split("|"))]))
 LITERALS: dict[str, tuple[str, object]] = {w: (kind, None) for kind, words in WORDS.items() for w in words.split("|")}
@@ -307,6 +308,14 @@ def _contradicts(core: str, facts: NameFacts | None, tracked: str, index: str) -
         return True
     return kind == "sector" and path != facts.levels \
         or index.startswith(DOMESTIC) and facts.country not in (None, "KR")
+
+
+def is_active(name: str | None) -> bool:
+    return bool(name) and ACTIVE.search(name) is not None
+
+
+def benchmark(name: str | None) -> str | None:
+    return index_family(name, "", tuple(INDEXES)) or name if name else None
 
 
 def tracked_index(name: str, multiple: Decimal, tracked: str | None, facts: NameFacts | None = None) -> str | None:

@@ -258,6 +258,7 @@ All of them run without capabilities, with a read-only root file system and with
 3. In Container Manager import `pem-image.tar.gz` under Image, then create a project named `pem` from the folder `docker/pem`. The `setup` container copies the uploads into the volumes, restores the backup, deletes the uploads and stops with exit code 0. It refuses to restore over an existing database.
 4. To change configuration later, stop the project, upload only the changed files to `import` and start it again. To replace `compose.yaml`, stop the project first as well: a running collector keeps updating the database copy it already has. A new image needs a build of the project, because a plain start keeps the old containers.
 5. Publish the dashboard with the Tailscale package as in section 6, using `tailscale serve --bg --https=8443 http://127.0.0.1:8787` in a one-time Task Scheduler script, because DSM uses port 443.
+6. After an update, compare "계산 기준" on the dashboard overview with `CALCULATION_VERSION` of the installed commit. The old value means that the containers still run the previous image: stop the project, confirm the creation time of `pem:local` under Image, and build the project again.
 
 The `backup` container writes an encrypted backup 15 minutes after it starts and then every six hours, with the retention of section 8, and keeps the newest one as `export/latest.enc` for copying to another device. Do not delete the project's volumes: they hold the database.
 
