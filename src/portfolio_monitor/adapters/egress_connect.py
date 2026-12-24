@@ -13,7 +13,7 @@ import sys
 log = logging.getLogger("portfolio_monitor.egress_connect")
 
 DEFAULT_HOSTS = ("www.okx.com", "my.okx.com", "app.okx.com", "openapi.tossinvest.com", "api.kiwoom.com",
-                 "api.upbit.com", "www.sec.gov", "opendart.fss.or.kr")
+                 "api.upbit.com", "www.sec.gov", "opendart.fss.or.kr", "apis.data.go.kr")
 HOST_RE = re.compile(r"([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 REQUEST_RE = re.compile(rb"CONNECT ([a-z0-9.-]{1,253}):(\d{1,5}) HTTP/1\.[01]")
 MAX_HEAD = 8192

@@ -39,6 +39,7 @@ from portfolio_monitor.config import AccountConfig, ConfigError, Settings, load_
 from portfolio_monitor.market.book import QuoteBook, ReplayRequired
 from portfolio_monitor.market.feeds import PublicFeeds, toss_fund_info, toss_listings, toss_prices, toss_sectors, \
     toss_sessions, toss_usd_krw
+from portfolio_monitor.market.etf_index import EtfIndexClient, load_key as load_index_key
 from portfolio_monitor.market.opendart import OpenDartClient, load_key
 from portfolio_monitor.models import AccountFetch, FetchStatus, InstrumentKey, iso, minute_floor, parse_iso, utc_now
 from portfolio_monitor.snapshot import compute_snapshot, describe, write_snapshot
@@ -95,7 +96,8 @@ def sec_agent() -> str | None:
 class Collector:
     def __init__(self, settings: Settings, conn, adapters: dict, toss_market: TossAdapter | None,
                  feeds: PublicFeeds | None, book: QuoteBook, compose=None,
-                 clock: Callable[[], datetime] = utc_now, sleep=asyncio.sleep, dart: OpenDartClient | None = None):
+                 clock: Callable[[], datetime] = utc_now, sleep=asyncio.sleep, dart: OpenDartClient | None = None,
+                 etf_index: EtfIndexClient | None = None):
         self.settings, self.conn, self.adapters = settings, conn, adapters
         self.accounts = [a for a in settings.accounts if a.enabled]
         self.toss_market, self.feeds, self.book, self.compose = toss_market, feeds, book, compose
@@ -116,6 +118,9 @@ class Collector:
         self.sectors_task: asyncio.Task | None = None
         self.dart = dart
         self.dart_task: asyncio.Task | None = None
+        self.etf_index = etf_index
+        self.index_names: dict[str, str] = {}
+        self.index_names_failed_at: datetime | None = None
         self.dart_failed_at: datetime | None = None
         self.dart_at: dict[InstrumentKey, datetime] = {}
         self.dart_failed: dict[InstrumentKey, datetime] = {}
@@ -233,7 +238,8 @@ class Collector:
                 self.sectors_task = asyncio.create_task(self.refresh_sectors())
             elif self.listings and self.sectors and (
                     unseen - self.sectors_reused or self.dart_changed
-                    or self.industries_failed_at is not None and now - self.industries_failed_at >= SECTOR_RETRY):
+                    or any(at is not None and now - at >= SECTOR_RETRY
+                           for at in (self.industries_failed_at, self.index_names_failed_at))):
                 self.sectors_task = asyncio.create_task(self.refresh_sectors(reuse=True))
         if self.dart is not None and self.commons is not None \
                 and (self.dart_task is None or self.dart_task.done()) \
@@ -361,6 +367,18 @@ class Collector:
                                  f"({getattr(failure, 'code', type(failure).__name__)})", self.clock())
         return info, profiles
 
+    async def refresh_index_names(self) -> None:
+        if self.etf_index is None:
+            return
+        try:
+            self.index_names = await self.etf_index.index_names(self.clock())
+            self.index_names_failed_at = None
+            repo.resolve_alert(self.conn, "classification:etf_index", self.clock())
+        except (ProviderError, httpx.HTTPError, PermissionError) as exc:
+            self.index_names_failed_at = self.clock()
+            repo.raise_alert(self.conn, "classification:etf_index", "warning", "ETF index names refresh failed "
+                             f"({getattr(exc, 'code', type(exc).__name__)})", self.clock())
+
     async def refresh_new_funds(self) -> None:
         now = self.clock()
         rows = repo.classifications_at(self.conn, now, now)
@@ -376,13 +394,15 @@ class Collector:
             self.funds_at |= dict.fromkeys(pending, now)
             info, profiles = await self.fund_details(pending)
             sync_listing_funds(self.conn, self.taxonomy, set(info), dict.fromkeys(info, True), self.clock(), info,
-                               profiles)
+                               profiles, self.index_names)
         if not self.unprofiled & set(self.held(self.clock())):
             repo.resolve_alert(self.conn, "funds:kiwoom", self.clock())
 
     async def refresh_sectors(self, reuse: bool = False) -> None:
         toss, seen, complete, self.dart_changed = None, set(self.held(self.clock())), True, False
         if self.toss_market is not None:
+            if not reuse or self.index_names_failed_at is not None:
+                await self.refresh_index_names()
             try:
                 listings, info, profiles = {}, {}, {}
                 try:
@@ -417,7 +437,7 @@ class Collector:
                     if listings:
                         known = {InstrumentKey(*key) for key in repo.classifications_at(self.conn, now, now)}
                         sync_listing_funds(self.conn, self.taxonomy, targets | known, listings, now, info,
-                                           profiles)
+                                           profiles, self.index_names)
                 mapping = load_toss_mapping(self.taxonomy)
                 funds = {InstrumentKey(*key) for key, row in repo.classifications_at(self.conn, now, now).items()
                          if row["fund"]}
@@ -788,7 +808,15 @@ async def serve(config: Path) -> None:
             repo.resolve_alert(conn, alert, now)
     except ConfigError as exc:
         repo.raise_alert(conn, "opendart:key", "warning", f"OpenDART is off: {exc}", now)
-    collector = Collector(settings, conn, adapters, toss_market, PublicFeeds(), book, dart=dart)
+    etf_index = None
+    try:
+        key = load_index_key(settings.secrets_file.parent)
+        etf_index = EtfIndexClient(key) if key else None
+        for alert in ("etf_index:key",) if etf_index else ("etf_index:key", "classification:etf_index"):
+            repo.resolve_alert(conn, alert, now)
+    except ConfigError as exc:
+        repo.raise_alert(conn, "etf_index:key", "warning", f"ETF index names are off: {exc}", now)
+    collector = Collector(settings, conn, adapters, toss_market, PublicFeeds(), book, dart=dart, etf_index=etf_index)
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, lambda: setattr(collector, "stopping", True))
@@ -804,6 +832,8 @@ async def serve(config: Path) -> None:
             if collector.dart_task is not None:
                 collector.dart_task.cancel()
             await dart.aclose()
+        if etf_index is not None:
+            await etf_index.aclose()
         conn.close()
         lock.close()
 
