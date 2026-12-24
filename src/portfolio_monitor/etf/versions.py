@@ -10,6 +10,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
+from portfolio_monitor.classification.etf_names import benchmark
 from portfolio_monitor.classification.taxonomy import Taxonomy
 from portfolio_monitor.exposure.lookthrough import Component, Composition
 from portfolio_monitor.exposure.valuation import Market
@@ -402,7 +403,8 @@ class Composer:
         if carried:
             self.flags.add(f"holdings_carried_forward:{_key_text(key)}")
         return Composition(version["source_kind"], tuple(components), coverage, fund_return, multiple,
-                           _dec(version["shares_outstanding"]), "estimated" if carried else None)
+                           _dec(version["shares_outstanding"]), "estimated" if carried else None,
+                           benchmark(version["index_id"]))
 
 
 def _dec(value) -> Decimal | None:

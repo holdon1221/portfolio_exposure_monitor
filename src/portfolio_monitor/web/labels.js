@@ -18,6 +18,8 @@ const KO_LABELS = {
   "Unvalued": "미평가",
   "unspecified": "세부 미확인",
   "unassigned": "미지정",
+  "no_index": "지수 대상 아님",
+  "index_missing": "지수 미확인",
   "Index": "지수",
   "ultra_short": "초단기채",
   "short": "단기채",

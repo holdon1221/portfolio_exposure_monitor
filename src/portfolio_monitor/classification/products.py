@@ -10,6 +10,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from portfolio_monitor.classification.etf_names import benchmark
 from portfolio_monitor.classification.taxonomy import Taxonomy, TaxonomyError
 from portfolio_monitor.exposure.lookthrough import CASH_EQUIVALENT, EQUITY, FIXED_INCOME, INDEX, Classification, \
     symbol as entity_key
@@ -113,7 +114,7 @@ def _product(taxonomy: Taxonomy, item: dict, bounds: tuple[Decimal, Decimal, Dec
         raise TaxonomyError("product levels do not match the taxonomy")
     if 0 < len(levels) < 4:
         taxonomy.prefix(levels)
-    index, country, region = _text(item, "index"), _text(item, "country"), _text(item, "region")
+    index, country, region = benchmark(_text(item, "index")), _text(item, "country"), _text(item, "region")
     if (country and not CODE_RE.fullmatch(country)) or (region and not CODE_RE.fullmatch(region)):
         raise TaxonomyError("country and region must be upper-case codes")
     years = _decimal(item["maturity_years"], "maturity_years", 3) if "maturity_years" in item else None
@@ -143,6 +144,7 @@ def _product(taxonomy: Taxonomy, item: dict, bounds: tuple[Decimal, Decimal, Dec
         if cash_kind not in CASH_KINDS or levels or multiple != 1:
             raise TaxonomyError("cash-equivalent products need a cash_kind and no leverage")
         cls = Classification(CASH_EQUIVALENT, entity=cash_kind)
+    item = item | ({"index": index} if index else {})
     digest = hashlib.sha256(json.dumps([item, [str(b) for b in bounds]], sort_keys=True, default=str).encode())
     entry = json.dumps({"type": kind_type, "multiple": str(multiple), "classification": asdict(cls),
                         "document": document, "document_date": document_date}, sort_keys=True)
