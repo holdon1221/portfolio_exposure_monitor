@@ -36,6 +36,8 @@ TAIL = 'document = "https://example.com/a.pdf"\ndate = "2026-12-01"\n'
     ("금융", "금융테마", "금융"), ("K200 중소형주", "200 중소형", "KOSPI 200 중소형주"), ("KRX반도체", "반도체", "KRX 반도체"),
     ("코스피 200 정보기술", "200 IT", "KOSPI 200 정보기술"), ("코스피200 금융", "200금융", "KOSPI 200 금융"),
     ("코스피배당성장50", "배당성장", "KOSPI 배당성장50"), ("코스피 고배당 50 지수", "코스피고배당", "KOSPI 고배당 50"),
+    ("S&P 500 TR", "x", "S&P 500"), ("KRX300 TR", "x", "KRX 300"), ("NASDAQ-100 Index", "x", "NASDAQ 100"),
+    ("건설", "코스피200 건설", "KOSPI 200 건설"),
     ("S&P GSCI Gold Index(TR)", "골드선물(H)", "S&P GSCI Gold"), ("S&P 500 Dividend Aristocrats Index", "x",
                                                                   "S&P 500 Dividend Aristocrats"),
 ])
@@ -64,10 +66,43 @@ def test_similar_indexes_stay_apart():
     ("SYN 중국본토대형주CSI100", 1, "CSI 300", "Index", None, "CSI 100"),
     ("SYN 차이나우량주30", 1, "Hang Seng Mainland 25", "Equity", None, None),
     ("SYN 반도체", 1, None, "Equity", "Information Technology", None),
+    ("SYN 국고채10년", 1, "KIS 국고채 3년(총수익)", "Fixed Income", None, None),
+    ("SYN 국채선물3년", 1, "10년국채선물지수", "Fixed Income", None, None),
+    ("SYN 골드선물(H)", 1, "S&P GSCI Silver Index(TR)", "Commodities", None, None),
+    ("SYN 금은선물(H)", 1, "S&P GSCI Precious Metals Index(TR)", "Commodities", None, "S&P GSCI Precious Metals"),
+    ("SYN 미국반도체", 1, "KRX반도체", "Equity", "Information Technology", None),
+    ("SYN 삼성전자단일종목레버리지", 2, "KRX 삼성전자 지수", "Equity", None, "KRX 삼성전자"),
+    ("SYN 삼성전자단일종목레버리지", 2, "KRX SK하이닉스 지수", "Equity", None, None),
+    ("SYN 2차전지TOP10", 1, "KRX은행", "Equity", None, None),
+    ("SYN 미국달러선물", 1, "KRX300", "FX", None, None),
 ])
 def test_index_is_independent_of_class_and_sector(name, multiple, tracked, asset, sector, index):
     facts = classify_name(name, D(multiple), tracked)
     assert (facts.asset_class, facts.levels[0] if facts.levels else None, facts.index) == (asset, sector, index)
+
+
+@pytest.mark.parametrize("name, multiple, tracked, index", [
+    ("SYN 수수께끼30", 1, "KRX 수수께끼 30", "KRX 수수께끼 30"), ("SYN 수수께끼30", 1, "KRX 수수께끼 25", None),
+    ("SYN 수수께끼액티브", 1, "S&P 500", None), ("SYN 수수께끼", -1, "S&P 500", None), ("SYN 수수께끼", 1, None, None),
+])
+def test_index_does_not_wait_for_an_asset_class(conn, name, multiple, tracked, index):
+    found = collect(conn, {BANK: (name, D(multiple))}, {BANK: (tracked, None)})(BANK)
+    assert (found.asset_class, found.index) == ("Unknown data", index)
+
+
+def test_every_reviewed_index_is_shown(conn):
+    funds = {K("stock", "XKRX", f.symbol): f for f in reviewed_funds().values()}
+    sign = {k: D(-1 if "인버스" in f.name else 1) * (2 if "레버리지" in f.name or "2X" in f.name else 1)
+            for k, f in funds.items()}
+    classify = collect(conn, {k: (f.name, sign[k]) for k, f in funds.items()})
+    assert [f.name for k, f in funds.items() if classify(k).index is None] == []
+
+
+def test_a_domestic_index_fills_the_country_only():
+    facts = classify_name("SYN 삼성전자단일종목레버리지", D(2), "KRX 삼성전자 지수")
+    assert (facts.asset_class, facts.country, facts.levels) == ("Equity", "KR", ())
+    assert classify_name("SYN 2차전지TOP10", D(1), "KRX 2차전지 TOP 10").country == "KR"
+    assert classify_name("SYN 2차전지TOP10", D(1), "Solactive Battery Index").country is None
 
 
 def test_a_fund_without_a_readable_name_keeps_its_exempt_class_and_index():
@@ -133,7 +168,7 @@ def test_evidence_for_another_name_is_not_used(conn, monkeypatch):
     monkeypatch.setattr(resolver, "reviewed_funds", lambda: {
         "900014": FundEvidence("900014", "SYN 은행", "KRX 은행", "https://example.com/a", "2026-12-01")})
     assert collect(conn, {BANK: ("SYN 은행", D(1))}, {BANK: ("KRX금융", None)})(BANK).index == "KRX 은행"
-    assert collect(conn, {BANK: ("SYN 보험", D(1))}, {BANK: (None, None)}, M.replace(day=2))(BANK).index is None
+    assert collect(conn, {BANK: ("SYN 은행TOP10", D(1))}, {BANK: (None, None)}, M.replace(day=2))(BANK).index is None
 
 
 def test_reviewed_index_survives_a_provider_outage(conn):
