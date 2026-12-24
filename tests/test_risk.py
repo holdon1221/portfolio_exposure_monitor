@@ -948,6 +948,7 @@ def test_alignment_check_reads_stored_prices_only(world):
     text = compare(connect(world.path / "live" / "m.db", readonly=True), date(2026, 12, 21))
     assert len(world.broker.calls) == calls and world.conn.total_changes == changes
     assert "XKRX sessions against traded days of 069500: no difference" in text
+    assert "Imported index compositions without a factor: none" in text
     split = text.index("Median per class") if "Median per class" in text else len(text)
     betas = {tuple(line[42:67].split()): line[67:].split() for line in text[:split] if line[42:48] in ("360750", "LEV2  ")
              and ("weekly" in line or "monthly" in line)}
@@ -1024,7 +1025,8 @@ def test_alignment_check_reads_the_classes_production_uses(ledger):
             key("RXL"): ("ProShares Ultra Health Care", D(2)), key("USD"): ("ProShares Ultra Semiconductors", D(2)),
             key("SH"): ("ProShares Short S&P500", D(-1)), key("QLD"): ("ProShares Ultra QQQ", None),
             key("900001", "XKRX"): ("SYN 미국S&P500(H)", D(1)), key("900002", "XKRX"): ("SYN 은행", D(1)),
-            key("900003", "XKRX"): ("SYN 골드선물(H)", D(1)), key("VTI"): ("Vanguard Total", D(1))}
+            key("900003", "XKRX"): ("SYN 골드선물(H)", D(1)), key("VTI"): ("Vanguard Total", D(1)),
+            key("900004", "XKRX"): ("SYN 미국달러선물", D(1)), key("900005", "XKRX"): ("SYN 미국채10년선물", D(1))}
     tracked = {key("900003", "XKRX"): ("S&P GSCI Gold Index(TR)", None)}
     taxonomy = load_taxonomy()
     sync_listing_funds(ledger, taxonomy, set(info), dict.fromkeys(info, True), NOW, info, tracked, {})
@@ -1054,7 +1056,7 @@ document_date = "2026-12-01"
         "RXL": (geared, "factor 2"), "USD": (geared, "factor 2"), "SH": (geared, "factor -1"), "QLD": (geared, ""),
         "900001": ("Korean ETF, US index, hedged", "factor 1"), "TQQQ": (geared, "factor 3"),
         "900002": ("Korean ETF, domestic or other index", "factor 1"), "VTI": ("US ETF", "factor 1"),
-        "900003": ("Korean ETF, domestic or other index", "factor 1"), "AAPL": ("US stock", ""),
+        **{s: ("Korean ETF, domestic or other index", "factor 1") for s in ("900003", "900004", "900005")}, "AAPL": ("US stock", ""),
         "005930": ("Korean stock", ""), "SPY": ("US ETF", ""), "NEW": ("Not classified", "")}
 
 

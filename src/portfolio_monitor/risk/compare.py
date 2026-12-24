@@ -15,6 +15,7 @@ from typing import NamedTuple
 from portfolio_monitor.classification.products import ProductLookup
 from portfolio_monitor.classification.resolver import Classifier, classifier_at
 from portfolio_monitor.config import ConfigError, load_settings
+from portfolio_monitor.exposure.lookthrough import EQUITY, INDEX, UNKNOWN
 from portfolio_monitor.models import InstrumentKey, utc_now
 from portfolio_monitor.risk.clock import HORIZONS, ZONES, ExchangeCalendar, UnknownSession, last_completed, period_end
 from portfolio_monitor.risk.estimate import VERSION, Series, load_benchmarks, observed, ols, returns
@@ -140,6 +141,8 @@ def category(key: InstrumentKey, classify: Classifier, products: Callable, name:
         return "Leveraged or inverse ETF", note
     if key.venue == "US":
         return "US ETF", note
+    if facts and facts[0].asset_class not in (EQUITY, INDEX, UNKNOWN):
+        return "Korean ETF, domestic or other index", note
     country = next((f.country for f in facts if f.country), None)
     if country != "US" if country else not US_INDEX.search(f"{title} {index}"):
         return "Korean ETF, domestic or other index", note
@@ -204,11 +207,16 @@ def compare(conn: sqlite3.Connection, today: date) -> list[str]:
               "Every estimation window ends at the last week whose closes and exchange rate were all published before the",
               "first trade of the hedge. That week is the same for the three methods, so all use the same information.",
               "Closes count as published at 20:30 local time, H.10 rates on the Tuesday after their week, 17:00 New York.",
-              "Both target alignments are shown because the target return needs one too.",
+              "Both target alignments are shown because the target return needs one too; compare methods within a target.",
+              "Closes are today's vendor-adjusted series, and only securities stored now are tested.",
               f"{'class':42}{'symbol':10}{'index':6}{'target':10}{'n':>4}{head}", *tests, "",
               f"Median per class\n{'class':42}{'index':6}{'target':10}{'n':>4}{head}"]
     lines += [f"{g:42}{b:6}{t:10}{len(v):>4}" + "".join(f"{median(x[m] for x in v):>12.3f}" for m in METHODS)
               for (g, b, t), v in sorted(ratios.items())]
+    unscaled = [r[0] for r in conn.execute("""SELECT DISTINCT i.symbol FROM etf_versions v
+        JOIN instruments i ON i.instrument_id = v.etf_id LEFT JOIN etf_metadata m ON m.instrument_id = v.etf_id
+        WHERE v.source_kind = 'index_proxy' AND v.multiple IS NULL AND m.leverage IS NULL ORDER BY i.symbol""")]
+    lines += ["", "Imported index compositions without a factor: " + (", ".join(unscaled) or "none")]
     lines += ["", "Classes, read from the classification and product records", *sorted(listed),
               "", "Classes without a stored security: " + (", ".join(c for c in CLASSES if c not in seen) or "none"),
               "Monthly hedges are not tested out of sample: the stored history is about as long as one monthly window."]
