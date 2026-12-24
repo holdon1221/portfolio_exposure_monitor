@@ -315,7 +315,7 @@ def is_active(name: str | None) -> bool:
 
 
 def benchmark(name: str | None) -> str | None:
-    return index_family(name, "", tuple(INDEXES)) if name else None
+    return index_family(name, "", tuple(INDEXES)) or name if name else None
 
 
 def tracked_index(name: str, multiple: Decimal, tracked: str | None, facts: NameFacts | None = None) -> str | None:
