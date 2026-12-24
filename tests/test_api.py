@@ -190,7 +190,7 @@ NAS = "https://nas.example.ts.net:8443"
 
 
 def test_tailscale_login_covers_every_data_endpoint(tailnet_app):
-    paths = [r.path.format(account_id=A1.id, etf_id=1) for r in tailnet_app.routes
+    paths = [r.path.format(account_id=A1.id, etf_id=1, benchmark="SP500") for r in tailnet_app.routes
              if "GET" in getattr(r, "methods", ()) and r.path != "/v1/session"]
     assert len(paths) >= 10
     through_serve = TestClient(tailnet_app, base_url=NAS, client=("127.0.0.1", 1), headers={"x-forwarded-for": "100.101.102.103"})

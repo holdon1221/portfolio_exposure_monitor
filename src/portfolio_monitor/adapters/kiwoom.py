@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -40,9 +40,12 @@ DOMESTIC = "/api/dostk/acnt"
 US = "/api/us/acnt"
 ETF = "/api/dostk/etf"
 STOCKS = "/api/dostk/stkinfo"
+CHART = "/api/dostk/chart"
+US_CHART = "/api/us/chart"
+US_EXCHANGES = ("ND", "NY", "NA")
 MARKETS = ("0", "10")
 TR_PATH = {"kt00018": DOMESTIC, "kt00001": DOMESTIC, "ust21070": US, "ust21120": US, "ka40002": ETF,
-           "ka10099": STOCKS}
+           "ka10099": STOCKS, "ka10081": CHART, "usa06012": US_CHART}
 ALLOW = {("POST", TOKEN, None)} | {("POST", path, tr) for tr, path in TR_PATH.items()}
 KST = ZoneInfo("Asia/Seoul")
 JSON_HEADERS = {"Content-Type": "application/json;charset=UTF-8"}
@@ -178,7 +181,8 @@ class KiwoomAdapter:
             raise ParseError("invalid_json")
         return payload
 
-    async def _tr(self, tr: str, body: dict, list_key: str | None) -> tuple[dict, list[dict], list[dict]]:
+    async def _tr(self, tr: str, body: dict, list_key: str | None,
+                  enough: Callable[[list[dict]], bool] | None = None) -> tuple[dict, list[dict], list[dict]]:
         path = TR_PATH[tr]
         first, rows, pages = None, [], []
         cont, next_key = None, None
@@ -218,7 +222,7 @@ class KiwoomAdapter:
                 raise ParseError("inconsistent_pages")
             cont = response.headers.get("cont-yn")
             next_key = response.headers.get("next-key")
-            if cont in (None, "", "N"):
+            if cont in (None, "", "N") or enough is not None and enough(page_rows):
                 return first, rows, pages
             if cont != "Y":
                 raise ParseError("bad_continuation")
@@ -234,6 +238,42 @@ class KiwoomAdapter:
         index, tax = (v.strip()[:100] if isinstance(v, str) else "" for v in
                       (payload.get("etfobjt_idex_nm"), payload.get("etftxon_type")))
         return index or None, tax == "비과세" if tax else None
+
+    async def daily_bars(self, symbol: str, venue: str, last: date,
+                         floor: date | None) -> tuple[list[tuple[date, Decimal, Decimal]], bool]:
+        stop = f"{floor:%Y%m%d}" if floor else None
+        oldest = ["99999999"]
+
+        def enough(rows: list[dict]) -> bool:
+            oldest[0] = min((str(r.get("dt")) for r in rows), default="0")
+            return stop is None or oldest[0] <= stop
+
+        common, failure, rows = {"upd_stkpc_tp": "1"}, None, []
+        if venue == "XKRX":
+            tr, list_key, volume = "ka10081", "stk_dt_pole_chart_qry", "trde_qty"
+            bodies = [{"stk_cd": code, "base_dt": f"{last:%Y%m%d}", **common} for code in (f"{symbol}_AL", symbol)]
+        else:
+            tr, list_key, volume = "usa06012", "result_list", "acc_trde_qty"
+            bodies = [{"stex_tp": exchange, "stk_cd": symbol, "strt_dt": f"{last:%Y%m%d}", "exrt_appl_tp": "0", **common}
+                      for exchange in US_EXCHANGES]
+        for body in bodies:
+            try:
+                _, rows, pages = await self._tr(tr, body, list_key, enough)
+            except (AuthError, RateLimitError):
+                raise
+            except ProviderError as exc:
+                failure = exc
+                continue
+            if rows:
+                break
+        if not rows and failure is not None:
+            raise failure
+        try:
+            bars = [(datetime.strptime(r["dt"], "%Y%m%d").date(), abs(_num(r.get("cur_prc"), "cur_prc")),
+                     _num(r.get(volume), volume)) for r in rows]
+        except (KeyError, TypeError, ValueError):
+            raise ParseError("bad_time") from None
+        return bars, bool(rows) and stop is not None and oldest[0] > stop
 
     async def industries(self) -> dict[str, tuple[str, ...]]:
         out: dict[str, tuple[str, ...]] = {}

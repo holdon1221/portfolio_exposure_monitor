@@ -12,6 +12,7 @@ from portfolio_monitor.etf.versions import Composer, component_keys
 from portfolio_monitor.exposure.aggregate import aggregate, index_evidence
 from portfolio_monitor.exposure.valuation import AccountValuation, add_known, value_account
 from portfolio_monitor.market.book import QuoteBook
+from portfolio_monitor.risk.exposure import account_payload
 from portfolio_monitor.models import InstrumentKey, currency_config_digest, iso, parse_iso
 from portfolio_monitor.storage import repo
 
@@ -28,6 +29,7 @@ class Snapshot:
     accounts: dict[str, dict] = field(default_factory=dict)
     knowledge_used: datetime | None = None
     identity: list[tuple[str, str]] = field(default_factory=list)
+    risk: dict[str, dict] = field(default_factory=dict)
 
 
 def _price_keys(fetches) -> list[InstrumentKey]:
@@ -161,7 +163,12 @@ def compute_snapshot(conn: sqlite3.Connection, accounts: list[AccountConfig], bo
               "stale_sources": stale_sources}
     knowledge_used = max([boundary] + [r for r in recorded if r is not None])
     identity = [i for i in inputs if i[0] not in ("price", "fx")] + list(market.quotes)
-    return Snapshot(minute, totals, exposures, inputs, states, min(knowledge_used, knowledge), identity)
+    risk = {a: account_payload(valuations[a].holdings if a in valuations else [], s.get("nav_krw"),
+                               s["status"] if s["status"] == "missing" else
+                               "indeterminate" if s["nav_quality"] == "indeterminate" else "ok")
+            for a, s in states.items()}
+    risk["*"] = {"nav": nav, "status": "ok" if ratios_defined else "indeterminate", "usd_krw": market.fx.get("USD")}
+    return Snapshot(minute, totals, exposures, inputs, states, min(knowledge_used, knowledge), identity, risk)
 
 
 def write_snapshot(conn: sqlite3.Connection, snap: Snapshot, kind: str, boundary: datetime,

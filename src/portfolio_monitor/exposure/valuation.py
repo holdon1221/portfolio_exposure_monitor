@@ -79,6 +79,7 @@ class AccountValuation:
     derivatives: list[dict] = field(default_factory=list)
     products: set[str] = field(default_factory=set)
     nav_inputs_exact: bool = True
+    holdings: list[tuple[InstrumentKey, Decimal | None]] = field(default_factory=list)
 
 
 def _crypto_key(code: str) -> InstrumentKey:
@@ -301,6 +302,9 @@ def value_account(fetch: AccountFetch, market: Market, classify: Callable[[Instr
     else:
         nav = revalued
     result = AccountValuation(account, nav, fetch.nav_quality.value if nav is not None else "missing")
+    result.holdings = [(p.instrument, value) for p, (value, _) in zip(nav_positions, nav_values)]
+    result.holdings += [(p.instrument, None) for p in fetch.positions
+                        if p.instrument.kind in DERIVATIVES or p.instrument.kind == "fx"]
     for currency, amount, value in zip(fetch.cash, fetch.cash.values(), cash_values):
         kind, peg, ckind = _code_kind(currency, classify, False)
         _add_currency(result, currency, kind, amount, value, peg, ckind)

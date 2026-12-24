@@ -76,6 +76,7 @@ APPEND_ONLY = [
     "collection_runs", "account_snapshots", "position_snapshots", "price_batches", "etf_versions", "etf_holdings",
     "etf_retrievals", "rebalance_observations", "classifications", "portfolio_snapshots", "snapshot_inputs",
     "exposure_snapshots", "cash_flows", "transfer_legs", "collection_gaps",
+    "risk_estimates", "risk_inputs",
 ]
 
 
