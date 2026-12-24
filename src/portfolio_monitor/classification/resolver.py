@@ -9,7 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from portfolio_monitor.classification.etf_indexes import reviewed_funds
-from portfolio_monitor.classification.etf_names import NameFacts, classify_name
+from portfolio_monitor.classification.etf_names import NameFacts, classify_name, registered_type
 from portfolio_monitor.classification.products import maturity_bucket
 from portfolio_monitor.classification.taxonomy import Taxonomy, TaxonomyError
 from portfolio_monitor.exposure.lookthrough import CASH, CASH_EQUIVALENT, COMMODITIES, CRYPTO, \
@@ -286,10 +286,14 @@ def sync_listing_funds(conn: sqlite3.Connection, taxonomy: Taxonomy, targets: se
             evidence |= {k: v for k, v in (("tracked_index", tracked), ("tax_exempt", exempt)) if v}
             if key.venue == "XKRX":
                 known = reviewed_funds().get(key.symbol)
-                if known is not None and known.name == name:
+                known = known if known is not None and known.name == name else None
+                if known is not None and known.index:
                     tracked = known.index
                     evidence |= {"reviewed_index": known.index, "document": known.document}
                 facts = classify_name(name, multiple, tracked, bool(exempt))
+                if facts is None and known is not None and known.asset_class:
+                    facts = registered_type(name, multiple, tracked, known.asset_class, known.country)
+                    evidence |= {"filing": known.filing} if facts else {}
         if facts is not None:
             found = {"basis": "provider", "country": facts.country, "index": facts.index, "issuer": facts.issuer,
                      "maturity": _maturity(facts, now)}
