@@ -239,13 +239,18 @@ function rowName(r, level, keys) {
   return `${ko(r.label)}${residual ? " 기타" : ""}`;
 }
 
-function details(r, rate) {
+function details(r, rate, measure) {
   const list = el("div", { class: "details" });
   for (const [title, items] of [["세부 산업", r.sub_industries || []], ["종목", r.entities || []]]) {
     if (!items.length) continue;
     list.append(el("div", { class: "muted" }, title), el("ul", {}, ...items.slice(0, 30).map((d) =>
       el("li", {}, el("span", {}, ko(d.label, title === "종목" ? "entity" : "")), el("span", {}, money(d.gross, rate))))));
     if (items.length > 30) list.append(el("div", { class: "muted" }, `외 ${items.length - 30}개`));
+  }
+  if ((r.indices || []).length) {
+    list.append(el("div", { class: "muted" }, "개별 지수"), el("ul", {}, ...r.indices.map((d) => el("li", {},
+      el("span", {}, d.label, d.reason ? el("span", { class: "muted" }, ` · ${GROUP_REASON_KO[d.reason] || d.reason}`) : ""),
+      el("span", {}, money(d[measure], rate))))));
   }
   return list;
 }
@@ -301,7 +306,7 @@ async function exposure() {
     el("th", opt("short"), "Short"), el("th", opt("net"), "Net"), el("th", {}, "Gross"), el("th", {}, `${data.measure} % NAV`),
     el("th", { class: "opt" }, "Gross 구성비"), el("th", { class: "opt" }, "품질"), el("th", {}, "")));
   for (const r of rows) {
-    const expandable = (r.sub_industries || []).length + (r.entities || []).length > 0;
+    const expandable = (r.sub_industries || []).length + (r.entities || []).length + (r.indices || []).length > 0;
     const open = expandable && state.open.has(r.key);
     const name = data.level === "asset_class" && r.key !== state.parentClass
       ? el("button", { class: "link", type: "button", onclick: () => { state.parentClass = r.key; $("level").value = "category"; refresh(); } },
@@ -316,7 +321,7 @@ async function exposure() {
       el("td", opt("net"), money(r.net, rate)), el("td", {}, money(r.gross, rate)), el("td", {}, pct(r[`${data.measure}_pct`])),
       el("td", { class: "opt" }, pct(r.share_of_gross_pct)), el("td", { class: "opt" }, badge(r.quality)),
       el("td", {}, el("button", { class: "link", type: "button", onclick: () => period(r) }, "기간"))));
-    if (open) table.append(el("tr", { class: "detail-row" }, el("td", { colspan: "9" }, details(r, rate))));
+    if (open) table.append(el("tr", { class: "detail-row" }, el("td", { colspan: "9" }, details(r, rate, data.measure))));
   }
   const d = data.denominators || {};
   const lev = data.effective_leverage === null || data.effective_leverage === undefined ? "산출 불가"

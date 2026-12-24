@@ -429,6 +429,18 @@ def test_category_level_cash_total_and_history(client):
     assert client.get("/v1/exposures", params={"level": "sub_industryx"}).status_code in (400, 422)
 
 
+def test_index_groups_sum_to_the_exact_index_view(client):
+    login(client)
+    exact, grouped = (client.get("/v1/exposures", params={"level": level}).json() for level in ("index", "index_group"))
+    for f in ("long", "short", "net", "gross"):
+        assert sum(D(b[f]) for b in grouped["buckets"]) == sum(D(b[f]) for b in exact["buckets"]) == D(exact["totals"][f])
+    assert grouped["denominators"] == exact["denominators"] and grouped["totals"] == exact["totals"]
+    points = client.get("/v1/exposures/history", params={
+        "entity": grouped["buckets"][0]["key"], "level": "index_group", "from": "2026-12-01T00:00:00Z",
+        "to": "2026-12-01T00:03:00Z", "resolution": "1m"}).json()["points"]
+    assert any(p["bucket"] is not None for p in points)
+
+
 def test_session_probe_reports_only_login_state(client):
     assert client.get("/v1/session").json()["authenticated"] is False
     login(client)
