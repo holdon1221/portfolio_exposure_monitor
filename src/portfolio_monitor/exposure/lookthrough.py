@@ -42,6 +42,7 @@ class Classification:
     maturity: str | None = None
     multiple: Decimal | None = None
     active: bool = False
+    named: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
