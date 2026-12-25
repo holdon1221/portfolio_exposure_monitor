@@ -100,10 +100,8 @@ async function riskSummary() {
     state.riskSummary = { asOf, data };
     drawRiskSummary(riskFigures(data), data, asOf);
   } catch (error) {
-    if (!(error instanceof AuthError) && !(error instanceof Superseded) && error.name !== "AbortError") {
-      drawRiskSummary([{ none: "불러오지 못함" }, { none: "불러오지 못함" }], null, asOf);
-    }
-    throw error;
+    if (error instanceof AuthError || error instanceof Superseded || error.name === "AbortError") throw error;
+    drawRiskSummary([{ none: "불러오지 못함" }, { none: "불러오지 못함" }], null, asOf);
   }
 }
 

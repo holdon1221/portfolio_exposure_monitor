@@ -83,7 +83,7 @@ main { padding: 16px 20px 28px; max-width: 1880px; margin: 0 auto; }
 .head { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; min-height: 28px; flex-wrap: wrap; }
 .filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .readout { min-height: 20px; margin: 4px 0; font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.readout span + span { margin-left: 10px; } .readout b { font-weight: 500; color: var(--text); margin-right: 6px; } .readout b.up { color: var(--up); } .readout b.down { color: var(--down); }
+.readout > span + span { margin-left: 10px; } .readout .pair { display: inline-block; margin-right: 6px; } .readout b { font-weight: 500; color: var(--text); margin-right: 6px; } .readout b.up { color: var(--up); } .readout b.down { color: var(--down); }
 .plot { position: relative; height: clamp(400px, calc(100vh - 330px), 720px); }
 #history-chart { position: absolute; inset: 0; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .plot-actions { position: absolute; right: 84px; bottom: 36px; z-index: 4; display: flex; gap: 6px; }
@@ -126,6 +126,7 @@ small { color: var(--faint); font-size: 11.5px; } .bars small { margin-left: 6px
 #risk-detail { scroll-margin-top: 50px; }
 #risk-matrix table { width: auto; } .parent.flag { color: var(--warn); }
 #risk-table td:first-child { white-space: normal; }
+#risk-chart[hidden] + #risk-table { grid-column: 1 / -1; }
 #risk-matrix .table-wrap td { padding: 5px 8px; }
 
 @media (max-width: 1240px) {
@@ -138,8 +139,8 @@ small { color: var(--faint); font-size: 11.5px; } .bars small { margin-left: 6px
 }
 @media (max-width: 720px) {
   body { padding-bottom: calc(56px + env(safe-area-inset-bottom)); }
-  button, select, input { height: 36px; } select, input { font-size: 16px; } .seg button { height: 32px; padding: 0 11px; } .link { height: auto; min-height: 32px; }
-  .icon { width: 36px; }
+  button, select, input { height: 44px; } select, input { font-size: 16px; } .seg button { height: 42px; padding: 0 11px; } .link { height: auto; min-height: 44px; min-width: 44px; text-align: left; }
+  .icon { width: 40px; }
   .top { padding: env(safe-area-inset-top) 8px 0 10px; height: calc(48px + env(safe-area-inset-top)); gap: 6px; }
   nav { position: fixed; z-index: 6; inset: auto 0 0; height: calc(56px + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
         background: var(--bg); border-top: 1px solid var(--line); }
@@ -156,14 +157,15 @@ small { color: var(--faint); font-size: 11.5px; } .bars small { margin-left: 6px
   .metrics.more { order: 1; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
   #overview-detail, #overview-meta { order: 2; }
   .plot { height: clamp(320px, 58vh, 560px); height: clamp(320px, 58svh, 560px); margin: 0 -14px 0 0; }
-  .readout { min-height: 57px; white-space: normal; } .readout span { display: block; } .readout .ohlc b { white-space: nowrap; } .readout span + span { margin-left: 0; }
-  .readout .ohlc { font-size: 11.5px; letter-spacing: -.01em; } .readout .ohlc b { margin-right: 5px; }
+  .readout { min-height: 57px; white-space: normal; } .readout > span { display: block; } .readout .pair { white-space: nowrap; } .readout > span + span { margin-left: 0; }
+  .readout .ohlc { font-size: 11.5px; letter-spacing: -.01em; } .readout .ohlc b { margin-right: 0; }
   .asset-history .head h2 { flex: 1; }
   .table-wrap { margin-right: -14px; padding-right: 14px; }
   .table-wrap :is(th, td):first-child { position: sticky; left: 0; background: var(--bg); z-index: 1; }
-  .parent { display: block; margin-left: 0; } .table-wrap td { vertical-align: middle; }
+  .parent { display: block; margin-left: 0; } .link + .parent { margin-top: -10px; padding-bottom: 6px; } .table-wrap td { vertical-align: middle; }
   .table-wrap td:first-child { white-space: normal; min-width: 104px; max-width: 46vw; } .table-wrap td[colspan] { max-width: none; }
   .bars li { padding: 8px 0 9px; } .more-info summary { padding: 8px 0; }
   .facts:not(.inline) { grid-template-columns: minmax(0, 1fr); gap: 0; } .facts:not(.inline) dd { margin-bottom: 8px; }
 }
 @media (max-width: 720px) and (orientation: landscape) { .plot { height: 74svh; } }
+@media (max-width: 389px) { .readout { min-height: 72px; } }

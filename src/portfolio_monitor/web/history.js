@@ -174,8 +174,9 @@ function readout(bar) {
   $("history-readout").replaceChildren(
     el("span", {}, el("b", {}, `${utc(shown.start)} UTC${shown.closed ? "" : " 진행 중"}`),
       `관측 ${shown.samples}회 ${shown.first_at.slice(11, 16)}–${shown.last_at.slice(11, 16)} · 품질 ${qualityName(shown.quality)}`),
-    el("span", { class: "ohlc" }, "시 ", el("b", {}, price(shown.open)), "고 ", el("b", {}, price(shown.high)), "저 ", el("b", {}, price(shown.low)),
-      "종 ", el("b", { class: change >= 0 ? "up" : "down" }, `${price(shown.close)} ${change >= 0 ? "+" : ""}${change.toFixed(2)}%`)));
+    el("span", { class: "ohlc" }, ...[["시", shown.open], ["고", shown.high], ["저", shown.low]].map(([name, v]) =>
+      el("span", { class: "pair" }, `${name} `, el("b", {}, price(v)))),
+    el("span", { class: "pair" }, "종 ", el("b", { class: change >= 0 ? "up" : "down" }, `${price(shown.close)} ${change >= 0 ? "+" : ""}${change.toFixed(2)}%`))));
 }
 
 function draw(fit = false) {
@@ -293,33 +294,48 @@ function extend(side) {
 
 function historyFailed(error) {
   if (error instanceof AuthError || error.name === "AbortError") return;
+  past.drawn = "";
   $("history-status").replaceChildren(el("span", { class: "error" }, "차트 자료를 불러오지 못했습니다."));
 }
 
 async function openHistory(key, days) {
   past.token += 1;
-  Object.assign(past, { key, interval: $("interval").value, live: true, capped: false, touched: false, drawn: "", loadedAt: Date.now() });
+  Object.assign(past, { key, interval: $("interval").value, live: true, capped: false, touched: false, drawn: "", loadedAt: Date.now(),
+    segments: [], slots: [], byTime: new Map(), gaps: [], filled: false });
+  if (past.series) past.series.setData([]);
+  readout(null);
+  $("history-status").replaceChildren();
+  $("history-notes").replaceChildren();
   const { interval } = past;
   const now = Date.now();
   past.since = barStart(now - days * 1440 * MINUTE_MS, interval);
   const limit = STEP_MS[interval] ? barStart(now, interval) - (MAX_CANDLES - 1) * STEP_MS[interval] : 0;
-  const oldest = Math.max(past.since, limit);
+  past.oldest = Math.max(past.since, limit);
   const tail = barStart(now - LATE_MS, interval);
   await loading(async (current) => {
-    const older = (to) => segment(Math.max(oldest, barStart(to - Math.min(chunkMs(interval), to), interval)), to, interval);
-    const loaded = await Promise.all([...(oldest < tail ? [older(tail)] : []), segment(tail, now, interval)]);
+    const loaded = await Promise.all([...(past.oldest < tail ? [olderChunk(tail)] : []), segment(tail, now, interval)]);
     if (!current()) return;
     past.segments = loaded;
     past.capped = limit > past.since && !reachesStart({ ...loaded[0], from: limit });
     draw(true);
-    while (past.segments[0].from > oldest && !reachesStart(past.segments[0])) {
-      const added = await older(past.segments[0].from);
-      if (!current()) return;
-      past.segments = trimmed([added, ...past.segments], "oldest");
-      if (past.segments[0] !== added) return;
-      draw();
-    }
+    await fillHistory(current);
   });
+}
+
+function olderChunk(to) {
+  const { interval, oldest } = past;
+  return segment(Math.max(oldest, barStart(to - Math.min(chunkMs(interval), to), interval)), to, interval);
+}
+
+async function fillHistory(current) {
+  while (past.segments[0].from > past.oldest && !reachesStart(past.segments[0])) {
+    const added = await olderChunk(past.segments[0].from);
+    if (!current()) return;
+    past.segments = trimmed([added, ...past.segments], "oldest");
+    if (past.segments[0] !== added) break;
+    draw();
+  }
+  past.filled = true;
 }
 
 async function followHistory() {
@@ -344,6 +360,7 @@ async function followHistory() {
     past.segments = joined;
     if (all || seen !== past.drawn) draw();
     past.drawn = seen;
+    if (!past.filled) await fillHistory(current);
   });
 }
 
@@ -353,8 +370,8 @@ async function assetHistory() {
   const [currency, theme] = [state.currency, document.documentElement.dataset.theme];
   const restyled = past.currency !== currency || past.theme !== theme;
   Object.assign(past, { currency, theme });
-  if (past.key !== key || !past.segments.length && !past.busy || past.segments.length && Date.now() - past.segments.at(-1).to > TAIL_MS && past.live && !state.replay) {
-    return openHistory(key, days);
+  if (past.key !== key || !past.segments.length && !past.busy || past.segments.length && Date.now() - past.segments.at(-1).to > chunkMs(past.interval) && past.live && !state.replay) {
+    return openHistory(key, days).catch((error) => { historyFailed(error); throw error; });
   }
   if (restyled && past.segments.length) draw();
   if (!state.replay) await followHistory();
