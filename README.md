@@ -137,6 +137,7 @@ Three capabilities are separate. An asset can be collected and valued without be
 |---|---|---|---|
 | Accounts and positions | OKX, Toss, Kiwoom APIs | Every minute | User's API keys |
 | Quotes, USD/KRW, market calendar | Toss; provider quotes where needed | Every minute; calendar hourly | Toss key |
+| Coin prices | OKX public API | Every minute | None |
 | USDT/KRW | Upbit public API | Every minute | None |
 | Security price history | Toss; Kiwoom as fallback | Checked hourly, new closes only | Broker keys |
 | Historical USD/KRW | Federal Reserve H.10 | Weekly release | None |

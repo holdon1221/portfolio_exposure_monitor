@@ -176,7 +176,7 @@ E_c = V \, w_c \, \frac{R_c}{R_{\text{fund}}}
 
 $R_c$ and $R_{\text{fund}}$ are the price relatives of the component and the fund since that date. If share quantities and shares outstanding are known, per-share quantities are used instead. Undisclosed weight stays unknown (데이터 부족); it is not redistributed. Nested funds are expanded to a depth of five. Results are estimates because holdings are published with a delay.
 
-If a holdings file contains derivative notionals, these are used and the fund's multiple is not applied again. A documented product entry takes precedence over look-through.
+If a holdings file contains derivative notionals, these are used and the fund's multiple is not applied again. If an index-proxy file without derivatives is used for a leveraged fund, component amounts are multiplied by the fund's multiple and marked approximate. A documented product entry takes precedence over look-through.
 
 ### 3.5 Coverage
 
@@ -225,7 +225,7 @@ They answer different questions. An index group is not an official index, and a 
 
 ### 4.4 Identifying a fund's index
 
-For Korean listings, the first usable source applies: the fund's name, the Financial Services Commission's ETF dataset, a reviewed entry with document and date, then Kiwoom's index field. An index that contradicts the fund's name is not used. US funds use the product file or the ETF registry where available.
+An index stated in a product entry takes precedence for any fund. Otherwise, for Korean listings, the first usable source applies: the fund's name, the Financial Services Commission's ETF dataset, a reviewed entry with document and date, then Kiwoom's index field. An index that contradicts the fund's name is not used. For US funds, PEM otherwise uses only the ETF registry, which currently covers SPY and IVV once their holdings are stored. Other US funds appear as 지수 미확인.
 
 Price-return, total-return, currency and hedge variants are combined under one family name. Covered-call or yen-hedged versions of a broad index keep their own row under 개별 지수 and share the group of the broad index.
 
