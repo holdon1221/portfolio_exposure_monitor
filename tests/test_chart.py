@@ -146,3 +146,52 @@ def test_overview_risk_metrics_name_the_largest_positive_share_and_every_gap():
     assert ratio["value"].startswith("0.80") and ratio["partial"] and leader["value"].startswith("160.0") and leader["partial"]
     assert "SWAP" in leader["note"] and "명목 노출" in leader["note"] and "45.0%" in leader["note"]
     assert all("value" not in f and f["none"] for f in (*missing, hedge, *empty))
+
+
+@needs_node
+def test_a_failed_selection_change_keeps_no_old_candles_and_is_loaded_again():
+    script = """
+globalThis.window = globalThis;
+globalThis.document = { documentElement: { dataset: { theme: "dark" } } };
+const nodes = { interval: { value: "5m" } };
+const $ = (id) => nodes[id] ??= { replaceChildren() {} };
+const el = () => ({});
+const chosen = () => "1";
+class AuthError extends Error {}
+const state = { currency: "KRW", replay: false };
+let failAt = 0;
+let calls = 0;
+const asked = [];
+const api = async (path) => {
+  const q = new URL(path, "http://x").searchParams;
+  asked.push(q.get("interval"));
+  calls += 1;
+  if (calls === failAt) throw new Error("timeout");
+  return { bars: [{ start: q.get("from"), close: "1" }], gaps: [], earliest: "2020-01-01T00:00:00Z", excluded_minutes: 0 };
+};
+""" + (WEB / "history.js").read_text() + """
+(async () => {
+  await assetHistory();
+  const first = past.segments.length;
+  nodes.interval.value = "3m";
+  failAt = calls + 1;
+  const failed = await assetHistory().then(() => false, () => true);
+  const left = past.segments.length;
+  state.replay = true;
+  state.currency = "USD";
+  await assetHistory();
+  state.replay = false;
+  asked.length = 0;
+  await assetHistory();
+  const again = past.segments.length;
+  nodes.interval.value = "5m";
+  past.key = null;
+  await assetHistory();
+  past.oldest -= 30 * 86400000;
+  past.filled = false;
+  await assetHistory();
+  console.log(JSON.stringify([first > 0, failed, left, again > 0, asked[0], past.filled, past.segments[0].from <= past.oldest]));
+})();"""
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == [True, True, 0, True, "3m", True, True]
