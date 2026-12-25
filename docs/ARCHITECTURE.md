@@ -4,7 +4,7 @@ Detailed requirements live in `portfolio_monitor_PRD.md`. This file records only
 
 ## 1. Gate 0 findings (desk research, 2026-12-19)
 
-No real account has been connected yet. Everything below comes from official documentation or source code, not from live calls.
+This section records the assessment made before the first account was connected, from official documentation and source code. OKX, Toss and Kiwoom (including ISA and pension accounts) have been connected since; the current support status is in `README.md`.
 
 | Account | Path | Auth / renewal | Data available | Limits (limiter key) | Open risk |
 |---|---|---|---|---|---|
@@ -45,7 +45,7 @@ Two long-running processes on a private Linux host, both run by systemd with `Re
 
 Access only through Tailscale: the API binds to 127.0.0.1, `tailscale serve` provides HTTPS on the tailnet, and the tailnet ACL allows only the user's own devices (a dedicated tag) to reach port 443 of the host. Application login is still required, unless the API runs with `--tailscale-login` (section 11).
 
-Stack: Python 3.12 (uv-managed), httpx (async), FastAPI + uvicorn, SQLite (stdlib, WAL), openpyxl for issuer xlsx files, cryptography for backup encryption, pytest. Node 22 only for the pinned Oh-My-Stock-MCP subprocess. ECharts and TradingView Lightweight Charts 5.4.0 are vendored as static files with their licenses. No other framework.
+Stack: Python 3.12 (uv-managed), httpx (async), FastAPI + uvicorn, SQLite (stdlib, WAL), cryptography for backup encryption, pytest. Node 22 only for the pinned Oh-My-Stock-MCP subprocess. ECharts and TradingView Lightweight Charts 5.4.0 are vendored as static files with their licenses. No other framework.
 
 ## 3. Package layout
 
@@ -53,13 +53,13 @@ Stack: Python 3.12 (uv-managed), httpx (async), FastAPI + uvicorn, SQLite (stdli
 src/portfolio_monitor/
   config.py            settings + secrets loading (TOML, 0600 check)
   models.py            dataclasses shared by adapters and engine, Decimal only
-  adapters/            okx.py, toss.py, kiwoom.py, mcp_bridge.py, shinhan.py, mirae.py
-  market/              prices.py, fx.py, calendar.py
+  adapters/            common.py, okx.py, toss.py, kiwoom.py, scraped.py (Shinhan, Mirae), mcp_bridge.py, egress_connect.py, egress_proxy.py
+  market/              feeds.py (prices, FX, calendars), book.py, etf_index.py, opendart.py
   classification/      taxonomy.py, resolver.py, mapping data files
-  etf/                 sources/ (one module per issuer or KRX PCF), versions.py, rebalance.py
+  etf/                 sec.py, importer.py, versions.py, rebalance.py, registry.toml
   exposure/            valuation.py, lookthrough.py, aggregate.py
   risk/                benchmarks.toml, sessions.toml, clock.py, history.py, estimate.py, updater.py, exposure.py, compare.py, portfolio.py, verify.py
-  storage/             db.py, migrations/*.sql, repo.py, backup.py
+  storage/             db.py, migrations/*.sql, repo.py, replica.py, backup.py
   collector.py         scheduler and orchestration
   probe.py             Gate 0 command: redacted discovery/reconciliation report
   api.py               read-only FastAPI
@@ -232,7 +232,7 @@ Beta-adjusted exposure is separate from nominal exposure and changes no NAV, exp
 - Auth: single user, password hashed with `hashlib.scrypt`, HMAC-signed session cookie (`HttpOnly`, `Secure`, `SameSite=Strict`), login rate limiting. Logout sets a client-side `pem_logout` marker cookie before calling the server, and the server refuses any request carrying it, so a logout made while the server is unreachable still ends the session; a successful login clears the marker, and the logout endpoint only deletes the session cookie. With `--tailscale-login` there is no password: a request is accepted only when it comes from the trusted proxy address (host loopback, or the container network's gateway), is addressed to a `.ts.net` name, and the last `X-Forwarded-For` address, which `tailscale serve` always overwrites with the real client, is in Tailscale's ranges. The name check stops DNS rebinding: where Tailscale runs without a kernel interface, as it can on DSM, it relays tailnet connections on any port to the host's loopback address, so a web page could otherwise reach the API past `serve`. Direct connections to the container and Funnel visitors fail this check.
 - PWA: vanilla JS, Lightweight Charts for the asset history and ECharts for the other charts, all served locally; manifest and service worker that caches only static assets; API responses are `Cache-Control: no-store` and never cached by the service worker; static files are revalidated on every load, and a new service worker version fetches them again and reloads an open page once. Offline shows the last rendered values with a stale banner. Polling every 10 s while visible. The theme (dark by default) and the display currency (USD by default) are the only values kept in the browser's local storage (`prefs.js`).
 - Asset history: the page offers 3m to 1y; 1m stays in the API. It loads the chosen range in chunks of 2,000 candles, follows the newest candles by reloading only the tail that late revisions can still change, reloads everything it shows every 30 minutes, reopens at the newest candles after a pause longer than one chunk, and fetches older or newer chunks only when the view is dragged past the loaded edge. It holds at most 10,000 candles and drops the far end beyond that. Missing candles stay empty, recorded collection gaps are shaded and an unfinished candle is hollow.
-- Required views and states (acceptance for the PWA issue): Overview (KPIs, one cash item, the OHLC asset-history chart with separate range and interval, and the industry exposure summary), Exposure drill-down with Long/Short/Net/Gross and account/period filters, Accounts with per-account freshness, auth status and positions age, ETF view with holdings provenance (`source_kind`, as-of, effective basis), estimated/official weights, leverage method and rebalance status, History with gaps shown; banners for partial NAV, stale data, missing accounts and offline mode; install and use checked on Android and iOS. Display currency USD by default, switchable to KRW, using each snapshot's stored `usd_krw`. History shows time-weighted (cash-flow-adjusted) return and maximum drawdown for a range only when every account has complete cash-flow data for it and every NAV point used is `complete` or `proxy` (never `partial`); otherwise both metrics are hidden with the reason. Maximum drawdown is computed on the cash-flow-adjusted (time-weighted) index series, not on raw NAV. Each sub-period return is `(NAV_end - net_flows) / NAV_start - 1` and is valid only when both NAV points are usable and `NAV_start > 0`; if any sub-period in the range is invalid, both metrics are also hidden for that range with the reason.
+- Required views and states (acceptance for the PWA issue): Overview (KPIs, one cash item, the OHLC asset-history chart with separate range and interval, and the industry exposure summary), Exposure drill-down with Long/Short/Net/Gross and account/period filters, Accounts with per-account freshness, auth status and positions age, ETF view with holdings provenance (`source_kind`, as-of, effective basis), estimated/official weights, leverage method and rebalance status, History with gaps shown; banners for partial NAV, stale data, missing accounts and offline mode; install and use checked on Android and iOS. Display currency USD by default, switchable to KRW, using each snapshot's stored `usd_krw`. The current version does not evaluate cash flows, so it never shows the following two metrics. History shows time-weighted (cash-flow-adjusted) return and maximum drawdown for a range only when every account has complete cash-flow data for it and every NAV point used is `complete` or `proxy` (never `partial`); otherwise both metrics are hidden with the reason. Maximum drawdown is computed on the cash-flow-adjusted (time-weighted) index series, not on raw NAV. Each sub-period return is `(NAV_end - net_flows) / NAV_start - 1` and is valid only when both NAV points are usable and `NAV_start > 0`; if any sub-period in the range is invalid, both metrics are also hidden for that range with the reason.
 
 ## 12. Security and operations
 
@@ -246,7 +246,7 @@ Beta-adjusted exposure is separate from nominal exposure and changes no NAV, exp
 - OKX keys are created with Read permission only. Toss and Kiwoom keys cannot be restricted to read-only by the provider; the allowlist is the control and the user is told so.
 - Production data lives outside the repository (`/var/lib/portfolio-monitor`). Development and AI verification use synthetic fixtures only.
 - Backups: SQLite online backup API every 6 h and daily, encrypted with a key file (AES-GCM via `cryptography`), retention 14 daily, restore command tested with a synthetic database.
-- Alerts: deduplicated rows in `alerts`, shown in the PWA, optional webhook URL (payload has no amounts or account numbers). Triggers: auth failure, account missing, ETF data stale, disk usage above threshold, heartbeat gap.
+- Alerts: deduplicated rows in `alerts`, shown in the PWA. Delivery to a webhook is not implemented. Triggers: auth failure, account missing, ETF data stale, disk usage above threshold, heartbeat gap.
 - Health: `/v1/health` reports per-account last success, error streaks, heartbeat age, disk, size of the API's database copy, backup age.
 
 ## 13. Testing
