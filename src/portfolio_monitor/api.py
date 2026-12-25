@@ -236,6 +236,8 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         if request.url.path.startswith("/v1/"):
             response.headers["Cache-Control"] = "no-store"
             response.headers["Pragma"] = "no-cache"
+        else:
+            response.headers["Cache-Control"] = "no-cache"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Content-Security-Policy"] = CSP
         response.headers["X-Frame-Options"] = "DENY"

@@ -29,6 +29,7 @@ def test_static_files_served_with_security_headers(client):
                        ("/history.js", "javascript")):
         r = client.get(path)
         assert r.status_code == 200 and kind in r.headers["content-type"]
+        assert r.headers["cache-control"] == "no-cache" and r.headers["etag"]
         csp = r.headers["content-security-policy"]
         assert "script-src 'self'" in csp and "frame-ancestors 'none'" in csp and "unsafe-eval" not in csp
 
