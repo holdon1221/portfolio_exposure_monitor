@@ -4,8 +4,10 @@ const NON_EQUITY = new Set(["Cryptocurrency", "Stablecoins", "Fixed Income", "Co
   "FX", "Index", "Multi-Asset"]);
 const STALE_SNAPSHOT_MS = 3 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 20000;
+const POLL_MS = 10000;
+const SERVED_PATHS = 40;
 const state = {
-  authenticated: false, view: "overview", latest: null, currency: "KRW", timer: null, charts: {},
+  authenticated: false, view: "overview", latest: null, currency: pref("currency"), replay: false, served: new Map(), fetchedAt: {}, riskSummary: null, timer: null, charts: {},
   controller: null, account: null, etf: null, etfOffset: 0, parentClass: null, open: new Set(), period: null, benchmark: null, riskPast: null, riskSort: { key: null, down: true }, seq: 0, etfSeq: 0,
   events: [], probe: 0, startupFailed: false, probing: false, reconnects: 0, logout: null, generation: 0, inflight: false,
 };
@@ -48,7 +50,8 @@ async function timedFetch(path, options, ms, parent = null, parse = true) {
   }
 }
 
-async function api(path, guarded = true) {
+async function api(path, { guarded = true } = {}) {
+  if (guarded && state.replay && state.served.has(path)) return state.served.get(path);
   const generation = state.generation;
   const { response, body } = await timedFetch(path, { credentials: "same-origin", cache: "no-store" }, REQUEST_TIMEOUT_MS,
     state.controller.signal);
@@ -58,71 +61,96 @@ async function api(path, guarded = true) {
   }
   if (!response.ok) throw new Error(`${path} ${response.status}`);
   if (guarded && generation !== state.generation) throw new Superseded(path);
+  if (guarded) {
+    state.served.delete(path);
+    state.served.set(path, body);
+    if (state.served.size > SERVED_PATHS) state.served.delete(state.served.keys().next().value);
+  }
   return body;
 }
 
-function money(value, rate, currency = state.currency) {
+const SIGN = { USD: "$", KRW: "₩" };
+
+function amountText(n, currency = state.currency, digits = currency === "USD" ? 2 : 0) {
+  const text = Math.abs(n).toLocaleString("ko-KR", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  return `${n < 0 && /[1-9]/.test(text) ? "-" : ""}${SIGN[currency]}${text}`;
+}
+
+function money(value, rate, digits) {
   if (value === null || value === undefined) return "자료 없음";
-  let n = Number(value);
-  if (currency === "USD") {
-    if (!rate) return "USD 환율 없음";
-    n /= Number(rate);
-  }
-  return `${currency} ${n.toLocaleString("ko-KR", { maximumFractionDigits: currency === "USD" ? 2 : 0 })}`;
+  const n = convert(value, rate);
+  return n === null ? "USD 환율 없음" : amountText(n, state.currency, digits);
+}
+
+function grouped(value) {
+  if (value === null || value === undefined) return "—";
+  const [, sign, whole, rest] = /^(-?)(\d+)(.*)$/.exec(String(value)) || [];
+  return whole === undefined ? String(value) : `${sign}${whole.replace(/\B(?=(\d{3})+$)/g, ",")}${rest}`;
 }
 
 const pct = (v) => (v === null || v === undefined ? "정의되지 않음" : `${Number(v).toFixed(2)}%`);
-const badge = (text) => el("span", { class: `badge ${text}` }, text ?? "—");
+const badge = (code) => el("span", { class: `badge ${code}`, title: code ?? "" }, qualityName(code));
 const errorBox = (error) => el("p", { class: "error" }, `불러오지 못했습니다: ${error.message}`);
 const convert = (value, rate) => (value === null || value === undefined ? null
   : state.currency === "USD" ? (rate ? Number(value) / Number(rate) : null) : Number(value));
+const token = (name) => getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim();
+const chosen = (id) => $(id).querySelector('[aria-pressed="true"]').value;
+const compact = (v) => v.toLocaleString("ko-KR", { notation: "compact", maximumSignificantDigits: 4 });
+const fact = (label, value) => el("div", {}, el("dt", {}, label), el("dd", {}, value));
+
+function choose(id, value) {
+  for (const button of $(id).children) button.setAttribute("aria-pressed", String(button.value === value));
+}
+
+function sheet(heads, rows, texts = []) {
+  const cls = (i) => (texts.includes(i) ? { class: "t" } : {});
+  return el("div", { class: "table-wrap" }, el("table", {}, el("tr", {}, ...heads.map((h, i) => (h instanceof Node ? h : el("th", cls(i), h)))),
+    ...rows.map((row) => el("tr", {}, ...row.map((c, i) => el("td", cls(i), ...[c].flat()))))));
+}
+
+function chartTheme() {
+  const { fontFamily } = getComputedStyle(document.body);
+  const label = { color: token("dim"), fontSize: 11, fontFamily };
+  const axis = { axisLine: { lineStyle: { color: token("edge") } }, axisTick: { show: false }, axisLabel: label,
+    splitLine: { lineStyle: { color: token("line") } } };
+  return { color: [token("fill"), token("second")], textStyle: { fontFamily },
+    title: { textStyle: { color: token("dim"), fontSize: 12, fontWeight: 400 } }, legend: { textStyle: label, itemWidth: 10, itemHeight: 10 },
+    tooltip: { backgroundColor: token("raised"), borderColor: token("edge"), textStyle: { color: token("text"), fontSize: 12 },
+      axisPointer: { lineStyle: { color: token("faint") }, crossStyle: { color: token("faint") } } },
+    categoryAxis: { ...axis, splitLine: { show: false } }, valueAxis: axis, timeAxis: { ...axis, splitLine: { show: false } } };
+}
 
 function chart(id) {
   if (!window.echarts) return null;
-  const node = $(id);
-  const existing = state.charts[id];
-  if (existing && existing.getDom() === node) {
-    existing.resize();
-    return existing;
-  }
-  if (existing) existing.dispose();
-  state.charts[id] = echarts.init(node, "dark");
+  if (state.charts[id]) state.charts[id].resize();
+  else state.charts[id] = echarts.init($(id), chartTheme());
   return state.charts[id];
 }
 
 function banners(offline) {
   const box = $("banners");
-  box.replaceChildren();
-  if (offline) box.append(el("div", { class: "banner bad" }, "오프라인 또는 서버 오류: 마지막으로 받은 값이며 최신이 아닙니다."));
+  const alerts = [];
+  const add = (level, text, title = "") => alerts.push(el("span", { class: `alert ${level}`, title }, text));
   const latest = state.latest;
-  if (!latest) return;
-  $("as-of").replaceChildren(`기준 ${utc(latest.as_of)} UTC `, badge(latest.quality));
-  const age = Date.now() - Date.parse(latest.as_of);
-  if (age > STALE_SNAPSHOT_MS) {
-    box.append(el("div", { class: "banner bad" }, `마지막 스냅샷이 ${Math.round(age / 60000)}분 전입니다. 수집기를 확인하세요.`));
+  if (offline) add("bad", "오프라인 또는 서버 오류: 마지막으로 받은 값이며 최신이 아닙니다.");
+  if (latest) {
+    const day = latest.as_of.slice(0, 10) === new Date().toISOString().slice(0, 10) ? "" : `${latest.as_of.slice(5, 10)} `;
+    $("as-of").replaceChildren(`${day}${latest.as_of.slice(11, 16)} UTC `, badge(latest.quality));
+    $("as-of").title = `기준 ${utc(latest.as_of)} UTC`;
+    const age = Date.now() - Date.parse(latest.as_of);
+    if (age > STALE_SNAPSHOT_MS) add("bad", `마지막 스냅샷이 ${Math.round(age / 60000)}분 전입니다. 수집기를 확인하세요.`);
+    if (latest.missing_accounts.length) add("bad", `누락/불확정 계좌 ${latest.missing_accounts.length}개 — 0으로 처리하지 않았습니다.`);
+    if (latest.completeness === "partial") {
+      add(latest.quality === "partial" ? "bad" : "", `NAV 품질 ${qualityName(latest.quality)}(${latest.quality}): 완전한 전체 자산 값이 아닙니다.`);
+    }
+    if (latest.stale_sources.length) add("", `오래된 데이터 ${latest.stale_sources.length}건`, latest.stale_sources.join("\n"));
   }
-  if (latest.completeness === "partial") {
-    box.append(el("div", { class: "banner warn" }, `NAV 품질 ${latest.quality}: 완전한 전체 자산 값이 아닙니다.`));
-  }
-  if (latest.missing_accounts.length) {
-    box.append(el("div", { class: "banner bad" }, `누락/불확정 계좌 ${latest.missing_accounts.length}개 — 0으로 처리하지 않았습니다.`));
-  }
-  if (latest.stale_sources.length) box.append(el("div", { class: "banner info" }, `오래된 데이터 ${latest.stale_sources.length}건`));
+  box.className = alerts.some((a) => a.classList.contains("bad")) ? "bad" : "";
+  box.replaceChildren(...alerts);
 }
 
-function cashDetails(latest, amount, partialNote) {
-  const t = latest.totals;
-  const box = el("details", { class: "cash" }, el("summary", {}, `구성 · 리스크 제외 ${partialNote}`.trim()),
-    el("ul", {}, el("li", {}, el("span", {}, "현금·예수금"), el("span", {}, amount(t.cash))),
-      el("li", {}, el("span", {}, "스테이블코인"), el("span", {}, amount(t.stablecoins))),
-      el("li", {}, el("span", {}, "MMF·RP·초단기채"), el("span", {}, amount(latest.cash_equivalents)))));
-  const inner = latest.etf_internal || {};
-  if (Number(inner.cash || 0) || Number(inner.unitemized || 0)) {
-    box.append(el("div", { class: "muted" }, `ETF 내부 현금 ${amount(inner.cash)} · 미항목화 잔액 ${amount(inner.unitemized)}`
-      + " — ETF 평가액에 이미 포함되어 현금 합계에 더하지 않음"));
-  }
-  return box;
-}
+const ofNav = (v) => (known(v) ? `NAV의 ${pct(v)}` : "NAV 대비 산출 불가");
+const flag = (text) => el("span", { class: "flag" }, text);
 
 async function overview() {
   const latest = state.latest;
@@ -130,70 +158,76 @@ async function overview() {
   const rate = t.usd_krw;
   const states = Object.values(latest.accounts || {});
   const fresh = states.filter((s) => s.status === "fresh").length;
-  const card = (label, value, extra = "", cls = "card") => el("div", { class: cls }, el("div", { class: "label" }, label),
-    el("div", { class: "value" }, value), el("div", { class: "muted" }, extra));
-  const partialNote = latest.completeness === "partial" ? "부분 값" : "";
+  const metric = (label, value, ...notes) => el("div", {}, el("dt", {}, label), el("dd", {}, value),
+    el("dd", { class: "sub" }, ...notes.filter(Boolean).flatMap((n, i) => (i ? [" · ", n] : [n]))));
+  const partial = latest.completeness === "partial";
   const noData = states.length > 0 && fresh === 0 && t.nav_krw === null;
   const unvalued = latest.coverage.unvalued_positions;
-  const amount = (v) => (noData ? "자료 없음" : money(v, rate));
+  const amount = (v, digits) => (noData ? "자료 없음" : money(v, rate, digits));
   const missing = (latest.missing_accounts || []).length;
-  const exposureNote = [missing ? `누락 계좌 ${missing}개 — 부분 값` : "", unvalued ? `미평가 ${unvalued}건 제외` : ""]
-    .filter(Boolean).join(" · ");
-  $("overview-cards").replaceChildren(
-    card("NAV", money(t.nav_krw, rate), partialNote, "card primary"),
-    card("현금", amount(latest.cash_total), cashDetails(latest, amount, partialNote)),
-    card("Gross", amount(t.gross), `${pct(latest.totals_pct.gross)} NAV ${exposureNote}`.trim()),
-    card("Net", amount(t.net), `${pct(latest.totals_pct.net)} NAV ${exposureNote}`.trim()),
-    card("Long / Short", `${amount(t.long)}`, `Short ${amount(t.short)}`),
-    card("실배율", latest.effective_leverage === null || latest.effective_leverage === undefined ? "산출 불가"
-      : `${Number(latest.effective_leverage).toFixed(2)}배${latest.effective_leverage_complete ? "" : " (근사·부분)"}`,
-      "Gross ÷ NAV · 현금성 자산 제외"),
-    card("계좌", `${fresh}/${states.length}`, "최신 수집"),
-    card(latest.coverage.partial ? "분류 커버리지 (평가분 기준)" : "분류 커버리지",
-      latest.coverage.ratio === null ? "—" : pct(Number(latest.coverage.ratio) * 100),
-      `분모: 평가된 리스크 Gross ${amount(latest.coverage.total_abs)} · 미분류·데이터 부족 `
-        + amount(Number(latest.coverage.total_abs) - Number(latest.coverage.classified_abs))
-        + (latest.coverage.product_level_abs === undefined || !Number(latest.coverage.total_abs) ? "" : ` · 상품 단위 분류 ${
-          pct(Number(latest.coverage.product_level_abs) / Number(latest.coverage.total_abs) * 100)}, 구성종목 분해 ${
-          pct(Number(latest.coverage.look_through_abs) / Number(latest.coverage.total_abs) * 100)}, 직접 보유 ${
-          pct(Number(latest.coverage.direct_abs) / Number(latest.coverage.total_abs) * 100)}`)
-        + (unvalued ? ` · 미평가 ${unvalued}건 제외` : "") + (latest.missing_accounts.length ? " · 누락 계좌 제외" : "")));
-  if ((latest.derivatives || []).some((d) => d.type === "SWAP")) {
-    const futures = latest.futures_gross === null || latest.futures_gross === undefined ? "산출 불가"
-      : amount(latest.futures_gross);
-    $("overview-cards").append(card("선물 Gross", futures, latest.futures_complete === false
-      ? "부분 값 — 미평가 선물 또는 누락 계좌" : "명목금액 기준"));
-  }
+  const holes = () => [missing ? flag(`누락 계좌 ${missing}개`) : "", unvalued ? flag(`미평가 ${unvalued}건 제외`) : ""];
+  const [whole, cents] = money(t.nav_krw, rate).split(".");
+  const other = state.currency === "USD" ? (known(t.nav_krw) ? amountText(Number(t.nav_krw), "KRW") : "")
+    : known(t.nav_krw) && rate ? amountText(Number(t.nav_krw) / Number(rate), "USD") : "";
+  $("nav-total").replaceChildren(el("div", { class: "label" }, "총자산 NAV"),
+    el("div", { class: "value" }, whole, cents ? el("small", {}, `.${cents}`) : ""),
+    el("div", { class: "muted" }, partial ? flag("부분 값") : "", partial && other ? " · " : "", other, rate ? ` · 환율 ${Number(rate).toLocaleString("ko-KR", { maximumFractionDigits: 2 })}` : ""));
+  const leverage = known(latest.effective_leverage) ? `${Number(latest.effective_leverage).toFixed(2)}배` : "산출 불가";
+  $("metrics").replaceChildren(
+    metric("Gross 익스포저", amount(t.gross, 0), ofNav(latest.totals_pct.gross), ...holes()),
+    metric("Net 익스포저", amount(t.net, 0), ofNav(latest.totals_pct.net), ...holes()),
+    metric("실배율", leverage, "Gross ÷ NAV", known(latest.effective_leverage) && !latest.effective_leverage_complete ? flag("근사·부분") : ""),
+    metric("현금성 자산", amount(latest.cash_total, 0), "리스크 제외", partial ? flag("부분 값") : ""));
+  const futures = (latest.derivatives || []).some((d) => d.type === "SWAP");
+  $("metrics-more").replaceChildren(
+    metric("Long / Short", `${amount(t.long, 0)} / ${amount(t.short, 0)}`, ...holes()),
+    ...(futures ? [metric("선물 명목 (Gross)", known(latest.futures_gross) ? amount(latest.futures_gross, 0) : "산출 불가",
+      latest.futures_complete === false ? flag("부분 값: 미평가 선물 또는 누락 계좌") : "")] : []),
+    metric("계좌 수집", `${fresh}/${states.length}`, fresh < states.length ? flag("최신이 아닌 계좌 있음") : "모두 최신"),
+    metric("분류 커버리지", latest.coverage.ratio === null ? "—" : pct(Number(latest.coverage.ratio) * 100),
+      latest.coverage.partial ? flag("평가분 기준") : ""));
+  overviewDetail(latest, amount);
   $("overview-meta").textContent = `계산 ${utc(latest.retrieved_at)} UTC · rev ${latest.revision} (${latest.revision_kind})`
-    + ` · 계산 기준 ${latest.calculation_version || "이전 기준"}`;
+    + ` · 계산 기준 ${latest.calculation_version || "이전 기준"} · 빌드 ${latest.build ? latest.build.slice(0, 7) : "개발"}`;
   currencies(latest, rate);
-  const failed = (await Promise.allSettled([history(), industries()])).find((r) => r.status === "rejected");
+  const failed = (await Promise.allSettled([assetHistory(), industries(), riskSummary()])).find((r) => r.status === "rejected");
   if (failed) throw failed.reason;
+}
+
+function overviewDetail(latest, amount) {
+  const t = latest.totals;
+  const c = latest.coverage;
+  const inner = latest.etf_internal || {};
+  const share = (v) => pct(Number(v) / Number(c.total_abs) * 100);
+  const names = new Map([...$("account").options].map((o) => [o.value, o.text]));
+  const rows = [["현금성 자산 구성", `현금·예수금 ${amount(t.cash)} · 스테이블코인 ${amount(t.stablecoins)} · MMF·RP·초단기채 ${amount(latest.cash_equivalents)}`]];
+  if (Number(inner.cash || 0) || Number(inner.unitemized || 0)) {
+    rows.push(["ETF 내부 현금", `${amount(inner.cash)} · 미항목화 잔액 ${amount(inner.unitemized)} (ETF 평가액에 이미 포함되어 현금 합계에 더하지 않음)`]);
+  }
+  rows.push(["분류 커버리지 분모", `평가된 리스크 Gross ${amount(c.total_abs)} · 미분류·데이터 부족 ${amount(Number(c.total_abs) - Number(c.classified_abs))}`
+    + (c.unvalued_positions ? ` · 미평가 ${c.unvalued_positions}건 제외` : "") + (latest.missing_accounts.length ? " · 누락 계좌 제외" : "")]);
+  if (known(c.product_level_abs) && Number(c.total_abs)) {
+    rows.push(["분류 방식", `상품 단위 ${share(c.product_level_abs)} · 구성종목 분해 ${share(c.look_through_abs)} · 직접 보유 ${share(c.direct_abs)}`]);
+  }
+  if (latest.missing_accounts.length) rows.push(["누락/불확정 계좌", latest.missing_accounts.map((id) => names.get(id) || id).join(", ")]);
+  if (latest.stale_sources.length) rows.push(["오래된 데이터", latest.stale_sources.join(", ")]);
+  $("overview-detail-body").replaceChildren(...rows.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)]));
 }
 
 function currencies(latest, rate) {
   const rows = Object.values(latest.currencies || {}).sort((a, b) => Math.abs(Number(b.krw)) - Math.abs(Number(a.krw)));
   const shown = state.currency === "USD" ? "USD 환산" : "원화 환산";
-  const ct = el("table", {}, el("tr", {}, ...["통화", "구분", "원 통화 금액", shown, "NAV 대비"].map((h) => el("th", {}, h))));
-  for (const r of rows) {
-    ct.append(el("tr", {}, el("td", {}, currencyName(r.currency, r.currency_kind !== null && r.currency_kind !== undefined)
-      + (r.peg ? ` · ${r.peg} 연동` : "")),
-      el("td", {}, CURRENCY_KIND_KO[r.kind] || r.kind),
-      el("td", {}, (r.native === null ? "—" : `${r.native}`) + (r.native !== null && r.native_partial ? " (일부)" : "")),
-      el("td", {}, (r.krw === null ? "환율 없음" : money(r.krw, rate)) + (r.krw !== null && r.krw_partial ? " (일부)" : "")
-        + (r.excluded ? " · NAV 제외(평가 불가 계좌)" : "")),
-      el("td", {}, pct(r.pct_nav))));
-  }
-  const blocks = [el("h2", {}, "통화별 자산 구성"), el("p", { class: "muted" },
-    "보유·표시 통화 기준(레버리지 배수와 선물 명목금액 미반영)"
-    + (latest.currency_complete ? "" : " · 일부 항목 누락으로 불완전")), ct];
+  const some = (partial) => (partial ? [" ", flag("(일부)")] : []);
+  $("currency-note").replaceChildren("보유·표시 통화 기준, 레버리지와 선물 명목금액 미반영",
+    ...(latest.currency_complete ? [] : [" · ", flag("일부 항목 누락으로 불완전")]));
+  const blocks = [sheet(["통화", "구분", "NAV 대비", shown, "원 통화 금액"], rows.map((r) => [
+    currencyName(r.currency, known(r.currency_kind)) + (r.peg ? ` · ${r.peg} 연동` : ""), CURRENCY_KIND_KO[r.kind] || r.kind, pct(r.pct_nav),
+    [r.krw === null ? "환율 없음" : money(r.krw, rate), ...some(r.krw !== null && r.krw_partial),
+      ...(r.excluded ? [" ", flag("NAV 제외(평가 불가 계좌)")] : [])],
+    [grouped(r.native), ...some(r.native !== null && r.native_partial)]]), [1])];
   if ((latest.fx_legs || []).length) {
-    const ft = el("table", {}, el("tr", {}, ...["포지션", "통화쌍", "통화", "원 통화 금액", shown].map((h) => el("th", {}, h))));
-    for (const l of latest.fx_legs) {
-      ft.append(el("tr", {}, el("td", {}, l.position), el("td", {}, l.pair), el("td", {}, currencyName(l.currency, l.currency_kind !== null && l.currency_kind !== undefined)),
-        el("td", {}, `${l.native}`), el("td", {}, l.krw === null ? "환율 없음" : money(l.krw, rate))));
-    }
-    blocks.push(el("h3", {}, "명시적 FX 포지션"), ft);
+    blocks.push(el("h3", {}, "명시적 FX 포지션"), sheet(["포지션", "통화쌍", "통화", shown, "원 통화 금액"], latest.fx_legs.map((l) => [
+      l.position, l.pair, currencyName(l.currency, known(l.currency_kind)), l.krw === null ? "환율 없음" : money(l.krw, rate), grouped(l.native)]), [1, 2]));
   }
   $("overview-currencies").replaceChildren(...blocks);
 }
@@ -204,11 +238,11 @@ async function industries() {
   const keys = data.buckets.map((r) => r.key);
   const top = data.buckets.slice(0, 12);
   const max = Math.max(...top.map((r) => Math.abs(Number(r.gross))), 1);
-  $("overview-industries").replaceChildren(...top.map((r) => el("li", { title: money(r.gross, rate) },
-    el("span", { class: "name" }, rowName(r, "category", keys), r.sector ? el("small", {}, ko(r.sector)) : ""),
-    el("span", { class: "bar" }, el("i", { class: Number(r.net) < 0 ? "neg" : "", style: `width:${Math.abs(Number(r.gross)) / max * 100}%` })),
-    el("span", { class: "num" }, r.gross_pct === null || r.gross_pct === undefined ? money(r.gross, rate) : pct(r.gross_pct)))));
-  if (!top.length) $("overview-industries").replaceChildren(el("li", { class: "muted" }, "리스크 익스포져 없음"));
+  $("overview-industries").replaceChildren(...top.map((r) => el("li", { title: `Gross ${money(r.gross, rate)}` },
+    el("span", { class: "name" }, rowName(r, "category", keys), r.sector ? el("small", {}, ko(r.sector)) : "", Number(r.net) < 0 ? el("small", {}, "순매도") : ""),
+    el("span", { class: "num" }, known(r.gross_pct) ? pct(r.gross_pct) : money(r.gross, rate, 0)),
+    el("span", { class: "bar" }, el("i", { class: Number(r.net) < 0 ? "neg" : "", style: `width:${Math.abs(Number(r.gross)) / max * 100}%` })))));
+  if (!top.length) $("overview-industries").replaceChildren(el("li", { class: "muted" }, "리스크 익스포저 없음"));
 }
 
 async function loadAccountOptions() {
@@ -259,6 +293,7 @@ function details(r, rate, measure) {
 async function period(bucket) {
   state.period = { key: bucket.key, level: $("level").value, account: $("account").value };
   await drawPeriod();
+  $("exposure-period").scrollIntoView({ block: "nearest" });
 }
 
 async function drawPeriod() {
@@ -267,7 +302,8 @@ async function drawPeriod() {
     $("exposure-period").hidden = true;
     return;
   }
-  const end = new Date();
+  const end = new Date(state.replay && p.end || Date.now());
+  p.end = end.getTime();
   const start = new Date(end.getTime() - 7 * 86400000);
   const params = new URLSearchParams({ entity: p.key, level: p.level, account: p.account, from: start.toISOString(),
     to: end.toISOString(), resolution: "1h" });
@@ -277,7 +313,9 @@ async function drawPeriod() {
   const c = chart("exposure-period-chart");
   if (!c) return;
   const pick = (field) => data.points.map((x) => [x.as_of, x.bucket ? convert(x.bucket[field], x.usd_krw) : null]);
-  c.setOption({ backgroundColor: "transparent", tooltip: { trigger: "axis" }, legend: {}, xAxis: { type: "time" }, yAxis: { type: "value" },
+  c.setOption({ tooltip: { trigger: "axis", valueFormatter: (v) => (known(v) ? amountText(v) : "—") }, legend: { left: 0 },
+    grid: { left: 8, right: 16, top: 32, bottom: 8, containLabel: true }, xAxis: { type: "time", axisLabel: { hideOverlap: true } },
+    yAxis: { type: "value", axisLabel: { formatter: compact } },
     series: [{ name: "Gross", type: "line", showSymbol: false, data: pick("gross") },
       { name: "Net", type: "line", showSymbol: false, data: pick("net") }] }, true);
 }
@@ -295,17 +333,21 @@ async function exposure() {
   const c = chart("exposure-chart");
   if (c) {
     const top = rows.slice(0, 20);
-    $("exposure-chart").style.height = `${Math.max(180, top.length * 26 + 40)}px`;
+    $("exposure-chart").style.height = `${Math.max(120, top.length * 24 + 34)}px`;
     c.resize();
-    c.setOption({ backgroundColor: "transparent", tooltip: {}, grid: { left: 8, right: 16, top: 8, bottom: 8, containLabel: true },
-      xAxis: { type: "value", axisLabel: { formatter: (v) => v.toLocaleString("ko-KR", { notation: "compact" }) } },
-      yAxis: { type: "category", inverse: true, axisLabel: { interval: 0 }, data: top.map((r) => rowName(r, data.level, keys)) },
-      series: [{ type: "bar", data: top.map((r) => convert(r.value, rate)) }] }, true);
+    c.setOption({ tooltip: { valueFormatter: (v) => (known(v) ? amountText(v) : "—") }, grid: { left: 4, right: 20, top: 4, bottom: 4, containLabel: true },
+      xAxis: { type: "value", axisLabel: { hideOverlap: true, formatter: compact } },
+      yAxis: { type: "category", inverse: true, axisLabel: { interval: 0, width: 110, overflow: "truncate" }, data: top.map((r) => rowName(r, data.level, keys)) },
+      series: [{ type: "bar", barMaxWidth: 12, data: top.map((r) => {
+        const v = convert(r.value, rate);
+        return { value: v, itemStyle: { color: token(v < 0 ? "second" : "fill") } };
+      }) }] }, true);
   }
-  const opt = (measure) => ({ class: data.measure === measure ? "" : "opt" });
-  const table = el("table", {}, el("tr", {}, el("th", {}, "항목"), el("th", opt("long"), "Long"),
-    el("th", opt("short"), "Short"), el("th", opt("net"), "Net"), el("th", {}, "Gross"), el("th", {}, `${data.measure} % NAV`),
-    el("th", { class: "opt" }, "Gross 구성비"), el("th", { class: "opt" }, "품질"), el("th", {}, "")));
+  const cell = (r, field) => el("td", Number(r[field]) ? {} : { class: "zero" }, money(r[field], rate, 0));
+  const head = (label, on) => el("th", on ? { class: "on" } : {}, label);
+  const title = { gross: "Gross", net: "Net", long: "Long", short: "Short" };
+  const table = el("table", {}, el("tr", {}, el("th", {}, "항목"), head(`${title[data.measure]} % NAV`, true), head("Gross 구성비"),
+    ...Object.keys(title).map((f) => head(title[f], f === data.measure)), el("th", { class: "t" }, "품질"), el("th", {}, "")));
   for (const r of rows) {
     const expandable = (r.sub_industries || []).length + (r.entities || []).length + (r.indices || []).length > 0;
     const open = expandable && state.open.has(r.key);
@@ -313,60 +355,42 @@ async function exposure() {
       ? el("button", { class: "link", type: "button", onclick: () => { state.parentClass = r.key; $("level").value = "category"; refresh(); } },
         ko(r.label))
       : expandable ? el("button", { class: "link", type: "button", "aria-expanded": String(open),
-        onclick: () => { state.open[open ? "delete" : "add"](r.key); refresh(); } }, `${open ? "▾" : "▸"} ${rowName(r, data.level, keys)}`)
+        onclick: () => { state.open[open ? "delete" : "add"](r.key); refresh({ replay: true }); } }, `${open ? "▾" : "▸"} ${rowName(r, data.level, keys)}`)
         : el("span", {}, rowName(r, data.level, keys));
-    const cell = el("td", {}, name);
-    if (r.sector) cell.append(el("span", { class: "muted parent" }, ko(r.sector)));
-    table.append(el("tr", {}, cell,
-      el("td", opt("long"), money(r.long, rate)), el("td", opt("short"), money(r.short, rate)),
-      el("td", opt("net"), money(r.net, rate)), el("td", {}, money(r.gross, rate)), el("td", {}, pct(r[`${data.measure}_pct`])),
-      el("td", { class: "opt" }, pct(r.share_of_gross_pct)), el("td", { class: "opt" }, badge(r.quality)),
-      el("td", {}, el("button", { class: "link", type: "button", onclick: () => period(r) }, "기간"))));
+    table.append(el("tr", {}, el("td", {}, name, r.sector ? el("span", { class: "parent" }, ko(r.sector)) : ""),
+      el("td", {}, pct(r[`${data.measure}_pct`])), el("td", {}, pct(r.share_of_gross_pct)),
+      ...Object.keys(title).map((f) => cell(r, f)), el("td", { class: "t" }, badge(r.quality)),
+      el("td", {}, el("button", { class: "link", type: "button", onclick: () => period(r).catch(() => banners(true)) }, "7일 추이"))));
     if (open) table.append(el("tr", { class: "detail-row" }, el("td", { colspan: "9" }, details(r, rate, data.measure))));
   }
   const d = data.denominators || {};
-  const lev = data.effective_leverage === null || data.effective_leverage === undefined ? "산출 불가"
-    : `${Number(data.effective_leverage).toFixed(2)}배${data.effective_leverage_complete ? "" : " (근사·부분)"}`;
-  const note = data.status === "missing" ? "이 계좌는 해당 시각에 누락 상태입니다."
-    : [`기준 ${utc(data.as_of)} UTC`, data.completeness === "partial" ? "부분 값" : "",
-      `% NAV 분모 ${d.nav_ratios_defined ? money(d.nav, rate) : "미확정"}`, `구성비 분모 리스크 Gross ${money(d.gross, rate)}`,
-      "현금성 자산 제외", `실배율 ${lev}`,
-      data.coverage && data.coverage.unvalued_positions ? `미평가 ${data.coverage.unvalued_positions}건 제외` : ""]
-      .filter(Boolean).join(" · ");
-  const parts = [el("p", { class: "muted" }, note), table];
-  if ((data.derivatives || []).length) {
-    const fmt = (v, suffix = "") => (v === null || v === undefined ? "산출 불가" : `${Number(v).toFixed(2)}${suffix}`);
-    const dt = el("table", {}, el("tr", {}, ...["포지션", "종류", "방향", "명목", "설정 레버리지", "배정 증거금",
-      "개시증거금 요구액", "마진 방식", "포지션 실배율", "미실현손익"].map((h) => el("th", {}, h))));
-    for (const d of data.derivatives) {
-      dt.append(el("tr", {}, el("td", {}, d.position), el("td", {}, d.type || "—"),
-        el("td", {}, d.side === "long" ? "매수" : d.side === "short" ? "매도" : "미평가"),
-        el("td", {}, d.notional_krw === null ? "미평가" : money(d.notional_krw, rate)),
-        el("td", {}, d.configured_leverage ? `${d.configured_leverage}배` : "—"),
-        el("td", {}, d.margin === null ? "—" : `${d.margin} ${d.margin_currency || ""}`),
-        el("td", {}, d.initial_margin_requirement ? `${d.initial_margin_requirement} ${d.margin_currency || ""}` : "—"),
-        el("td", {}, d.margin_mode === "isolated" ? "격리" : d.margin_mode === "cross" ? "교차" : "—"),
-        el("td", {}, fmt(d.position_leverage, "배")), el("td", {}, d.upnl === null ? "—" : `${d.upnl} ${d.margin_currency || ""}`.trim())));
-    }
-    parts.push(el("h3", {}, "선물·파생 포지션"), dt);
-  }
-  $("exposure-table").replaceChildren(...parts);
+  $("exposure-facts").replaceChildren(...(data.status === "missing" ? [flag("이 계좌는 해당 시각에 누락 상태입니다.")] : [
+    fact("기준", `${utc(data.as_of)} UTC`), ...(data.completeness === "partial" ? [fact("상태", flag("부분 값"))] : []),
+    fact("NAV (비율 분모)", d.nav_ratios_defined ? money(d.nav, rate, 0) : flag("미확정")),
+    fact("리스크 Gross (구성비 분모)", `${money(d.gross, rate, 0)}, 현금성 자산 제외`),
+    fact("실배율", [known(data.effective_leverage) ? `${Number(data.effective_leverage).toFixed(2)}배` : "산출 불가",
+      known(data.effective_leverage) && !data.effective_leverage_complete ? " (근사·부분)" : ""].join("")),
+    ...(data.coverage && data.coverage.unvalued_positions ? [fact("미평가", flag(`${data.coverage.unvalued_positions}건 제외`))] : [])]));
+  $("exposure-table").replaceChildren(el("div", { class: "table-wrap" }, table));
+  const fmt = (v, suffix = "") => (known(v) ? `${Number(v).toFixed(2)}${suffix}` : "산출 불가");
+  $("exposure-derivatives").replaceChildren(...((data.derivatives || []).length ? [el("h3", {}, "선물·파생 포지션"),
+    sheet(["포지션", "종류", "방향", "명목", "설정 레버리지", "배정 증거금", "개시증거금 요구액", "마진 방식", "포지션 실배율", "미실현손익"],
+      data.derivatives.map((d) => [d.position, d.type || "—", d.side === "long" ? "매수" : d.side === "short" ? "매도" : "미평가",
+        d.notional_krw === null ? "미평가" : money(d.notional_krw, rate), d.configured_leverage ? `${d.configured_leverage}배` : "—",
+        d.margin === null ? "—" : `${grouped(d.margin)} ${d.margin_currency || ""}`,
+        d.initial_margin_requirement ? `${grouped(d.initial_margin_requirement)} ${d.margin_currency || ""}` : "—",
+        d.margin_mode === "isolated" ? "격리" : d.margin_mode === "cross" ? "교차" : "—", fmt(d.position_leverage, "배"),
+        d.upnl === null ? "—" : `${grouped(d.upnl)} ${d.margin_currency || ""}`.trim()]), [1, 2])] : []));
   await drawPeriod();
 }
 
 async function accounts() {
   const data = await loadAccountOptions();
-  const list = el("table", {}, el("tr", {}, el("th", {}, "계좌"), el("th", {}, "상태"), el("th", {}, "NAV 품질"),
-    el("th", {}, "마지막 성공"), el("th", {}, "마지막 시도")));
-  for (const a of data.accounts) {
+  $("account-list").replaceChildren(sheet(["계좌", "상태", "NAV 품질", "마지막 성공 (UTC)", "마지막 시도"], data.accounts.map((a) => {
     const s = a.state || {};
-    list.append(el("tr", {},
-      el("td", {}, el("button", { class: "link", type: "button", onclick: () => { state.account = a; positions(); } },
-        `${a.label} (${a.provider})`)),
-      el("td", {}, badge(s.status || "missing")), el("td", {}, badge(s.nav_quality)), el("td", {}, a.last_success || "—"),
-      el("td", {}, a.last_attempt ? `${a.last_attempt.status} ${a.last_attempt.error_code || ""}` : "—")));
-  }
-  $("account-list").replaceChildren(list);
+    return [[el("button", { class: "link", type: "button", onclick: () => { state.account = a; positions(); } }, a.label), el("span", { class: "parent" }, a.provider)],
+      badge(s.status || "missing"), badge(s.nav_quality), utc(a.last_success), a.last_attempt ? `${a.last_attempt.status} ${a.last_attempt.error_code || ""}` : "—"];
+  }), [1, 2]));
   if (state.account) await positions();
   await etf();
 }
@@ -377,15 +401,11 @@ async function positions() {
   try {
     const data = await api(`/v1/accounts/${account.account_id}/positions`);
     if (seq !== state.seq || state.account !== account) return;
-    const table = el("table", {}, el("tr", {}, el("th", {}, "종목"), el("th", {}, "수량"), el("th", {}, "가격"),
-      el("th", {}, "평가액")));
-    for (const p of data.positions) {
-      table.append(el("tr", {}, el("td", {}, `${p.symbol} (${p.venue})`), el("td", {}, p.quantity),
-        el("td", {}, `${p.price ?? "—"} ${p.currency ?? ""}`), el("td", {}, p.market_value ?? "—")));
-    }
-    const cash = Object.entries(data.cash).map(([c, v]) => `${c} ${v}`).join(", ") || "없음";
-    $("positions").replaceChildren(el("h3", {}, account.label), el("p", { class: "muted" },
-      `포지션 기준 ${data.positions_as_of} · NAV ${data.nav_quality} · 현금 ${cash} (${data.cash_quality})`), table);
+    const cash = Object.entries(data.cash).map(([c, v]) => `${c} ${grouped(v)}`).join(", ") || "없음";
+    $("positions").replaceChildren(el("h3", {}, `${account.label} 보유 종목`), el("dl", { class: "facts inline" },
+      fact("포지션 기준", `${utc(data.positions_as_of)} UTC`), fact("NAV", badge(data.nav_quality)), fact("현금", cash), fact("현금 품질", badge(data.cash_quality))),
+    sheet(["종목", "수량", "가격", "평가액", "통화"], data.positions.map((p) => [[p.symbol, el("span", { class: "parent" }, p.venue)], grouped(p.quantity),
+      grouped(p.price), grouped(p.market_value), p.currency ?? "—"])));
   } catch (error) {
     if (!(error instanceof AuthError) && !(error instanceof Superseded) && seq === state.seq) {
       $("positions").replaceChildren(el("h3", {}, account.label), errorBox(error));
@@ -397,19 +417,13 @@ async function etf() {
   const [data, events] = await Promise.all([api("/v1/etfs"), api("/v1/rebalance-events")]);
   state.events = events.events;
   if (!data.etfs.length) {
-    $("etf-list").replaceChildren(el("p", {}, "등록된 ETF 구성 데이터가 없습니다. 상품 정보로도 자산군을 확인할 수 없는 ETF는 데이터 부족으로 표시됩니다."));
+    $("etf-list").replaceChildren(el("p", { class: "note" }, "등록된 ETF 구성 데이터가 없습니다. 상품 정보로도 자산군을 확인할 수 없는 ETF는 데이터 부족으로 표시됩니다."));
     $("holdings").replaceChildren();
     return;
   }
-  const list = el("table", {}, el("tr", {}, el("th", {}, "ETF"), el("th", {}, "출처"), el("th", {}, "레버리지"),
-    el("th", {}, "리밸런싱 규칙")));
-  for (const e of data.etfs) {
-    list.append(el("tr", {},
-      el("td", {}, el("button", { class: "link", type: "button", onclick: () => { state.etf = e; state.etfOffset = 0; holdings(); } },
-        e.symbol)),
-      el("td", {}, e.source_kind || "—"), el("td", {}, e.leverage || "—"), el("td", {}, e.rebalance_rule || "—")));
-  }
-  $("etf-list").replaceChildren(list);
+  $("etf-list").replaceChildren(sheet(["ETF", "출처", "레버리지", "리밸런싱 규칙"], data.etfs.map((e) => [
+    el("button", { class: "link", type: "button", onclick: () => { state.etf = e; state.etfOffset = 0; holdings(); } }, e.symbol),
+    e.source_kind || "—", e.leverage || "—", e.rebalance_rule || "—"]), [1, 3]));
   if (state.etf) await holdings();
 }
 
@@ -421,12 +435,8 @@ async function holdings() {
     const data = await api(`/v1/etfs/${e.instrument_id}/holdings?limit=500&offset=${offset}`);
     if (seq !== state.etfSeq || state.etf !== e || state.etfOffset !== offset) return;
     const v = data.version;
-    const table = el("table", {}, el("tr", {}, el("th", {}, "구성"), el("th", {}, "종류"), el("th", {}, "비중"),
-      el("th", {}, "수량")));
-    for (const h of data.holdings) {
-      table.append(el("tr", {}, el("td", {}, h.raw_name || h.component_key), el("td", {}, h.kind),
-        el("td", {}, h.weight ?? "—"), el("td", {}, h.quantity ?? "—")));
-    }
+    const table = sheet(["구성", "종류", "비중", "수량"], data.holdings.map((h) => [h.raw_name || h.component_key, h.kind, h.weight ?? "—",
+      grouped(h.quantity)]), [1]);
     const pager = el("div", { class: "filters" },
       el("button", { type: "button", onclick: () => { state.etfOffset = Math.max(0, state.etfOffset - 500); holdings(); } }, "이전"),
       el("span", { class: "muted" }, `${state.etfOffset + 1}–${state.etfOffset + data.holdings.length}`),
@@ -439,8 +449,8 @@ async function holdings() {
         : "관측 없음";
       return el("li", {}, `${ev.kind} · 예정(추정) ${ev.scheduled_at_estimate ?? "—"} · ${status}`);
     }));
-    $("holdings").replaceChildren(el("h3", {}, e.symbol), el("p", { class: "muted" },
-      `${v.source_kind} · 기준일 ${v.as_of_date} · 적용 ${v.effective_at} (${v.effective_basis}) · 공개 ${v.published_at ?? "—"}`
+    $("holdings").replaceChildren(el("h3", {}, e.symbol), el("p", { class: "note" },
+      `${v.source_kind} · 기준일 ${v.as_of_date} · 적용 ${utc(v.effective_at)} UTC (${v.effective_basis}) · 공개 ${v.published_at ?? "—"}`
       + ` · 확보 ${v.retrieved_at} · 커버리지 ${v.coverage ?? "—"} · 레버리지 ${e.leverage ?? "없음"}`),
     el("h4", {}, "리밸런싱"), related.length ? eventList : el("p", { class: "muted" }, "추적 중인 이벤트 없음"), table, pager);
   } catch (error) {
@@ -450,169 +460,31 @@ async function holdings() {
   }
 }
 
-const MINUTES = { "1m": 1, "5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440, "1w": 10080 };
-const MAX_BARS = 1500;
-const MIN_SLOT_PX = 6;
-const utc = (s) => (s ? `${s.slice(0, 10)} ${s.slice(11, 16)}` : "—");
-
-function candleWindow(c, data) {
-  const span = Date.parse(data.to) - Date.parse(data.from);
-  const bar = data.bars.length ? Date.parse(data.bars[0].end) - Date.parse(data.bars[0].start) : span;
-  const plot = c.getWidth() * 0.86;
-  const visible = Math.min(span, Math.floor(plot / MIN_SLOT_PX) * bar);
-  return { bar, visible, span, width: (b0, b1) => Math.min(24, Math.max(3, Math.floor(plot * (bar / (b1 - b0)) * 0.7))) };
-}
-
-const windowText = (a, b) => `화면 표시 ${utc(new Date(a).toISOString())} ~ ${utc(new Date(b).toISOString())} UTC`;
-let historyZoom = null;
-const selectionKey = () => `${$("range").value}|${$("interval").value}|${state.currency}`;
-
-function currentWindow() {
-  const z = chart("history-chart")?.getOption().dataZoom?.[0];
-  return z ? windowText(z.startValue, z.endValue) : "";
-}
-
-function drawCandles(id, data, key, gaps = []) {
-  const c = chart(id);
-  if (!c) return null;
-  const currency = state.currency;
-  const usd = currency === "USD";
-  const rate = usd ? "1" : null;
-  const bars = data.bars.map((b) => (usd ? (b.usd ? { ...b, ...b.usd } : null) : b)).filter((b) => b);
-  const value = (v) => convert(v, rate);
-  const from = Date.parse(data.from);
-  const to = Date.parse(data.to);
-  const ohlc = bars.map((b) => {
-    const mid = (Math.max(from, Date.parse(b.start)) + Math.min(to, Date.parse(b.end))) / 2;
-    const item = { value: [mid, value(b.open), value(b.close), value(b.low), value(b.high)] };
-    if (!b.closed) item.itemStyle = { opacity: 0.5, borderType: "dashed" };
-    return item;
-  });
-  const w = candleWindow(c, data);
-  const zoomed = w.visible < w.span;
-  const anchor = bars.length ? Math.min(to, Date.parse(bars[bars.length - 1].end)) : to;
-  let zs = Math.max(from, anchor - w.visible);
-  let ze = Math.min(to, zs + w.visible);
-  if (zoomed && historyZoom) ({ start: zs, end: ze } = historyZoom);
-  const zoom = zoomed ? [{ type: "inside", startValue: zs, endValue: ze },
-    { type: "slider", startValue: zs, endValue: ze, height: 16, bottom: 4, labelFormatter: () => "" }] : [];
-  c.setOption({
-    backgroundColor: "transparent", useUTC: true, animation: false, grid: { left: 8, right: 8, top: 12, bottom: zoomed ? 40 : 8, containLabel: true },
-    tooltip: {
-      trigger: "axis", axisPointer: { type: "cross" },
-      formatter: (items) => {
-        const b = bars[items[0].dataIndex];
-        return [`${utc(b.start)} ~ ${utc(b.end)} UTC${b.closed ? "" : " (진행 중)"}`, `시가 ${money(b.open, rate, currency)}`,
-          `고가 ${money(b.high, rate, currency)}`, `저가 ${money(b.low, rate, currency)}`, `종가 ${money(b.close, rate, currency)}`,
-          `관측 ${b.samples}회 (${utc(b.first_at)} ~ ${utc(b.last_at)} UTC) · 품질 ${b.quality}`].join("<br>");
-      },
-    },
-    dataZoom: zoom,
-    xAxis: { type: "time", min: data.from, max: data.to },
-    yAxis: { type: "value", scale: true, position: "right", splitLine: { lineStyle: { color: "#1f2a3c" } },
-      axisLabel: { formatter: (v) => v.toLocaleString("ko-KR", { notation: "compact", maximumFractionDigits: 3 }) } },
-    series: [{ name: "NAV", type: "candlestick", large: false, barWidth: w.width(zs, ze),
-      encode: { x: 0, y: [1, 2, 3, 4] }, data: ohlc,
-      markArea: { silent: true, itemStyle: { color: "rgba(239,68,68,0.15)" },
-        data: gaps.map((g) => [{ xAxis: Date.parse(g.from_minute) }, { xAxis: Date.parse(g.to_minute) + 60000 }]) },
-      itemStyle: { color: "#e5484d", color0: "#3b82f6", borderColor: "#e5484d", borderColor0: "#3b82f6" } }],
-  }, true);
-  c.off("datazoom");
-  c.on("datazoom", () => {
-    const z = c.getOption().dataZoom[0];
-    if (!z || key !== selectionKey()) return;
-    historyZoom = { key, start: z.startValue, end: z.endValue };
-    c.setOption({ series: [{ barWidth: w.width(z.startValue, z.endValue) }] });
-    const label = $("history-window");
-    if (label) label.textContent = windowText(z.startValue, z.endValue);
-  });
-  return { shown: bars.length, open: bars.filter((b) => !b.closed).length, zoomed, currency };
-}
-
-let historyRequest = 0;
-let cashFlow = null;
-
-function cashFlowLine(key, start, end) {
-  if (!cashFlow || cashFlow.key !== key || cashFlow.failed) {
-    const entry = cashFlow = { key, text: null, failed: false };
-    const since = new Date(Math.max(start.getTime(), end.getTime() - 365 * 86400000));
-    api(`/v1/portfolio/history?from=${since.toISOString()}&to=${end.toISOString()}&resolution=1d`, false).then((hist) => {
-      entry.text = hist.cash_flows_complete ? "현금흐름 조정 수익률/MDD를 계산할 수 있습니다."
-        : `현금흐름 조정 수익률/MDD 미표시: ${hist.metrics_reason}`;
-    }, (error) => {
-      entry.failed = true;
-      entry.text = error instanceof AuthError ? "" : "현금흐름 지표를 불러오지 못했습니다.";
-    }).then(() => {
-      const line = $("history-metrics");
-      if (cashFlow === entry && line) line.textContent = entry.text;
-    });
-  }
-  return el("p", { class: "muted", id: "history-metrics" }, cashFlow.text ?? "현금흐름 조정 수익률/MDD 확인 중");
-}
-
-async function history() {
-  const request = ++historyRequest;
-  const days = Number($("range").value);
-  const interval = $("interval").value;
-  const key = selectionKey();
-  if (historyZoom && historyZoom.key !== key) historyZoom = null;
-  const end = new Date();
-  const start = new Date(end.getTime() - days * 86400000);
-  const expected = MINUTES[interval] ? Math.ceil(days * 1440 / MINUTES[interval]) : 0;
-  if (expected > MAX_BARS) {
-    chart("history-chart")?.clear();
-    $("history-notes").replaceChildren(el("p", { class: "error" },
-      `${$("range").selectedOptions[0].text} 기간의 ${$("interval").selectedOptions[0].text} 봉은 약 ${expected.toLocaleString("ko-KR")}개로 `
-      + `표시 한도 ${MAX_BARS.toLocaleString("ko-KR")}개를 넘습니다. 더 긴 봉 단위나 더 짧은 기간을 선택하세요.`));
-    return;
-  }
-  const data = await api(`/v1/portfolio/ohlc?from=${start.toISOString()}&to=${end.toISOString()}&interval=${interval}`);
-  if (request !== historyRequest) return;
-  const drawn = drawCandles("history-chart", data, key, data.gaps);
-  const open = drawn ? drawn.open : 0;
-  const noRate = drawn && drawn.currency === "USD"
-    ? data.bars.reduce((n, b) => n + b.samples - (b.usd ? b.usd.samples : 0), 0) : 0;
-  const notes = [`${utc(data.from)} ~ ${utc(data.to)} UTC · 봉 ${drawn ? drawn.shown : 0}개`
-    + (open ? ` (진행 중 ${open}개, 점선)` : "")];
-  if (!data.earliest) notes.push("기록된 NAV가 없습니다");
-  else if (Date.parse(data.earliest) > Date.parse(data.from)) notes.push(`기록은 ${utc(data.earliest)} UTC부터 있어 선택 기간 중 일부만 표시`);
-  const compacted = data.compacted_minutes_omitted || 0;
-  const partial = data.excluded_minutes - compacted;
-  if (partial > 0) notes.push(`계좌 누락 등으로 전체 NAV를 확인할 수 없는 ${partial.toLocaleString("ko-KR")}분 제외`);
-  if (data.gaps.length) {
-    const listed = data.gaps.slice(0, 10).map((g) => `${utc(g.from_minute)} ~ ${utc(g.to_minute)}`).join(", ");
-    notes.push(`수집 공백 ${data.gaps.length}구간 (빨간 음영, UTC): ${listed}${data.gaps.length > 10 ? ` 외 ${data.gaps.length - 10}구간` : ""}`);
-  }
-  if (noRate) notes.push(`환율이 없는 ${noRate.toLocaleString("ko-KR")}분은 USD 봉에서 제외`);
-  if (compacted) notes.push(`5분으로 압축된 기록 ${compacted.toLocaleString("ko-KR")}분은 1분 봉이나 기간 경계에서 제외`);
-  $("history-notes").replaceChildren(el("p", { class: "muted" }, notes.join(" · ")),
-    drawn && drawn.zoomed ? el("p", { class: "muted" }, el("span", { id: "history-window" }, currentWindow()),
-      " — 봉이 많아 일부 구간만 표시, 아래 슬라이더나 드래그로 전체 기간 이동") : "",
-    cashFlowLine(key, start, end));
-}
-
 const views = { overview, exposure, accounts, risk };
 
-async function refresh(poll = false) {
-  if (!state.authenticated || (poll === true && state.inflight)) return;
+async function refresh({ poll = false, replay = false } = {}) {
+  if (!state.authenticated || (poll && state.inflight)) return;
   const generation = ++state.generation;
-  historyRequest += 1;
+  const { view } = state;
   state.inflight = true;
+  state.replay = replay;
   try {
     state.latest = await api("/v1/portfolio/latest");
-    await views[state.view]();
-    if (generation === state.generation) banners(false);
+    await views[view]();
+    if (generation !== state.generation) return;
+    if (!replay) state.fetchedAt[view] = Date.now();
+    banners(false);
   } catch (error) {
     if (generation === state.generation && !(error instanceof AuthError) && !(error instanceof Superseded)
       && error.name !== "AbortError") banners(true);
   } finally {
-    if (generation === state.generation) state.inflight = false;
+    if (generation === state.generation) state.inflight = state.replay = false;
   }
 }
 
 function schedule() {
   clearInterval(state.timer);
-  state.timer = state.authenticated && document.visibilityState === "visible" ? setInterval(() => refresh(true), 10000) : null;
+  state.timer = state.authenticated && document.visibilityState === "visible" ? setInterval(() => refresh({ poll: true }), POLL_MS) : null;
 }
 
 function clearData() {
@@ -626,14 +498,19 @@ function clearData() {
   state.riskPast = null;
   state.etfSeq += 1;
   state.events = [];
+  state.served.clear();
+  state.fetchedAt = {};
+  state.riskSummary = null;
   cashFlow = null;
+  clearHistory();
   state.seq += 1;
   for (const id of ["account", "risk-account"]) $(id).replaceChildren(el("option", { value: "*" }, "전체 계좌"));
   for (const c of Object.values(state.charts)) c.dispose();
   state.charts = {};
-  for (const id of ["overview-cards", "overview-meta", "exposure-table", "exposure-path", "account-list", "positions",
-    "etf-list", "holdings", "history-notes", "overview-industries", "overview-currencies", "as-of", "banners",
-    "exposure-period-title", "risk-note", "risk-cards", "risk-matrix", "risk-methods", "risk-table", "risk-detail-title", "risk-detail-note", "risk-securities"]) {
+  for (const id of ["nav-total", "metrics", "metrics-more", "risk-summary", "overview-detail-body", "overview-meta", "history-readout", "history-status",
+    "history-notes", "overview-industries", "overview-currencies", "currency-note", "as-of", "banners", "exposure-facts", "exposure-table", "exposure-path",
+    "exposure-derivatives", "exposure-period-title", "account-list", "positions", "etf-list", "holdings", "risk-note", "risk-cards", "risk-matrix",
+    "risk-methods", "risk-table", "risk-detail-title", "risk-detail-note", "risk-securities"]) {
     $(id).replaceChildren();
   }
   $("exposure-period").hidden = true;
@@ -735,34 +612,58 @@ $("logout").addEventListener("click", () => {
   state.logout = timedFetch("/v1/logout", { method: "POST", credentials: "same-origin" }, 5000, null, false)
     .catch(() => {}).finally(() => { state.logout = null; });
 });
-function show(view) {
+async function show(view) {
   state.view = view;
   for (const b of document.querySelectorAll("nav button")) b.classList.toggle("active", b.dataset.view === view);
   for (const section of document.querySelectorAll(".view")) section.hidden = section.id !== view;
-  refresh();
+  window.scrollTo(0, 0);
+  if (state.fetchedAt[view]) await refresh({ replay: true });
+  if (state.view === view && Date.now() - (state.fetchedAt[view] || 0) >= POLL_MS) await refresh();
 }
+
+function restyle() {
+  for (const c of Object.values(state.charts)) c.dispose();
+  state.charts = {};
+  refresh({ replay: true });
+}
+
+$("home").addEventListener("click", () => show("overview"));
 $("to-exposure").addEventListener("click", () => show("exposure"));
 for (const button of document.querySelectorAll("nav button")) button.addEventListener("click", () => show(button.dataset.view));
 $("level").addEventListener("change", () => { state.period = null; state.parentClass = null; refresh(); });
 $("account").addEventListener("change", () => { state.period = null; refresh(); });
 $("risk-group").addEventListener("change", () => { state.benchmark = null; refresh(); });
 for (const id of ["measure", "at", "risk-horizon", "risk-account"]) $(id).addEventListener("change", () => refresh());
-function selectionChanged() {
-  state.currency = $("currency").value;
-  historyZoom = null;
-  cashFlow = null;
-  refresh();
-}
-for (const id of ["range", "interval", "currency"]) $(id).addEventListener("change", selectionChanged);
+choose("range", "1");
+choose("currency", state.currency);
+$("currency").addEventListener("click", ({ target }) => {
+  if (!target.value || target.value === state.currency) return;
+  state.currency = target.value;
+  choose("currency", target.value);
+  savePref("currency", target.value);
+  refresh({ replay: true });
+});
+$("range").addEventListener("click", ({ target }) => {
+  if (!target.value) return;
+  choose("range", target.value);
+  refresh({ replay: true });
+});
+$("interval").addEventListener("change", () => refresh({ replay: true }));
+$("theme").addEventListener("click", () => {
+  const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  savePref("theme", theme);
+  applyTheme(theme);
+  restyle();
+});
+$("history-latest").addEventListener("click", latestCandle);
+$("history-scale").addEventListener("click", () => {
+  past.series.priceScale().applyOptions({ autoScale: true });
+  scaleState();
+});
 document.addEventListener("visibilitychange", () => { schedule(); if (document.visibilityState === "visible") refresh(); });
 window.addEventListener("online", online);
 window.addEventListener("offline", () => banners(true));
-let resizeTimer = null;
-window.addEventListener("resize", () => {
-  Object.values(state.charts).forEach((c) => c.resize());
-  clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(refresh, 300);
-});
+window.addEventListener("resize", () => Object.values(state.charts).forEach((c) => c.resize()));
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
 state.controller = new AbortController();
 boot();
