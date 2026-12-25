@@ -9,7 +9,7 @@ from decimal import Decimal
 from math import fsum
 
 from portfolio_monitor.models import InstrumentKey, dumps, iso, parse_iso
-from portfolio_monitor.exposure.valuation import DERIVATIVES
+from portfolio_monitor.exposure.valuation import DERIVATIVES, PROVIDER_REL_TOLERANCE
 from portfolio_monitor.risk.estimate import Benchmark, usd_returns, volatility
 from portfolio_monitor.risk.updater import eligible
 from portfolio_monitor.storage.db import write_tx
@@ -230,30 +230,63 @@ def components(accounts: dict[str, dict], account: str, estimates: Estimates, mi
     return list(merged.values())
 
 
-def summarize(rows: list[dict], payload: dict | None, modeled: float | None = None) -> dict:
+def unattributed(accounts: dict[str, dict], account: str) -> tuple[Decimal, bool]:
+    total, material = ZERO, False
+    for name, payload in accounts.items():
+        if name == "*" or account not in ("*", name) or payload.get("nav") is None:
+            continue
+        values = [e.value for e in entries({name: payload}, name) if not e.contract]
+        if None in values:
+            material = True
+            continue
+        nav = Decimal(payload["nav"])
+        gap = nav - sum(values, ZERO)
+        total += gap
+        material |= abs(gap) > abs(nav) * PROVIDER_REL_TOLERANCE
+    return total, material
+
+
+def undetermined(parts: list[tuple], nav: Decimal | None, material: bool) -> bool:
+    edge = abs(nav or ZERO) * PROVIDER_REL_TOLERANCE
+    net, left = {}, ZERO
+    for key, value, known, varies in parts:
+        if value is None:
+            material = True
+        elif not known:
+            left += abs(value)
+        elif varies:
+            net[key] = net.get(key, ZERO) + value
+    return (material or left > edge) and all(abs(v) <= edge for v in net.values())
+
+
+def summarize(rows: list[dict], accounts: dict[str, dict], account: str, modeled: float | None = None) -> dict:
+    payload = accounts[account]
     supported = [r for r in rows if r["supported"]]
     counted = [r for r in supported if r["exposure"] is not None]
     risky = [r for r in counted if "benchmarks" in r]
-    left_out = any(r["exposure"] is None and r["value"] != 0 for r in supported)
-    if left_out and not any(r["value"] for r in risky):
+    nav = Decimal(payload["nav"]) if payload.get("nav") is not None else None
+    material = unattributed(accounts, account)[1]
+    unknown = undetermined([((r["kind"], r["venue"], r["symbol"], r["contract"]), r["value"], r["exposure"] is not None,
+                             "benchmarks" in r) for r in rows], nav, material)
+    if unknown:
         counted = []
     capital = sum((abs(r["value"]) for r in counted if not r["contract"]), ZERO)
     gross = sum((abs(r["value"]) for r in supported if r["value"] is not None), ZERO)
     covered = sum((abs(r["value"]) for r in counted), ZERO)
-    exposure = sum((r["exposure"] for r in counted), ZERO) if counted or not supported else None
-    nav = Decimal(payload["nav"]) if payload and payload.get("nav") is not None else None
+    exposure = sum((r["exposure"] for r in counted), ZERO) if counted or not (supported or unknown) else None
     defined = nav is not None and nav > 0 and payload["status"] == "ok"
-    reasons = {r["reason"] for r in supported if r["exposure"] is None}
+    reasons = {r["reason"] for r in rows if r["exposure"] is None}
     beta = exposure / nav if defined and exposure is not None else None
     sigma = risky[0]["benchmark_volatility"] if len({r["benchmarks"] for r in risky}) == 1 else None
     fitted = abs(float(beta)) * sigma if beta is not None and sigma is not None else None
-    return {"reason": reasons.pop() if exposure is None and len(reasons) == 1 else None, "exposure": exposure,
-            "beta": beta, "r2": min(1.0, (fitted / modeled) ** 2) if fitted is not None and modeled else None,
+    return {"reason": None if exposure is not None else reasons.pop() if len(reasons) == 1 else "no_estimate",
+            "exposure": exposure, "beta": beta, "r2": min(1.0, (fitted / modeled) ** 2) if fitted is not None and modeled else None,
             "benchmark_volatility_pct": None if sigma is None else sigma * 100,
             "volatility_exposure_pct": None if fitted is None else fitted * 100,
             "supported": len(supported), "estimated": len(counted), "supported_value": gross, "covered_value": covered,
             "coverage_pct": covered / gross * 100 if gross else None,
-            "nav_coverage_pct": capital / nav * 100 if defined else None, "complete": len(counted) == len(supported)}
+            "nav_coverage_pct": capital / nav * 100 if defined else None,
+            "complete": not material and all(r["exposure"] is not None for r in rows)}
 
 
 def excluded(rows: list[dict]) -> dict[str, dict]:

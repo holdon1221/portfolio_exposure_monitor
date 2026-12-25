@@ -6,7 +6,7 @@ const RISK_REASON_KO = {
   benchmark_missing: "벤치마크 자료 누락", no_variation: "변동 없음", unvalued: "평가액 없음", derivative: "파생상품 제외",
   crypto: "암호화폐 제외", fx: "외환 제외", unsupported_instrument: "지원하지 않는 상품", missing_usd_rate: "USDT 달러 환산 자료 누락",
   unsupported_contract: "지원하지 않는 파생 계약", inverse_contract: "인버스(코인 결제) 계약 미지원", missing_contract_spec: "계약 명세 없음",
-  notional_mismatch: "계약 명목금액 불일치", unsupported_currency: "지원하지 않는 통화",
+  notional_mismatch: "계약 명목금액 불일치", unsupported_currency: "지원하지 않는 통화", no_estimate: "추정된 위험 자산 없음",
 };
 const RISK_CONVENTION_KO = {
   us_close_split_adjusted: "미국 정규장 종가 · 가격수익률(분할·큰 분배 조정, 일반 배당 제외)",
