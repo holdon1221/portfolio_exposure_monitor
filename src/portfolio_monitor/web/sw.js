@@ -1,15 +1,19 @@
 const PREFIX = "pem-static-";
-const CACHE = `${PREFIX}v6`;
-const ASSETS = ["/", "/index.html", "/labels.js", "/risk.js", "/app.js", "/app.css", "/manifest.webmanifest", "/icon.svg",
-  "/vendor/echarts.min.js"];
+const CACHE = `${PREFIX}v7`;
+const ASSETS = ["/", "/index.html", "/prefs.js", "/labels.js", "/history.js", "/risk.js", "/app.js", "/app.css", "/manifest.webmanifest", "/icon.svg",
+  "/vendor/echarts.min.js", "/vendor/lightweight-charts.min.js"];
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(ASSETS)).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(ASSETS.map((path) => new Request(path, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith(PREFIX) && k !== CACHE).map((k) => caches.delete(k))))
-    .then(() => self.clients.claim()));
+  event.waitUntil((async () => {
+    const old = (await caches.keys()).filter((k) => k.startsWith(PREFIX) && k !== CACHE);
+    await Promise.all(old.map((k) => caches.delete(k)));
+    await self.clients.claim();
+    if (old.length) for (const page of await self.clients.matchAll({ type: "window" })) page.navigate(page.url).catch(() => {});
+  })());
 });
 
 self.addEventListener("fetch", (event) => {
@@ -20,7 +24,7 @@ self.addEventListener("fetch", (event) => {
   if (url.search || !ASSETS.includes(url.pathname)) {
     return;
   }
-  event.respondWith(fetch(event.request).then((response) => {
+  event.respondWith(fetch(event.request.url, { cache: "no-cache", credentials: "same-origin" }).then((response) => {
     if (response.ok) {
       const copy = response.clone();
       event.waitUntil(caches.open(CACHE).then((cache) => cache.put(event.request, copy)));

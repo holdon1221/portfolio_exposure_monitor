@@ -6,7 +6,7 @@ from decimal import Decimal
 from portfolio_monitor.models import iso, parse_iso
 from portfolio_monitor.storage.db import write_tx
 
-INTERVALS = {"1m": 1, "5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440, "1w": 10080, "1M": None, "1y": None}
+INTERVALS = {"1m": 1, "3m": 3, "5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440, "1w": 10080, "1M": None, "1y": None}
 HISTORY_QUALITY = ("exact", "proxy", "stale")
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 HISTORY_RETENTION = timedelta(days=90)

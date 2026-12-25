@@ -24,9 +24,12 @@ def client(tmp_path):
 
 def test_static_files_served_with_security_headers(client):
     for path, kind in (("/", "text/html"), ("/app.js", "javascript"), ("/sw.js", "javascript"),
-                       ("/manifest.webmanifest", ""), ("/vendor/echarts.min.js", "javascript")):
+                       ("/manifest.webmanifest", ""), ("/vendor/echarts.min.js", "javascript"),
+                       ("/vendor/lightweight-charts.min.js", "javascript"), ("/prefs.js", "javascript"),
+                       ("/history.js", "javascript")):
         r = client.get(path)
         assert r.status_code == 200 and kind in r.headers["content-type"]
+        assert r.headers["cache-control"] == "no-cache" and r.headers["etag"]
         csp = r.headers["content-security-policy"]
         assert "script-src 'self'" in csp and "frame-ancestors 'none'" in csp and "unsafe-eval" not in csp
 
@@ -35,6 +38,20 @@ def test_html_has_no_inline_scripts_or_handlers():
     html = (WEB / "index.html").read_text()
     assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html)
     assert not re.search(r"\son[a-z]+=", html)
+    assert not re.search(r"https?://", "".join(re.findall(r'<(?:script|link|img)[^>]*(?:src|href)="([^"]*)"', html)))
+    css = (WEB / "app.css").read_text()
+    assert "http" not in css and "@import" not in css
+
+
+def test_scripts_load_in_order_and_are_all_cached():
+    html, sw = (WEB / "index.html").read_text(), (WEB / "sw.js").read_text()
+    scripts = re.findall(r'<script[^>]*src="([^"]+)"', html)
+    assert scripts[0] == "/prefs.js" and "<script src=\"/prefs.js\"></script>" in html.split("<body", 1)[0]
+    assert html.index("/prefs.js") < html.index("/app.css")
+    assets = set(re.findall(r'"([^"]+)"', re.search(r"const ASSETS = \[(.*?)\];", sw, re.S).group(1)))
+    assert {*scripts, "/", "/app.css", "/icon.svg"} <= assets
+    for asset in assets - {"/"}:
+        assert (WEB / asset[1:]).is_file()
 
 
 def test_manifest_is_valid():
@@ -51,10 +68,34 @@ def test_service_worker_never_caches_api():
 
 
 def test_app_uses_no_storage_or_innerhtml():
+    for name in ("app.js", "history.js", "risk.js", "labels.js"):
+        js = (WEB / name).read_text()
+        for forbidden in ("localStorage", "sessionStorage", "indexedDB", "innerHTML", "eval(", "new Function"):
+            assert forbidden not in js
     js = (WEB / "app.js").read_text()
-    for forbidden in ("localStorage", "sessionStorage", "indexedDB", "innerHTML", "eval(", "new Function"):
-        assert forbidden not in js
-    assert 'cache: "no-store"' in js and "setInterval(() => refresh(true), 10000)" in js
+    assert 'cache: "no-store"' in js and "setInterval(() => refresh({ poll: true }), POLL_MS)" in js
+    assert re.search(r"^const POLL_MS = 10_?000;", js, re.M)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_preferences_default_to_dollars_and_dark_and_keep_a_valid_choice():
+    script = """
+const nodes = { meta: {}, root: { dataset: {} } };
+globalThis.document = { documentElement: nodes.root, querySelector: () => nodes.meta };
+let saved = {};
+globalThis.localStorage = { getItem: (k) => saved[k] ?? null, setItem: (k, v) => { saved[k] = v; } };
+""" + (WEB / "prefs.js").read_text() + """
+const out = [nodes.root.dataset.theme, pref("currency")];
+savePref("currency", "KRW"); savePref("theme", "light"); applyTheme(pref("theme"));
+out.push(pref("currency"), nodes.root.dataset.theme, nodes.meta.content, Object.keys(saved).sort().join());
+saved["pem-currency"] = "EUR";
+out.push(pref("currency"));
+globalThis.localStorage = { getItem() { throw new Error("blocked"); }, setItem() { throw new Error("blocked"); } };
+savePref("theme", "light");
+out.push(pref("theme"));
+console.log(JSON.stringify(out));"""
+    out = subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)
+    assert json.loads(out.stdout) == ["dark", "USD", "KRW", "light", "#ffffff", "pem-currency,pem-theme", "USD", "dark"]
 
 
 def test_index_view_opens_grouped_and_keeps_the_exact_indices():
@@ -66,17 +107,22 @@ def test_index_view_opens_grouped_and_keeps_the_exact_indices():
 def test_vendor_license_present():
     assert "Apache License" in (WEB / "vendor/ECHARTS_LICENSE").read_text()
     assert "Apache" in (WEB / "vendor/ECHARTS_NOTICE").read_text()
+    assert "Apache License" in (WEB / "vendor/LIGHTWEIGHT_CHARTS_LICENSE").read_text()
+    assert "TradingView" in (WEB / "vendor/LIGHTWEIGHT_CHARTS_NOTICE").read_text()
+    library = (WEB / "vendor/lightweight-charts.min.js").read_bytes()
+    assert b"Lightweight Charts" in library[:300] and b"v5.4.0" in library[:300]
+    assert "https://www.tradingview.com/" in (WEB / "index.html").read_text()
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_scripts_parse():
-    for name in ("app.js", "risk.js", "sw.js", "labels.js"):
+    for name in ("app.js", "history.js", "prefs.js", "risk.js", "sw.js", "labels.js"):
         subprocess.run(["node", "--check", str(WEB / name)], check=True)
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_status_only_auth_responses_cancel_without_waiting():
-    script = (WEB / "app.js").read_text().split("async function api(", 1)[0] + """
+    script = "const pref = () => null;" + (WEB / "app.js").read_text().split("async function api(", 1)[0] + """
 let canceled = 0;
 globalThis.fetch = async (path) => path === "/data" ? Response.json({ value: 42 }) :
   new Response(new ReadableStream({
@@ -131,7 +177,7 @@ console.log(JSON.stringify(out));"""
 
 def test_cash_and_leverage_cards_flag_partial_values():
     js = (WEB / "app.js").read_text()
-    assert 'card("현금", amount(latest.cash_total), cashDetails(latest, amount, partialNote))' in js
+    assert re.search(r'metric\("현금성 자산", amount\(latest.cash_total, 0\),.*partial \? flag\("부분 값"\)', js)
     assert "effective_leverage_complete" in js
     assert '(latest.derivatives || []).some((d) => d.type === "SWAP")' in js
 

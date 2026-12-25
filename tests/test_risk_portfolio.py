@@ -23,7 +23,7 @@ from portfolio_monitor.risk.estimate import VERSION, returns, usd_returns
 from portfolio_monitor.risk.exposure import DOLLARS, Estimates, account_payload, contributions, entries, load_days, \
     modeled_volatility, record_day, summarize
 from portfolio_monitor.risk.history import BTC_USD, BTC_USDT, OkxCandles, load_series, series_rows, settled_day
-from portfolio_monitor.risk.portfolio import correlation, euler, portfolio_view
+from portfolio_monitor.risk.portfolio import correlation, euler, market_volatility, portfolio_view
 from portfolio_monitor.risk.updater import WON, eligible, price_keys
 from portfolio_monitor.risk.verify import check
 from portfolio_monitor.storage.db import connect, migrate
@@ -368,6 +368,9 @@ def test_portfolio_endpoint_reads_the_replica(world, monkeypatch):
     client.post("/v1/login", json={"password": "long enough password"})
     body = client.get("/v1/risk/portfolio", params={"horizon": "weekly"}).json()
     assert body["version"] == VERSION and body["portfolio"]["reason"] is None
+    market = body["market"]
+    assert market["id"] == "SP500" and market["reason"] is None
+    assert market["relative_volatility"] == pytest.approx(body["portfolio"]["volatility_pct"] / market["volatility_pct"])
     assert sum(r["risk_pct"] for r in body["portfolio"]["components"]) == pytest.approx(100)
     assert client.get("/v1/risk/portfolio", params={"horizon": "daily"}).status_code == 422
     assert client.get("/v1/risk/SP500", params={"horizon": "weekly"}).json()["securities"][0]["symbol"] == "LEV2"
@@ -567,3 +570,38 @@ def test_a_missing_part_of_nav_makes_the_beta_partial(world):
     world.run()
     beta, view = both(world, account_payload([(key("LEV2"), D(800))], D(1000), "ok"))
     assert beta["beta"] and not beta["complete"] and not view["coverage"]["complete"]
+
+
+def market_of(conn, accounts, horizon, account="*", at=NOW):
+    estimates = Estimates(conn, horizon, {e.key for e in entries(accounts, account)})
+    view = portfolio_view(accounts, account, estimates, at)
+    return view, market_volatility(view, accounts, account, estimates, at, "SP500")
+
+
+@pytest.mark.parametrize("horizon,count,per_year", [("weekly", 104, 52), ("monthly", 60, 12)])
+def test_relative_volatility_divides_two_volatilities_of_the_same_weeks(ledger, horizon, count, per_year):
+    a, b, spy = noise(1, count), noise(2, count), noise(3, count)
+    estimated(ledger, horizon, {"A": a, "B": b}, spy)
+    accounts = accounts_of(a=account_payload([(key("A"), D(700)), (key("B"), D(-300))], D(1000), "ok", [(DOLLARS, D(600))]))
+    view, market = market_of(ledger, accounts, horizon)
+    portfolio = statistics.stdev(0.7 * float(x) - 0.3 * float(y) for x, y in zip(a, b)) * math.sqrt(per_year)
+    benchmark = statistics.stdev(float(x) for x in spy) * math.sqrt(per_year)
+    assert market["volatility_pct"] == pytest.approx(benchmark * 100, rel=1e-6)
+    assert market["relative_volatility"] == pytest.approx(portfolio / benchmark, rel=1e-6) and market["reason"] is None
+    assert view["volatility_pct"] == pytest.approx(portfolio * 100, rel=1e-6)
+
+
+def test_relative_volatility_is_unavailable_with_a_reason_rather_than_zero(ledger):
+    estimated(ledger, "weekly", {"A": noise(1, 104)}, noise(3, 104))
+    broken = accounts_of(a=account_payload([(key("A"), D(700))], D(1000), "indeterminate", [(DOLLARS, D(300))]))
+    pending = accounts_of(a=account_payload([(key("Z"), D(700))], D(1000), "ok", [(DOLLARS, D(300))]))
+    for accounts in (broken, pending):
+        view, market = market_of(ledger, accounts, "weekly")
+        assert market == {"volatility_pct": None, "relative_volatility": None, "reason": view["reason"]} and view["reason"]
+    accounts = accounts_of(a=account_payload([(key("A"), D(700))], D(1000), "ok", [(DOLLARS, D(300))]))
+    estimates = Estimates(ledger, "weekly", {key("A")})
+    view = portfolio_view(accounts, "*", estimates, NOW)
+    assert market_volatility(view, accounts, "*", estimates, NOW, "UNKNOWN")["reason"] == "benchmark_missing"
+    cash = accounts_of(a=account_payload([], D(1000), "ok", [(DOLLARS, D(1000))]))
+    view, market = market_of(ledger, cash, "weekly")
+    assert view["volatility_pct"] == 0 and market["relative_volatility"] is None and market["reason"] == "benchmark_missing"

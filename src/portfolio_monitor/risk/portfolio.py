@@ -75,6 +75,18 @@ def portfolio_view(accounts: dict[str, dict], account: str, estimates: Estimates
                             "rows": correlation([c.returns for c in listed])}}
 
 
+def market_volatility(view: dict, accounts: dict[str, dict], account: str, estimates: Estimates, minute: datetime,
+                      benchmark: str) -> dict:
+    total = view["volatility_pct"]
+    if total is None:
+        return {"volatility_pct": None, "relative_volatility": None, "reason": view["reason"]}
+    found = [c.found for c in components(accounts, account, estimates, minute) if c.returns]
+    sigma = found[0]["volatility"].get(benchmark) if len({f["benchmarks"] for f in found}) == 1 else None
+    if not sigma:
+        return {"volatility_pct": None, "relative_volatility": None, "reason": "benchmark_missing"}
+    return {"volatility_pct": sigma * 100, "relative_volatility": total / (sigma * 100), "reason": None}
+
+
 def _coverage(found: list[Component]) -> dict:
     gross = sum((c.gross for c in found), ZERO)
     modeled = sum((c.gross for c in found if c.returns is not None), ZERO)
