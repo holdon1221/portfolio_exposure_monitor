@@ -93,7 +93,7 @@ Currency composition (통화별 자산 구성) uses the currency in which an ass
 
 ### 2.5 Unallocated differences
 
-The items of an account may not add up to its NAV, for example because an exchange product is not itemized. PEM compares the difference with a tolerance of ₩1,000 or 0.05% of account NAV, whichever is larger. If no provider total could be converted and the total had to be revalued, 0.5% applies.
+The items of an account may not add up to its NAV, for example because an exchange product is not itemized. PEM checks the difference for accounts whose provider reports a total equity. The tolerance is ₩1,000 or a share of account NAV, whichever is larger: 0.05% if every item has a provider-converted value, and 0.5% if PEM has to revalue items itself. The latter is the normal case for OKX accounts that hold coins or stablecoins. This check does not flag a gap within the tolerance.
 
 Beyond the tolerance, the difference is shown as unknown data and the account is indeterminate. The Risk tab lists the gap as 미배분 차이 and marks results partial when it exceeds 0.05% of an account's NAV.
 
@@ -439,7 +439,7 @@ Asset A has 60% of the capital but contributes 85% of the modelled volatility.
 |---|---|---|---|
 | USD cash | Yes | Excluded | Return 0 |
 | KRW cash | Yes | Excluded | USD/KRW variation |
-| Other fiat cash | Yes, with a rate | Excluded | None |
+| Other fiat cash | Yes, with a rate or a broker-converted value | Excluded | None |
 | USDT, USDC, USDG | Yes | Excluded | Deviation from one dollar |
 | Coins (spot) | Yes | Market value | USD returns, with an OKX USDT market |
 | Leveraged or inverse ETF | Market value | Value × multiple | The ETF's own returns |
@@ -479,7 +479,7 @@ $P$ is the mark price in USDT and $u$ the USD value of USDT. Only profit is conv
 - Risk weight is notional ÷ NAV. The capital weight is shown as not applicable.
 - Collateral, isolated margin and unrealized profit are counted once, as USDT balances.
 - **Not modelled:** funding payments, liquidation, auto-deleveraging, fees and counterparty risk.
-- Coin-margined swaps can have exposure but have no risk estimate. Dated futures and options are listed as unsupported, without valuation.
+- Coin-margined swaps, and linear swaps settled in a currency other than USDT, can have exposure but have no risk estimate. Dated futures and options are listed as unsupported, without valuation.
 
 ## 9. Overview risk summary
 

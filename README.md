@@ -52,7 +52,7 @@ Both risk figures use two years of weekly returns and open the corresponding vie
 History limits:
 
 - A chart holds at most 10,000 candles; the far end is released beyond that. One API request covers at most 3,660 days.
-- Minutes without a complete NAV have no candle. Collection gaps are shaded and not interpolated. An unfinished candle is hollow.
+- Minutes with a partial NAV have no candle. Approximate and stale values are included and labelled. Collection gaps are shaded and not interpolated. An unfinished candle is hollow.
 - Minute snapshots are kept unless the operator runs the manual compaction command. Compaction reduces NAV history older than 90 days to 5-minute records, which 3-minute candles then omit.
 
 | Light theme | Dark theme |
@@ -64,7 +64,7 @@ History limits:
 **Purpose.** What the portfolio follows economically, which differs from where the money is held.
 
 - **Filters.** Industry, asset class, country, index group, individual index or security; gross, net, long or short; account; past date and time.
-- **Interaction.** Selecting an item opens its components and history.
+- **Interaction.** Selecting an item opens its components; 7일 추이 opens its history.
 - **Columns.** Gross % NAV compares exposure with capital and can exceed 100% in total. Gross 구성비 is the share of total gross exposure and sums to 100% of valued exposure.
 - **Derivatives.** A separate table lists contracts, notional, margin and leverage.
 
@@ -74,7 +74,7 @@ Cash, stablecoins and cash-equivalent funds are excluded from risk exposure. Che
 
 **Purpose.** Verification of the underlying data.
 
-The tab shows the collection state and last reading of each account, its holdings with native and converted values, and ETF holdings with source, date and rebalancing status. An account marked 근사 (approximate) has no provider total for comparison. A missing or indeterminate account makes the portfolio NAV partial.
+The tab shows the collection state and last reading of each account, its holdings with quantity, price and value in the original currency, and ETF holdings with source, date and rebalancing status. An account marked 근사 (approximate) has no provider total for comparison. A missing or indeterminate account makes the portfolio NAV partial.
 
 ![Accounts tab with demonstration accounts](docs/screenshots/accounts-light.png)
 
@@ -124,9 +124,9 @@ Three capabilities are separate. An asset can be collected and valued without be
 | Coins | OKX | Cryptocurrency | Yes, with an OKX USDT market |
 | USDT, USDC, USDG | OKX | Cash and equivalents | Deviation from one dollar |
 | KRW, USD | Yes | Cash and equivalents | Yes; USD has no variation |
-| Other fiat cash | OKX, with an available rate | Cash and equivalents | No |
+| Other fiat cash | Kiwoom, at the broker's converted value. At OKX it is not valued and the account becomes indeterminate. | Cash and equivalents | No |
 | USDT-settled linear perpetual swaps | OKX | Signed notional | Yes, without funding or liquidation |
-| Coin-margined swaps | OKX | Signed notional | No |
+| Coin-margined swaps, linear swaps settled in other currencies | OKX, with an available rate | Signed notional | No |
 | Dated futures, options | Listed as unsupported | Not valued | No |
 
 **Insufficient history.** A risk estimate needs 105 weekly or 61 monthly prices. Assets with a shorter history show 상장 이력 부족 and are excluded from the estimate, not assumed to be riskless.
@@ -226,7 +226,7 @@ secret_key = "REPLACE_ME"
 passphrase = "REPLACE_ME"
 ```
 
-Toss sections use `client_id` and `client_secret`; Kiwoom sections use `app_key` and `app_secret`.
+Toss sections use `client_id` and `client_secret`; Kiwoom sections use `app_key` and `secret_key`.
 
 ```bash
 uv run pem-passwd                                   # create the login hash and session key
@@ -288,7 +288,7 @@ uv run pem-backup restore --config /path/to/config.toml --file /path/to/backup.e
 - In the container and systemd setups, outgoing connections of the collector pass through a proxy that permits listed hosts on port 443 only.
 - The API is published on the loopback address. Access needs a password login or, if configured, a tailnet identity established by Tailscale.
 - Backups are encrypted with AES-256-GCM.
-- Synology containers run without Linux capabilities and with a read-only root file system.
+- Long-running Synology containers run without Linux capabilities and with a read-only root file system.
 - PEM contains no telemetry and does not send portfolio data to its developer.
 
 ### What depends on the operator
@@ -304,7 +304,7 @@ The software has not undergone a professional security audit.
 
 **Data**
 
-- Approximate NAV cannot be reconciled with a provider total. Missing or indeterminate accounts make portfolio NAV and dependent percentages unavailable.
+- Approximate NAV cannot be reconciled with a provider total. Missing or indeterminate accounts make the portfolio NAV partial and the percentages that depend on it unavailable.
 - ETF holdings are delayed, and Korean ETFs mostly rely on product information or manual files. Classification can be incomplete.
 - Fees, taxes, deposits and withdrawals are not evaluated. PEM therefore shows no cash-flow-adjusted return and no maximum drawdown.
 - History is limited to what PEM has recorded. It cannot be reconstructed for earlier periods.
@@ -334,7 +334,7 @@ PEM provides information for personal use. It does not provide investment advice
 |---|---|---|
 | [Apache ECharts](https://echarts.apache.org/) | Charts, included in the repository | [Apache-2.0](src/portfolio_monitor/web/vendor/ECHARTS_LICENSE), [notice](src/portfolio_monitor/web/vendor/ECHARTS_NOTICE); contains BSD-3-Clause parts of d3 |
 | [TradingView Lightweight Charts](https://www.tradingview.com/lightweight-charts/) | Asset history, included in the repository | [Apache-2.0](src/portfolio_monitor/web/vendor/LIGHTWEIGHT_CHARTS_LICENSE), [notice](src/portfolio_monitor/web/vendor/LIGHTWEIGHT_CHARTS_NOTICE) |
-| Oh-My-Stock-MCP | Optional experimental bridge; only a patch and build script are included | [MIT](deploy/oh-my-stock-mcp/UPSTREAM_LICENSE) |
-| cryptography, FastAPI, HTTPX, Uvicorn | Python dependencies, installed separately | See each project |
+| Oh-My-Stock-MCP | Optional experimental bridge; only a patch, build and policy files are included | [MIT](deploy/oh-my-stock-mcp/UPSTREAM_LICENSE) |
+| cryptography, FastAPI, HTTPX, Uvicorn, mitmproxy (optional) | Python dependencies, installed separately | See each project |
 
 Index names and trademarks belong to their owners. PEM is not affiliated with or endorsed by the brokers, exchanges, index providers or fund issuers named here. Market data, index data, holdings and account data are not part of this repository.

@@ -21,7 +21,7 @@ First official documented release.
 ### Known limitations
 
 - Toss NAV is approximate. Kiwoom accounts with liabilities have an indeterminate NAV.
-- Dated futures and options are not valued. Coin-margined swaps have no risk estimate.
+- Dated futures and options are not valued. Swaps not settled in USDT have no risk estimate.
 - Risk estimates need complete price histories and do not include funding, liquidation or stablecoin depeg risk.
 - Holdings of Korean ETFs have no automated source.
 - Cash-flow-adjusted returns and maximum drawdown are not available.
