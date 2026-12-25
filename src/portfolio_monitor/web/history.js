@@ -256,6 +256,8 @@ async function loading(work) {
   const busy = past.busy = work(() => mine === past.token);
   try {
     await busy;
+  } catch (error) {
+    if (mine === past.token) throw error;
   } finally {
     if (past.busy === busy) past.busy = null;
   }
@@ -304,6 +306,7 @@ async function openHistory(key, days) {
     segments: [], slots: [], byTime: new Map(), gaps: [], filled: false });
   if (past.series) past.series.setData([]);
   readout(null);
+  $("history-latest").hidden = true;
   $("history-status").replaceChildren();
   $("history-notes").replaceChildren();
   const { interval } = past;

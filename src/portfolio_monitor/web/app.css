@@ -164,7 +164,7 @@ small { color: var(--faint); font-size: 11.5px; } .bars small { margin-left: 6px
   .table-wrap :is(th, td):first-child { position: sticky; left: 0; background: var(--bg); z-index: 1; }
   .parent { display: block; margin-left: 0; } .link + .parent { margin-top: -10px; padding-bottom: 6px; } .table-wrap td { vertical-align: middle; }
   .table-wrap td:first-child { white-space: normal; min-width: 104px; max-width: 46vw; } .table-wrap td[colspan] { max-width: none; }
-  .bars li { padding: 8px 0 9px; } .more-info summary { padding: 8px 0; }
+  .bars li { padding: 8px 0 9px; } .more-info summary { padding: 13px 0; }
   .facts:not(.inline) { grid-template-columns: minmax(0, 1fr); gap: 0; } .facts:not(.inline) dd { margin-bottom: 8px; }
 }
 @media (max-width: 720px) and (orientation: landscape) { .plot { height: 74svh; } }
