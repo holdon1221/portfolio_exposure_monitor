@@ -294,6 +294,16 @@ const KO_LABELS = {
   "Other Mix": "기타 혼합",
 };
 
+const QUALITY_KO = {
+  exact: "정확", proxy: "근사", stale: "지연", partial: "부분", estimated: "추정", approximated: "근사", complete: "완전", fresh: "최신",
+  missing: "누락", indeterminate: "미확정", unavailable: "없음",
+};
+const CASH_FLOW_KO = {
+  "cash-flow collection is not available for every account": "모든 계좌의 현금흐름이 수집되지는 않습니다",
+  "cash-flow completeness cannot be confirmed for this range": "이 기간의 현금흐름이 완전한지 확인할 수 없습니다",
+};
+const qualityName = (code) => QUALITY_KO[code] || code || "—";
+
 const GROUP_REASON_KO = {
   region: "지역 근거 없음", unread: "해석되지 않은 단어", segment: "투자 대상 근거 없음", conflict: "근거 상충", composite: "복합 자산", strategy: "롱숏·제외 등 전략형",
   asset_class: "자산군 근거 없음",
