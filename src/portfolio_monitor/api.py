@@ -522,7 +522,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
             minute, accounts = days[-1]
             rows = {b.id: contributions(accounts, account, b, estimates, minute) for b in benchmarks}
             modeled = modeled_volatility(accounts, account, estimates, minute)
-            body |= {"benchmarks": [described(b) | summarize(rows[b.id], accounts[account], modeled) for b in benchmarks],
+            body |= {"benchmarks": [described(b) | summarize(rows[b.id], accounts, account, modeled) for b in benchmarks],
                      "excluded": excluded(rows[benchmarks[0].id])}
         return jsonable(body)
 
@@ -547,7 +547,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
             rows = contributions(accounts, account, found, estimates, minute)
             labels = {r["account_id"]: r["label"] for r in conn.execute("SELECT account_id, label FROM accounts")}
             modeled = modeled_volatility(accounts, account, estimates, minute)
-            body |= {"summary": summarize(rows, accounts[account], modeled), "securities": sorted(
+            body |= {"summary": summarize(rows, accounts, account, modeled), "securities": sorted(
                 ({**r, "account_label": labels.get(r["account"], r["account"])} for r in rows),
                 key=lambda r: (r["exposure"] is None, -abs(r["exposure"] or 0), -abs(r["value"] or 0)))}
         return jsonable(body)
@@ -560,7 +560,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         stored, estimates = risk_rows(conn, account, horizon, iso(utc_now() - timedelta(days=days))[:10])
         points = []
         for minute, accounts in stored:
-            summary = summarize(contributions(accounts, account, found, estimates, minute), accounts[account])
+            summary = summarize(contributions(accounts, account, found, estimates, minute), accounts, account)
             points.append({"as_of": minute, "usd_krw": accounts["*"].get("usd_krw"),
                            "version": estimates.basis(minute)[0],
                            **{f: summary[f] for f in ("exposure", "beta", "coverage_pct", "complete")}})
