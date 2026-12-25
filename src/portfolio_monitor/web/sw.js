@@ -1,7 +1,7 @@
 const PREFIX = "pem-static-";
-const CACHE = `${PREFIX}v6`;
-const ASSETS = ["/", "/index.html", "/labels.js", "/risk.js", "/app.js", "/app.css", "/manifest.webmanifest", "/icon.svg",
-  "/vendor/echarts.min.js"];
+const CACHE = `${PREFIX}v7`;
+const ASSETS = ["/", "/index.html", "/prefs.js", "/labels.js", "/history.js", "/risk.js", "/app.js", "/app.css", "/manifest.webmanifest", "/icon.svg",
+  "/vendor/echarts.min.js", "/vendor/lightweight-charts.min.js"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(ASSETS)).then(() => self.skipWaiting()));

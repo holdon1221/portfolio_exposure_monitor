@@ -1,17 +1,20 @@
 <!doctype html>
-<html lang="ko">
+<html lang="ko" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0f172a">
+  <meta name="theme-color" content="#0e1114">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <title>Portfolio Exposure Monitor</title>
+  <script src="/prefs.js"></script>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon.svg">
   <link rel="apple-touch-icon" href="/icon.svg">
   <link rel="stylesheet" href="/app.css">
   <script src="/vendor/echarts.min.js" defer></script>
+  <script src="/vendor/lightweight-charts.min.js" defer></script>
   <script src="/labels.js" defer></script>
+  <script src="/history.js" defer></script>
   <script src="/risk.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
@@ -26,49 +29,68 @@
   </section>
   <div id="app" hidden>
     <header class="top">
-      <span class="brand">PEM</span>
-      <nav>
-        <button data-view="overview" class="active">개요</button>
-        <button data-view="exposure">익스포저</button>
-        <button data-view="accounts">계좌</button>
-        <button data-view="risk">리스크</button>
+      <button id="home" class="icon" type="button" aria-label="개요로 이동">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="13" rx="1.5"/><path d="M12 17v3.5M8 20.5h8"/><path class="trace" d="M5.5 12.8l3.4-3.2 2.8 2.2 3.8-4.3 3 2.3"/></svg>
+      </button>
+      <nav aria-label="화면">
+        <button data-view="overview" class="active"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l5-5 4 3 8-9M3 21h18"/></svg>개요</button>
+        <button data-view="exposure"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h15M4 12h10M4 19h6"/></svg>익스포저</button>
+        <button data-view="accounts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18v13H3zM3 10.5h18M15 15h3"/></svg>계좌</button>
+        <button data-view="risk"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h3l3-7 5 14 3-7h4"/></svg>리스크</button>
       </nav>
       <div class="toolbar">
         <span id="as-of" class="muted"></span>
-        <select id="currency" aria-label="표시 통화"><option value="KRW">KRW</option><option value="USD">USD</option></select>
-        <button id="logout" type="button">로그아웃</button>
+        <div id="currency" class="seg" role="group" aria-label="표시 통화"><button type="button" value="USD">USD</button><button type="button" value="KRW">KRW</button></div>
+        <button id="theme" class="icon" type="button" aria-label="테마 전환">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path class="half" d="M12 4a8 8 0 0 1 0 16z"/></svg>
+        </button>
+        <button id="logout" class="icon" type="button" aria-label="로그아웃" title="로그아웃">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5v16h5M9 12h11M16 8l4 4-4 4"/></svg>
+        </button>
       </div>
     </header>
-    <div id="banners"></div>
+    <div id="banners" role="status"></div>
     <main>
     <section id="overview" class="view">
-      <div id="overview-cards" class="kpis"></div>
+      <div class="summary">
+        <div id="nav-total"></div>
+        <dl id="metrics" class="metrics"></dl>
+        <dl id="metrics-more" class="metrics more"></dl>
+        <div id="risk-summary"></div>
+      </div>
       <div class="overview-grid">
-        <div class="panel">
-          <div class="panel-head">
+        <section class="block asset-history">
+          <div class="head">
             <h2>자산 추이</h2>
             <div class="filters">
-              <select id="range" aria-label="조회 기간">
-                <option value="1">1일</option><option value="7">7일</option><option value="30">30일</option>
-                <option value="365">1년</option>
-              </select>
+              <div id="range" class="seg" role="group" aria-label="조회 기간"><button type="button" value="1">1일</button><button type="button" value="7">7일</button><button type="button" value="30">30일</button><button type="button" value="365">1년</button></div>
               <select id="interval" aria-label="봉 단위">
-                <option value="1m">1분</option><option value="5m" selected>5분</option><option value="15m">15분</option>
+                <option value="3m">3분</option><option value="5m" selected>5분</option><option value="15m">15분</option>
                 <option value="1h">1시간</option><option value="4h">4시간</option><option value="1d">일</option>
                 <option value="1w">주</option><option value="1M">월</option><option value="1y">년</option>
               </select>
             </div>
           </div>
-          <div id="history-chart" class="chart tall"></div>
-          <div id="history-notes" class="notes"></div>
-        </div>
-        <div class="panel">
-          <div class="panel-head"><h2>산업별 익스포져</h2><button id="to-exposure" class="link" type="button">전체 보기</button></div>
+          <p id="history-readout" class="readout"></p>
+          <div class="plot">
+            <div id="history-chart" role="img" aria-label="자산 추이 캔들 차트"></div>
+            <div class="plot-actions"><button id="history-scale" type="button" hidden>가격 자동</button><button id="history-latest" type="button" hidden>최신 ›</button></div>
+          </div>
+          <p id="history-status" class="note"></p>
+          <details id="history-more" class="more-info"><summary>차트 자료 상세</summary><div id="history-notes"></div>
+            <p class="note">차트 <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">TradingView</a> Lightweight Charts™ © 2026 TradingView, Inc.</p></details>
+        </section>
+        <section class="block industries">
+          <div class="head"><h2>산업별 익스포저</h2><button id="to-exposure" class="link" type="button">전체 보기 ›</button></div>
           <ul id="overview-industries" class="bars"></ul>
-        </div>
+        </section>
       </div>
-      <div class="panel currencies"><div id="overview-currencies" class="table-wrap"></div></div>
-      <p id="overview-meta" class="muted"></p>
+      <section class="block currencies">
+        <div class="head"><h2>통화별 자산 구성</h2><span id="currency-note" class="note"></span></div>
+        <div id="overview-currencies"></div>
+      </section>
+      <details id="overview-detail" class="more-info"><summary>상세 지표와 자료 상태</summary><dl id="overview-detail-body" class="facts"></dl></details>
+      <p id="overview-meta" class="note"></p>
     </section>
     <section id="exposure" class="view" hidden>
       <div class="filters">
@@ -77,29 +99,32 @@
           <option value="country">국가·지역</option><option value="index_group">지수 그룹</option>
           <option value="index">개별 지수</option><option value="entity">종목</option>
         </select>
-        <select id="measure">
+        <select id="measure" aria-label="표시 기준">
           <option value="gross">Gross</option><option value="net">Net</option>
           <option value="long">Long</option><option value="short">Short</option>
         </select>
-        <select id="account"><option value="*">전체 계좌</option></select>
+        <select id="account" aria-label="계좌"><option value="*">전체 계좌</option></select>
         <input id="at" type="datetime-local" aria-label="조회 시각">
+        <span id="exposure-path"></span>
       </div>
-      <p id="exposure-path" class="muted"></p>
+      <dl id="exposure-facts" class="facts inline"></dl>
       <div class="exposure-grid">
         <div id="exposure-chart" class="chart"></div>
-        <div id="exposure-table" class="table-wrap"></div>
+        <div id="exposure-table"></div>
       </div>
-      <div id="exposure-period" hidden>
+      <div id="exposure-period" class="block" hidden>
         <h3 id="exposure-period-title"></h3>
         <div id="exposure-period-chart" class="chart"></div>
       </div>
+      <div id="exposure-derivatives"></div>
     </section>
     <section id="accounts" class="view" hidden>
-      <div id="account-list" class="table-wrap"></div>
-      <div id="positions" class="table-wrap"></div>
+      <h2>계좌 수집 상태</h2>
+      <div id="account-list"></div>
+      <div id="positions"></div>
       <h2 class="section">ETF 구성·리밸런싱</h2>
-      <div id="etf-list" class="table-wrap"></div>
-      <div id="holdings" class="table-wrap"></div>
+      <div id="etf-list"></div>
+      <div id="holdings"></div>
     </section>
     <section id="risk" class="view" hidden>
       <div class="filters">
@@ -111,21 +136,23 @@
         </select>
         <select id="risk-account" aria-label="계좌"><option value="*">전체 계좌</option></select>
       </div>
-      <p id="risk-note" class="muted"></p>
-      <p id="risk-benchmark-help" class="muted">벤치마크마다 따로 추정한 값이라 서로 겹치며 더할 수 없습니다. 지수 연동 변동성은 |베타| × 벤치마크 연율화 변동성으로, 전체 변동성이나 최대 손실이 아닙니다. 결정계수는 추정된 자산의 현재 비중 수익률만 설명하며 제외 자산은 포함하지 않습니다.</p>
-      <p id="risk-portfolio-help" class="muted" hidden>위험 기여율은 현재 비중으로 계산한 모델 포트폴리오 변동성을 오일러 분해한 값이며, 추정된 자산끼리 합이 100%입니다. 분산 효과가 있으면 음수가 될 수 있습니다. 벤치마크 베타와는 다른 값이고, 추정 불가 자산의 위험은 0이 아니라 포함되지 않은 것입니다. 파생 명목금액은 투자 자본이 아니며, 펀딩비와 청산 위험은 반영하지 않습니다.</p>
-      <div id="risk-cards" class="kpis" hidden></div>
+      <p id="risk-note" class="note"></p>
+      <details class="more-info"><summary>지표 읽는 법</summary>
+        <p id="risk-benchmark-help" class="note">벤치마크마다 따로 추정한 값이라 서로 겹치며 더할 수 없습니다. 지수 연동 변동성은 |베타| × 벤치마크 연율화 변동성으로, 전체 변동성이나 최대 손실이 아닙니다. 결정계수는 추정된 자산의 현재 비중 수익률만 설명하며 제외 자산은 포함하지 않습니다.</p>
+        <p id="risk-portfolio-help" class="note" hidden>위험 기여율은 현재 비중으로 계산한 모델 포트폴리오 변동성을 오일러 분해한 값이며, 추정된 자산끼리 합이 100%입니다. 분산 효과가 있으면 음수가 될 수 있습니다. 벤치마크 베타와는 다른 값이고, 추정 불가 자산의 위험은 0이 아니라 포함되지 않은 것입니다. 파생 명목금액은 투자 자본이 아니며, 펀딩비와 청산 위험은 반영하지 않습니다.</p>
+        <div id="risk-methods" hidden></div>
+      </details>
+      <dl id="risk-cards" class="metrics wide" hidden></dl>
       <div class="exposure-grid">
         <div id="risk-chart" class="chart"></div>
-        <div id="risk-table" class="table-wrap"></div>
+        <div id="risk-table"></div>
       </div>
-      <details id="risk-correlation" class="cash" hidden><summary>상관계수 (위험 기여 상위 12개)</summary><div id="risk-matrix" class="table-wrap"></div></details>
-      <div id="risk-methods" hidden></div>
-      <div id="risk-detail" hidden>
+      <details id="risk-correlation" class="more-info" hidden><summary>상관계수 (위험 기여 상위 12개)</summary><div id="risk-matrix"></div></details>
+      <div id="risk-detail" class="block" hidden>
         <h3 id="risk-detail-title"></h3>
-        <p id="risk-detail-note" class="muted"></p>
+        <p id="risk-detail-note" class="note"></p>
         <div id="risk-history-chart" class="chart"></div>
-        <div id="risk-securities" class="table-wrap"></div>
+        <div id="risk-securities"></div>
       </div>
     </section>
     </main>

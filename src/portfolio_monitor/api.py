@@ -8,6 +8,7 @@ import math
 import shutil
 import sqlite3
 import sys
+import threading
 import uuid
 import zlib
 from datetime import datetime, timedelta
@@ -17,7 +18,7 @@ from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Path as PathParam, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -29,8 +30,8 @@ from portfolio_monitor.risk.clock import HORIZONS
 from portfolio_monitor.risk.estimate import load_benchmarks
 from portfolio_monitor.risk.exposure import Estimates, contributions, entries as risk_entries, excluded, load_days, \
     modeled_volatility, summarize
-from portfolio_monitor.risk.portfolio import portfolio_view
-from portfolio_monitor.models import InstrumentKey, iso, minute_floor, parse_iso, utc_now
+from portfolio_monitor.risk.portfolio import market_volatility, portfolio_view
+from portfolio_monitor.models import InstrumentKey, dumps, iso, minute_floor, parse_iso, utc_now
 from portfolio_monitor.ohlc import INTERVALS, bucket_start, build_bars, minutes_in
 from portfolio_monitor.storage.db import connect
 
@@ -46,7 +47,8 @@ EARLIEST = datetime(2000, 1, 1).astimezone()
 LATEST = datetime(2100, 1, 1).astimezone()
 MAX_RANGE = timedelta(days=366)
 MAX_CALENDAR_RANGE = timedelta(days=3660)
-MAX_BARS = 1500
+MAX_BARS = 10000
+MARKET = "SP500"
 LOGOUT_MARKER = "pem_logout"
 ACCOUNT_KEY = r"^(\*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
 TOTAL_FIELDS = ("nav_krw", "usd_krw", "cash", "stablecoins", "long", "short", "net", "gross")
@@ -211,6 +213,8 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
     sessions = sessions or Sessions(session_key)
     limiter = LoginLimiter()
     registry, benchmarks = load_benchmarks()
+    market = next(b for b in benchmarks if b.id == MARKET)
+    build = os.environ.get("PEM_BUILD") or None
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -237,6 +241,8 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
+
+    chart_turn = threading.Lock()
 
     def db():
         conn = connect(db_path, readonly=True)
@@ -309,7 +315,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                          "etf_internal": {"cash": payload["totals"].get("etf_cash"),
                                           "unitemized": payload["totals"].get("etf_unitemized")},
                          "ratios_defined": payload.get("ratios_defined"), "coverage": payload["coverage"],
-                         "accounts": payload.get("accounts", {}), "asset_class": payload["dimensions"]["asset_class"]})
+                         "build": build, "accounts": payload.get("accounts", {}), "asset_class": payload["dimensions"]["asset_class"]})
 
     @app.get("/v1/portfolio/history", dependencies=[Depends(user)])
     def history(start: str = Query(alias="from"), end: str = Query(alias="to"),
@@ -339,48 +345,52 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
 
     @app.get("/v1/portfolio/ohlc", dependencies=[Depends(user)])
     def ohlc(start: str = Query(alias="from"), end: str = Query(alias="to"),
-             interval: Literal["1m", "5m", "15m", "1h", "4h", "1d", "1w", "1M", "1y"] = "1h",
-             conn=Depends(db)) -> dict:
+             interval: Literal["1m", "3m", "5m", "15m", "1h", "4h", "1d", "1w", "1M", "1y"] = "1h",
+             conn=Depends(db)) -> Response:
         a, b = _time(start, "from"), _time(end, "to")
         step = INTERVALS[interval]
-        if b <= a or b - a > (MAX_RANGE if step and step < 1440 else MAX_CALENDAR_RANGE):
-            raise HTTPException(400, "range must be positive and at most 366 days (3660 days for 1d and longer)")
+        if b <= a or b - a > MAX_CALENDAR_RANGE:
+            raise HTTPException(400, "range must be positive and at most 3660 days")
         a, b = minute_floor(a), minute_floor(b)
         if b <= a:
             raise HTTPException(400, "range must cover at least one minute")
         first, last = bucket_start(a, interval), bucket_start(b - timedelta(minutes=1), interval)
         if step and (last - first) / timedelta(minutes=step) + 1 > MAX_BARS:
             raise HTTPException(400, f"too many bars; use a longer interval (max {MAX_BARS})")
-        conn.execute("BEGIN")
-        try:
-            common = _common(conn)
-            rows = conn.execute("SELECT * FROM nav_history WHERE samples > 0 AND bucket >= ? AND bucket < ? ORDER BY bucket",
-                                (iso(a - timedelta(minutes=4)), iso(b))).fetchall()
-            inside, boundary = [], []
-            for r in rows:
-                begins = parse_iso(r["bucket"])
-                ends = begins + timedelta(minutes=r["span_minutes"])
-                if begins >= a and ends <= b:
-                    inside.append(r)
-                elif ends > a:
-                    boundary.append(r)
-            minutes = conn.execute("SELECT COUNT(DISTINCT minute) FROM portfolio_snapshots WHERE minute >= ? "
-                                   "AND minute < ?", (iso(a), iso(b))).fetchone()[0]
-            earliest = conn.execute("SELECT MIN(bucket) FROM nav_history WHERE samples > 0").fetchone()[0]
-            gaps = [dict(r) for r in conn.execute(
-                """SELECT from_minute, to_minute, reason FROM collection_gaps WHERE to_minute >= ? AND from_minute < ?
-                   ORDER BY from_minute""", (iso(a), iso(b)))]
-        finally:
-            conn.execute("COMMIT")
-        bars, omitted = build_bars(inside, interval, utc_now())
-        drawn = sum(bar["samples"] for bar in bars)
-        compacted = sum(r["samples"] for r in inside if r["span_minutes"] > (step or r["span_minutes"])) \
-            + sum(minutes_in(r, a, b) for r in boundary)
-        return jsonable({**common, "from": iso(a), "to": iso(b), "interval": interval,
-                         "last_bar_at": bars[-1]["last_at"] if bars else None, "bars": bars,
-                         "coarser_rows_omitted": omitted + len(boundary), "compacted_minutes_omitted": compacted,
-                         "earliest": earliest, "gaps": gaps,
-                         "excluded_minutes": max(0, minutes - drawn)})
+        with chart_turn:
+            conn.execute("BEGIN")
+            try:
+                common = _common(conn)
+                coarse, boundary = [], []
+
+                def inside():
+                    for r in conn.execute("SELECT * FROM nav_history WHERE samples > 0 AND bucket >= ? AND bucket < ? "
+                                          "ORDER BY bucket", (iso(a - timedelta(minutes=4)), iso(b))):
+                        begins = parse_iso(r["bucket"])
+                        ends = begins + timedelta(minutes=r["span_minutes"])
+                        if begins >= a and ends <= b:
+                            if step and r["span_minutes"] > step:
+                                coarse.append(r["samples"])
+                            yield r
+                        elif ends > a:
+                            boundary.append(r)
+
+                bars, omitted = build_bars(inside(), interval, utc_now())
+                minutes = conn.execute("SELECT COUNT(DISTINCT minute) FROM portfolio_snapshots WHERE minute >= ? "
+                                       "AND minute < ?", (iso(a), iso(b))).fetchone()[0]
+                earliest = conn.execute("SELECT MIN(bucket) FROM nav_history WHERE samples > 0").fetchone()[0]
+                gaps = [dict(r) for r in conn.execute(
+                    """SELECT from_minute, to_minute, reason FROM collection_gaps WHERE to_minute >= ? AND from_minute < ?
+                       ORDER BY from_minute""", (iso(a), iso(b)))]
+            finally:
+                conn.execute("COMMIT")
+            drawn = sum(bar["samples"] for bar in bars)
+            compacted = sum(coarse) + sum(minutes_in(r, a, b) for r in boundary)
+            return Response(dumps({**common, "from": iso(a), "to": iso(b), "interval": interval,
+                             "last_bar_at": bars[-1]["last_at"] if bars else None, "bars": bars,
+                             "coarser_rows_omitted": omitted + len(boundary), "compacted_minutes_omitted": compacted,
+                             "earliest": earliest, "gaps": gaps,
+                             "excluded_minutes": max(0, minutes - drawn)}), media_type="application/json")
 
     @app.get("/v1/exposures", dependencies=[Depends(user)])
     def exposures(level: str = Query("sector", pattern=LEVEL), account: str = Query("*", pattern=ACCOUNT_KEY),
@@ -530,10 +540,12 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
     def risk_portfolio(account: str = Query("*", pattern=ACCOUNT_KEY), horizon: Literal["monthly", "weekly"] = "monthly",
                        conn=Depends(db)) -> dict:
         days, estimates = risk_rows(conn, account, horizon)
-        body = {**risk_envelope(conn, days, account, horizon, estimates), "portfolio": None}
+        body = {**risk_envelope(conn, days, account, horizon, estimates), "portfolio": None, "market": None}
         if days:
             minute, accounts = days[-1]
             body["portfolio"] = portfolio_view(accounts, account, estimates, minute)
+            body["market"] = described(market) | market_volatility(body["portfolio"], accounts, account, estimates, minute,
+                                                                    market.id)
         return jsonable(body)
 
     @app.get("/v1/risk/{benchmark}", dependencies=[Depends(user)])
@@ -604,7 +616,7 @@ def create_app(db_path: Path, password_hash: str, session_key: str, static_dir: 
                ORDER BY last_at DESC LIMIT 200""")]
         disk = shutil.disk_usage(Path(db_path).parent)
         latest_backup = _backup_time(Path(db_path).parent / "backup-status.json")
-        return {**_common(conn), "now": iso(now), "last_success": successes,
+        return {**_common(conn), "build": build, "now": iso(now), "last_success": successes,
                 "heartbeat_age_seconds": None if beat is None else
                 int((now - parse_iso(beat["at"])).total_seconds()),
                 "last_snapshot": last, "error_streaks": streaks, "open_alerts": alerts,
